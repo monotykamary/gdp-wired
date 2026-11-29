@@ -1,10 +1,11 @@
 // XState machines as charts (core/chart.ts): `fromXState(machine, {guards, actions})` reads an XState v5 machine's
-// config (states, nesting, a parallel root, history nodes, final states, transitions with named guards and actions) and
-// builds the chart that runs the same way, so its laws are proven of the machine you ship. XState's guards and actions
-// are JavaScript, so each one the machine names is given again in gdp-wired's terms: a guard as a condition, an action
-// as the context it writes (or null, for one that writes none). `conforms(chart, machine, createActor)` then drives the
-// real XState actor and the compiled rule with the same random events and compares every state and context, so a
-// guard or an action given wrongly shows up as a run where the two part.
+// config (states, nesting, parallel roots and nested parallel states, history nodes, final states, compound `onDone`,
+// transitions with named guards and actions, `raise` and `enqueueActions` macrosteps) and builds the chart that runs
+// the same way, so its laws are proven of the machine you ship. XState's guards and actions are JavaScript, so each
+// one the machine names is given again in gdp-wired's terms: a guard as a condition, an action as the context it
+// writes (or an ActionEffect for `raise` / `enqueueActions`, or null for one that writes none). `conforms(chart,
+// machine, createActor)` then drives the real XState actor and the compiled rule with the same random events and
+// compares every state and context, so a guard or an action given wrongly shows up as a run where the two part.
 //
 //   const machine = setup({guards: {canRetry: ...}, actions: {count: assign(...)}}).createMachine({...})
 //   const c = fromXState(machine, {
@@ -19,15 +20,16 @@
 // `done.invoke.<id>`, `xstate.after(<delay>)#<state id>`), taken only in the state that invoked or set it. Each comes
 // once a visit, so every transition it takes must leave the state (or enter it again) and the last be unguarded; and one
 // timer at a time (two fire in the order of their delays, which events from outside would not keep). Eventless (`always`)
-// transitions and entry and exit actions that write the context are read into each transition as XState's macrostep:
-// per state the machine is in, the exit actions (innermost first), the transition's, the entry actions (outermost
-// first), then the eventless transitions of the state it lands in (innermost first, each guard on the context as it is
-// then), again until none is enabled; the initial states' entry actions are the context's start.
-// What a chart can't run the same way is refused when the chart is built, with the reason: a parallel state below the
-// root, wildcard events, several targets at once, inline guards and actions, two regions writing the context on one
-// event (XState runs their actions one after another; a chart's regions write in one step), a shallow history over
-// nested states, eventless transitions or context-writing entry and exit actions in a parallel machine or beside a
-// history node, eventless transitions that may run without end or that the machine takes at once from its start. So is
+// transitions, compound-state `onDone` transitions, `raise` / `enqueueActions` actions, and entry and exit actions that
+// write the context are read into each transition as XState's macrostep: per state the machine is in, the exit actions
+// (innermost first), the transition's, the entry actions (outermost first), then eventless transitions until none is
+// enabled, then queued internal events (`raise` and compound `onDone`) in FIFO order until the queue is empty; the
+// initial states' entry actions are the context's start.
+// What a chart can't run the same way is refused when the chart is built, with the reason: wildcard events, several
+// targets at once, inline guards and actions (unless given via `inline`), two parallel regions writing the same context
+// field (or one reading a field another writes) on one event, a shallow history over nested states, macrostep features
+// (`always`, `onDone`, `raise`, `enqueueActions`, or context-writing entry/exit) in a parallel machine or beside a
+// history node, macrostep chains that may run without end or that the machine takes at once from its start. So is
 // every key it doesn't read, rather than dropped: a node or transition key outside the lists below (KEYS), an initial
 // transition with actions, an event XState raises itself named in `on` (done, error, init).
 // An XState v4 machine reads the same, its `cond` the guard v5 calls `guard` (a name, or {type, ...params}); v4's
@@ -48,7 +50,23 @@ export type XNode = {
   always?: unknown, after?: unknown, invoke?: unknown, onDone?: unknown, context?: unknown, [k: string]: unknown,
 }
 export type Guard = (env: Obj, params?: unknown) => Cond
-export type Action = ((env: Obj, params?: unknown) => Obj) | null
+
+// Composable action effects for `raise` and `enqueueActions` in XState v5 bridges.
+export type ActionEffect =
+  | {readonly kind: 'assign', readonly set: (env: Obj) => Obj}
+  | {readonly kind: 'raise', readonly event: string | ((env: Obj) => string), readonly payload?: (env: Obj) => Obj}
+  | {readonly kind: 'if', readonly cond: (env: Obj) => Cond, readonly then: readonly ActionEffect[], readonly else?: readonly ActionEffect[]}
+  | {readonly kind: 'enqueue', readonly steps: readonly ActionEffect[]}
+
+export const assignAction = (set: (env: Obj) => Obj): ActionEffect => ({kind: 'assign', set})
+export const raiseAction = (event: string | ((env: Obj) => string), payload?: (env: Obj) => Obj): ActionEffect => ({kind: 'raise', event, ...(payload ? {payload} : {})})
+export const ifAction = (cond: (env: Obj) => Cond, then: readonly ActionEffect[], otherwise?: readonly ActionEffect[]): ActionEffect => ({kind: 'if', cond, then, ...(otherwise ? {else: otherwise} : {})})
+export const enqueueAction = (...steps: ActionEffect[]): ActionEffect => ({kind: 'enqueue', steps})
+
+const isActionEffect = (v: unknown): v is ActionEffect =>
+  !!v && typeof v === 'object' && 'kind' in v && ['assign', 'raise', 'if', 'enqueue'].includes(String((v as {kind: unknown}).kind))
+
+export type Action = ((env: Obj, params?: unknown) => Obj | ActionEffect) | ActionEffect | null
 export type Bridge = {
   params?: Record<string, Kind<unknown>>, inputs?: Record<string, Kind<unknown>>,
   // The context's kinds where the machine's initial context isn't plain numbers and booleans (or to override them).
@@ -68,14 +86,13 @@ type Info = {node: XNode, segs: string[], parent?: Info, history?: {deep: boolea
 // `reenter` and v4's `internal`, which change only which entry and exit actions run, and those write no context here).
 // Any other is refused, by name, rather than dropped; some with the reason.
 const KEYS = {
-  node: new Set(['id', 'type', 'history', 'initial', 'target', 'states', 'on', 'entry', 'exit', 'invoke', 'after', 'always', 'description', 'meta', 'tags', 'output', 'data']),
+  node: new Set(['id', 'type', 'history', 'initial', 'target', 'states', 'on', 'entry', 'exit', 'invoke', 'after', 'always', 'onDone', 'description', 'meta', 'tags', 'output', 'data']),
   root: new Set(['context', 'version', 'types', 'schemas', 'schema', 'tsTypes', 'predictableActionArguments', 'preserveActionOrder']),
   transition: new Set(['target', 'guard', 'cond', 'actions', 'reenter', 'internal', 'description', 'meta']),
   // An invoked actor: what it is and the input it starts with are its own (outside the chart), its answers events.
   invoke: new Set(['id', 'src', 'input', 'systemId', 'onDone', 'onError']),
 }
 const WHY: Record<string, string> = {
-  onDone: "a state's `onDone` (XState raises it when a final child is reached) has no chart counterpart",
   onSnapshot: "an invoked actor's `onSnapshot` has no chart counterpart", activities: "v4's `activities` have no chart counterpart", strict: "v4's `strict` (an event no state takes throws) has no chart counterpart",
   delimiter: 'a state path delimiter other than "."', onEntry: "v4's `onEntry`: write it as `entry`", onExit: "v4's `onExit`: write it as `exit`",
   in: "v4's `in` guard: write it as a named guard reading env.in(...)",
@@ -108,10 +125,10 @@ export function fromXState(machine: MachineLike, opts: Bridge = {}): Chart<Obj, 
     if (node.type !== undefined && !['atomic', 'compound', 'parallel', 'final', 'history'].includes(node.type)) refuse(where, `the state type ${JSON.stringify(node.type)}`)
     if (node.initial !== undefined && typeof node.initial !== 'string') refuse(where, 'an initial transition given as an object (its actions have no chart counterpart): name the initial state')
     if (node.type !== 'history' && (node.history !== undefined || node.target !== undefined)) refuse(where, '`history` or `target` on a state that is not a history node')
-    if (node.type === 'parallel' && segs.length) refuse(where, 'a parallel state below the root (a chart runs regions only at the top)')
     for (const [k, kid] of Object.entries(node.states ?? {})) walk(kid, [...segs, k], info)
     const hist = Object.entries(node.states ?? {}).filter(([, kid]) => kid.type === 'history')
     if (hist.length) {
+      if (node.type === 'parallel') refuse(where, 'a history node inside a parallel state')
       const deep = hist.every(([, h]) => h.history === 'deep'), kids = Object.entries(node.states!).filter(([, kid]) => kid.type !== 'history')
       if (!deep && kids.some(([, kid]) => Object.values(kid.states ?? {}).some(g => g.type !== 'history'))) refuse(where, 'a shallow history over nested states (a chart keeps the innermost state)')
       for (const [k, h] of hist) if (h.target !== undefined && h.target !== (node.initial ?? kids[0]?.[0])) refuse(`${where}.${k}`, 'a history with its own default target')
@@ -120,6 +137,7 @@ export function fromXState(machine: MachineLike, opts: Bridge = {}): Chart<Obj, 
     return info
   }
   walk(root, [])
+  const hasParallel = parallel || infos.some(i => i.segs.length > 0 && i.node.type === 'parallel')
   const pathOf = (i: Info) => i.segs.join('.')
   const descend = (from: Info, segs: string[], t: string): Info => segs.reduce<Info>((at, seg) => {
     const kid = infos.find(x => x.parent === at && x.segs.at(-1) === seg)
@@ -151,15 +169,41 @@ export function fromXState(machine: MachineLike, opts: Bridge = {}): Chart<Obj, 
     const f = opts.guards?.[n] ?? refuse(where, `the guard ${n}: give its condition in guards`)
     return env => f(env, params)
   }
-  const actionsOf = (where: string, as: XAction[]): ((env: Obj) => Obj)[] => as.flatMap(a => {
-    if (opts.inline?.actions?.has(a)) { const f = opts.inline.actions.get(a); return f ? [(env: Obj) => f(env)] : [] }
+
+  // Normalize any Action (plain assign fn, ActionEffect, or fn returning ActionEffect) into an ActionEffect.
+  const normalizeAction = (a: Action, params?: unknown): ActionEffect | undefined => {
+    if (!a) return undefined
+    if (isActionEffect(a)) return a
+    return {
+      kind: 'assign',
+      set: (env: Obj) => {
+        const res = a(env, params)
+        if (isActionEffect(res)) throw new Error('action returned an ActionEffect dynamically; return an ActionEffect directly or use enqueueAction/raiseAction')
+        return res
+      },
+    }
+  }
+  const hasRichEffect = (e: ActionEffect): boolean =>
+    e.kind === 'raise' || e.kind === 'if' || e.kind === 'enqueue'
+
+  const effectsOf = (where: string, as: XAction[]): ActionEffect[] => as.flatMap(a => {
+    if (opts.inline?.actions?.has(a)) {
+      const f = opts.inline.actions.get(a)!
+      const eff = normalizeAction(f)
+      return eff ? [eff] : []
+    }
     const [n, params] = typeof a === 'string' ? [a, undefined] : typeof a === 'object' && a && typeof a.type === 'string' ? [a.type, a.params] : [undefined, undefined]
     if (n === undefined) return refuse(where, `an inline action${typeof a === 'function' && (a as {type?: string}).type ? ` (${(a as {type?: string}).type})` : ''}: name it in setup({actions}) and give the context it writes in actions`)
     if (!opts.actions || !(n in opts.actions)) return refuse(where, `the action ${n}: give the context it writes in actions (null if it writes none)`)
-    const f = opts.actions[n]
-    return f ? [(env: Obj) => f(env, params)] : []
+    const f = opts.actions[n]!
+    if (!f) return []
+    if (isActionEffect(f)) return [f]
+    // Detect factory action returning an ActionEffect statically by checking if it's an ActionEffect object; plain functions are assign actions.
+    const eff = normalizeAction(f, params)
+    return eff ? [eff] : []
   })
-  // Several actions run one after another, each reading the context the one before wrote.
+
+  // Several plain assign actions run one after another, each reading the context the one before wrote.
   const composed = (fs: ((env: Obj) => Obj)[]) => (fs.length ? (env: Obj) => {
     let cur = env
     const out: Obj = {}
@@ -174,27 +218,36 @@ export function fromXState(machine: MachineLike, opts: Bridge = {}): Chart<Obj, 
   // The states, as a chart's.
   const nodeOf = (i: Info): StateNode => {
     const kids = infos.filter(x => x.parent === i && x.node.type !== 'history')
+    if (i.node.type === 'parallel') {
+      if (!kids.length) refuse(pathOf(i), 'a parallel state with no regions')
+      for (const r of kids) if (!infos.some(x => x.parent === r && x.node.type !== 'history')) refuse(pathOf(r), 'a region with no states of its own')
+      return {parallel: true, states: Object.fromEntries(kids.map(k => [k.segs.at(-1)!, nodeOf(k)]))}
+    }
     if (!kids.length) return i.node.type === 'final' ? {final: true} : {}
     return {states: Object.fromEntries(kids.map(k => [k.segs.at(-1)!, nodeOf(k)])), ...(i.node.initial ? {initial: i.node.initial} : {}), ...(i.history ? {history: true} : {})}
   }
   const top = infos.filter(x => x.parent === infos[0])
-  let c = chart(name).params((opts.params ?? {}) as never).inputs((opts.inputs ?? {}) as never).context(contextOf(root, opts.context, refuse, opts.ignore) as never) as unknown as Chart<Obj, Obj, Obj>
+  const ctxSpec = contextOf(root, opts.context, refuse, opts.ignore)
+  let c = chart(name).params((opts.params ?? {}) as never).inputs((opts.inputs ?? {}) as never).context(ctxSpec as never) as unknown as Chart<Obj, Obj, Obj>
   if (parallel) {
     for (const r of top) if (!infos.some(x => x.parent === r && x.node.type !== 'history')) refuse(pathOf(r), 'a region with no states of its own')
     c = c.regions(Object.fromEntries(top.map(r => [r.segs[0]!, nodeOf(r)])))
   } else c = c.states(nodeOf(infos[0]!).states ?? {[STATELESS]: {}}, root.initial ? {initial: root.initial} : {})
   if (opts.events) c = c.events(...opts.events)
 
-  // Entry and exit actions, each node's composed: those that write the context make each transition XState's macrostep
-  // (below), as do eventless transitions.
-  const entryOf = new Map<Info, ((env: Obj) => Obj) | undefined>(), exitOf = new Map<Info, ((env: Obj) => Obj) | undefined>()
-  for (const i of infos) for (const k of ['entry', 'exit'] as const) (k === 'entry' ? entryOf : exitOf).set(i, composed(actionsOf(pathOf(i), list(i.node[k]))))
+  // Entry and exit actions, each node's effects.
+  const entryEff = new Map<Info, ActionEffect[]>(), exitEff = new Map<Info, ActionEffect[]>()
+  for (const i of infos) {
+    entryEff.set(i, effectsOf(pathOf(i), list(i.node.entry)))
+    exitEff.set(i, effectsOf(pathOf(i), list(i.node.exit)))
+  }
 
   // The transitions, in document order (the chart takes the most specific source first, then the first declared, as
   // XState does): each state's `on`, the answers of the actors it invokes (done and error, events from outside), the
-  // timer its `after` sets (an event from outside too), and its eventless (`always`) transitions, read into the others.
-  type Raw = {event: string, src: Info, o: Obj, where: string}
-  const raws: Raw[] = [], alwaysOf = new Map<Info, {o: Obj, where: string}[]>()
+  // timer its `after` sets (an event from outside too), its compound `onDone` transitions, and its eventless (`always`)
+  // transitions, read into the others.
+  type Raw = {event: string, src: Info, o: Obj, where: string, effects: ActionEffect[]}
+  const raws: Raw[] = [], alwaysOf = new Map<Info, {o: Obj, where: string, effects: ActionEffect[]}[]>(), onDoneOf = new Map<Info, {o: Obj, where: string, effects: ActionEffect[]}[]>()
   // A state's id as XState makes it (the machine's own id, '(machine)' where it has none, then the path).
   const nodeId = (i: Info) => i.node.id ?? (i.segs.length ? `${root.id ?? '(machine)'}.${pathOf(i)}` : root.id ?? '(machine)')
   const read = (where: string, t: unknown): Obj => {
@@ -231,7 +284,10 @@ export function fromXState(machine: MachineLike, opts: Bridge = {}): Chart<Obj, 
       if (event.includes('*')) refuse(where, 'a wildcard event')
       if (raised(event)) refuse(where, event ? 'an event XState raises itself (a done, error or init event)' : "v4's eventless transition (`''`)")
       if (spec === undefined) refuse(where, 'a forbidden event (an undefined transition)')
-      for (const t of list(spec as XTransition | XTransition[])) raws.push({event, src: i, o: read(where, t), where})
+      for (const t of list(spec as XTransition | XTransition[])) {
+        const o = read(where, t)
+        raws.push({event, src: i, o, where, effects: effectsOf(where, list(o.actions))})
+      }
     }
     list(i.node.invoke as unknown).forEach((inv, k) => {
       const where = `${pathOf(i) || 'the root'}'s invoke${list(i.node.invoke).length > 1 ? ` ${k}` : ''}`
@@ -244,7 +300,7 @@ export function fromXState(machine: MachineLike, opts: Bridge = {}): Chart<Obj, 
         if (spec === undefined) continue
         const ts = list(spec as XTransition | XTransition[]).map(t => read(`${where} ${key}`, t))
         once(i, ts, `${where} ${key}`, `an actor's ${key}`)
-        for (const o of ts) raws.push({event, src: i, o, where: `${where} ${key}`})
+        for (const o of ts) raws.push({event, src: i, o, where: `${where} ${key}`, effects: effectsOf(`${where} ${key}`, list(o.actions))})
       }
     })
     if (i.node.after !== undefined) {
@@ -261,52 +317,217 @@ export function fromXState(machine: MachineLike, opts: Bridge = {}): Chart<Obj, 
         const event = timer(version!, nodeId(i), delay)
         const ts = list(after[delay] as XTransition | XTransition[]).map(t => read(where, t))
         once(i, ts, where, 'a timer')
-        for (const o of ts) raws.push({event, src: i, o, where})
+        for (const o of ts) raws.push({event, src: i, o, where, effects: effectsOf(where, list(o.actions))})
       }
     }
-    if (i.node.always !== undefined) alwaysOf.set(i, list(i.node.always as XTransition | XTransition[]).map(t => ({o: read(`${pathOf(i) || 'the root'}'s always`, t), where: `${pathOf(i) || 'the root'}'s always`})))
+    if (i.node.always !== undefined) {
+      const where = `${pathOf(i) || 'the root'}'s always`
+      alwaysOf.set(i, list(i.node.always as XTransition | XTransition[]).map(t => {
+        const o = read(where, t)
+        return {o, where, effects: effectsOf(where, list(o.actions))}
+      }))
+    }
+    if (i.node.onDone !== undefined) {
+      const where = `${pathOf(i) || 'the root'}'s onDone`
+      const kids = infos.filter(x => x.parent === i && x.node.type !== 'history')
+      if (!i.segs.length) refuse(where, 'root-level `onDone` has no chart counterpart')
+      if (i.node.type === 'parallel') refuse(where, 'parallel state `onDone` is not yet supported')
+      if (!kids.length) refuse(where, '`onDone` on an atomic state (only compound states have final children)')
+      onDoneOf.set(i, list(i.node.onDone as XTransition | XTransition[]).map(t => {
+        const o = read(where, t)
+        return {o, where, effects: effectsOf(where, list(o.actions))}
+      }))
+    }
   }
   const guardOfO = (where: string, o: Obj) => (o.cond !== undefined ? guardOf(where, o.cond, true) : guardOf(where, o.guard))
   // Where a transition applies: its state; for the root, every top state but a final one (XState stops there), or in a
   // parallel machine the region its target is in (the first region, for one with no target).
   const fromOf = (i: Info, to: Info | undefined) => (i.segs.length ? pathOf(i) : parallel ? (to ? to.segs[0]! : top[0]!.segs[0]!) : top.length ? top.filter(x => x.node.type !== 'final' && x.node.type !== 'history').map(pathOf) : STATELESS)
-  const macro = [...alwaysOf.values()].some(x => x.length) || infos.some(i => entryOf.get(i) || exitOf.get(i))
-  const writers = new Map<string, Set<string>>()
-  if (!macro) for (const {event, src: i, o, where} of raws) {
-    const to = o.target === undefined ? undefined : resolve(i, list(o.target)[0] as string)
-    const set = composed(actionsOf(where, list(o.actions))), when = guardOfO(where, o)
-    const from = fromOf(i, to?.to)
-    if (set) { const region = parallel ? String(list(from)[0]).split('.')[0]! : 'state'; writers.set(event, (writers.get(event) ?? new Set()).add(region)) }
-    c = c.on(event, {from, ...(to ? {to: pathOf(to.to), fresh: !to.viaHistory} : {}), ...(when ? {when} : {}), ...(set ? {set: set as never} : {})})
+
+  const hasRich = raws.some(r => r.effects.some(hasRichEffect)) ||
+    [...alwaysOf.values()].some(xs => xs.some(x => x.effects.some(hasRichEffect))) ||
+    [...onDoneOf.values()].some(xs => xs.some(x => x.effects.some(hasRichEffect))) ||
+    infos.some(i => entryEff.get(i)!.some(hasRichEffect) || exitEff.get(i)!.some(hasRichEffect))
+  const macro = hasRich ||
+    [...alwaysOf.values()].some(x => x.length) ||
+    [...onDoneOf.values()].some(x => x.length) ||
+    infos.some(i => entryEff.get(i)!.length > 0 || exitEff.get(i)!.length > 0)
+
+  // For parallel machines: track context keys read and written per (event, region) to allow disjoint writes while
+  // refusing conflicting writes or read-after-write dependencies across orthogonal regions.
+  type RW = {reads: Set<string>, writes: Set<string>}
+  const regionRW = new Map<string, Map<string, RW>>()
+  const probeEffectsRW = (effects: readonly ActionEffect[]): RW => {
+    const reads = new Set<string>(), writes = new Set<string>(), ctxKeys = new Set(Object.keys(ctxSpec))
+    const base: Obj = Object.create(null)
+    for (const [k, v] of Object.entries(ctxSpec)) {
+      const {kind, init} = typeof v === 'number' ? {kind: undefined, init: v} : v
+      base[k] = kind ? kind.build(k, part => lit(typeof init === 'function' ? 0 : kind.encode(k, init as never)[part] ?? 0)) : lit(init as number)
+    }
+    for (const [k, kind] of Object.entries(opts.params ?? {})) base[k] = kind.build(k, () => lit(0))
+    for (const [k, kind] of Object.entries(opts.inputs ?? {})) base[k] = kind.build(k, () => lit(0))
+    base.in = () => yes
+    base.last = () => lit(0)
+    const proxy = new Proxy(base, {
+      get(target, prop) {
+        if (typeof prop === 'string' && ctxKeys.has(prop)) reads.add(prop)
+        return target[prop as string]
+      },
+    })
+    for (const e of effects) {
+      if (e.kind !== 'assign') continue
+      const written = e.set(proxy)
+      for (const [k, v] of Object.entries(written)) if (v !== undefined) writes.add(k)
+    }
+    return {reads, writes}
   }
-  else {
-    // XState's macrostep, per state the machine is in: the transition's exit actions (innermost first), its own, the entry
-    // actions of the states it enters (outermost first), then the eventless transitions of the state it lands in (the
-    // innermost state's first, each guard read on the context as it is then), again until none is enabled.
-    if (parallel) refuse('', 'a parallel machine with eventless transitions or entry or exit actions that write the context')
-    if (!top.length) refuse('', 'a machine with no states, with eventless transitions or entry or exit actions that write the context')
-    for (const i of infos) if (i.history) refuse(pathOf(i), 'a history node in a machine with eventless transitions or entry or exit actions that write the context')
+  // Enclosing parallel region key for a state (for conflict detection across orthogonal regions).
+  const regionKeyOf = (i: Info): string => {
+    for (let cur: Info | undefined = i; cur?.parent; cur = cur.parent) {
+      if (cur.parent.node.type === 'parallel') return pathOf(cur)
+    }
+    return 'state'
+  }
+  const orthogonal = (r1: string, r2: string): boolean => r1 !== r2 && !r1.startsWith(`${r2}.`) && !r2.startsWith(`${r1}.`)
+
+  if (!macro) {
+    for (const {event, src: i, o, where, effects} of raws) {
+      const to = o.target === undefined ? undefined : resolve(i, list(o.target)[0] as string)
+      const set = composed(effects.map(e => (e as {kind: 'assign', set: (env: Obj) => Obj}).set))
+      const when = guardOfO(where, o)
+      const from = fromOf(i, to?.to)
+      if (set && hasParallel) {
+        const reg = parallel && !i.segs.length ? String(list(from)[0]).split('.')[0]! : regionKeyOf(i)
+        const rw = probeEffectsRW(effects)
+        let byReg = regionRW.get(event)
+        if (!byReg) { byReg = new Map(); regionRW.set(event, byReg) }
+        const cur = byReg.get(reg) ?? {reads: new Set(), writes: new Set()}
+        for (const k of rw.reads) cur.reads.add(k)
+        for (const k of rw.writes) cur.writes.add(k)
+        byReg.set(reg, cur)
+      }
+      c = c.on(event, {from, ...(to ? {to: pathOf(to.to), fresh: !to.viaHistory} : {}), ...(when ? {when} : {}), ...(set ? {set: set as never} : {})})
+    }
+  } else {
+    // XState's macrostep, per state the machine is in: exit actions (innermost first), transition actions, entry
+    // actions (outermost first), then eventless (`always`) transitions until none is enabled, then queued internal
+    // events (`raise` and compound `onDone`) in FIFO order until empty; the initial states' entry actions are the
+    // context's start.
+    if (hasParallel) refuse('', 'a parallel machine with eventless transitions, onDone, raise, enqueueActions, or entry/exit actions that write the context')
+    if (!top.length) refuse('', 'a machine with no states, with eventless transitions, onDone, raise, enqueueActions, or entry/exit actions that write the context')
+    for (const i of infos) if (i.history) refuse(pathOf(i), 'a history node in a machine with eventless transitions, onDone, raise, enqueueActions, or entry/exit actions that write the context')
     const leafOf = (i: Info): Info => { const kids = infos.filter(x => x.parent === i && x.node.type !== 'history'); if (!kids.length) return i; return leafOf(kids.find(k => k.segs.at(-1) === i.node.initial) ?? kids[0]!) }
     const leavesUnder = (i: Info): Info[] => { const kids = infos.filter(x => x.parent === i && x.node.type !== 'history'); return kids.length ? kids.flatMap(leavesUnder) : [i] }
     const chain = (i: Info): Info[] => (i.parent ? [i, ...chain(i.parent)] : [i])
-    // The context after writes, read as a guard or an action reads it, in a state known statically.
     // A value written, as the context's own kind holds it (a literal as the choice or the string it is; a maybe's parts).
     const value = (was: unknown, v: unknown): unknown => (typeof v === 'string' && was instanceof Choice ? (was as Choice<string>).of(v) : typeof v === 'string' && was instanceof Str ? was.literal(v)
       : was instanceof Maybe && v instanceof Maybe ? new Maybe(v.present, value(was.inner, v.inner)) : was instanceof Maybe && v === null ? new Maybe(lit(0), was.inner)
         : typeof v === 'number' ? lit(v) : typeof v === 'boolean' ? (v ? yes : no) : v)
-    // (With no state given, the state is the one the step starts in: the chart's own `in`.)
-    const at = (env: Obj, writes: Obj, leaf?: Info): Obj => Object.assign(Object.create(null), env, Object.fromEntries(Object.entries(writes).map(([k, v]) => [k, value(env[k], v)])), leaf ? {
-      in: (p: string) => { const t = infos.find(x => pathOf(x) === p) ?? refuse('', `no state ${p}`); return under(leaf, t) ? yes : no },
-      last: () => refuse('', 'a history read in a machine with eventless transitions or entry or exit actions that write the context'),
-    } : {})
-    const run = (fs: ((env: Obj) => Obj)[], env: Obj, writes: Obj, leaf?: Info): Obj => { let w = writes; for (const f of fs) w = {...w, ...f(at(env, w, leaf))}; return w }
-    type Variant = {conds: ((env: Obj) => Cond)[], apply: (env: Obj) => Obj, leaf: Info, exits?: boolean}
-    // One microstep: transition o of state src, taken from leaf.
-    const micro = (v: Variant, src: Info, o: Obj, where: string): Variant => {
-      const fs = actionsOf(where, list(o.actions))
-      if (o.target === undefined) return {...v, apply: env => run(fs, env, v.apply(env), v.leaf)}
+    type EvOverride = {event: string, payload?: (env: Obj) => Obj}
+    // The context after writes, read as a guard or an action reads it, in a state known statically (with optional raised event override).
+    const at = (env: Obj, writes: Obj, leaf?: Info, ev?: EvOverride): Obj => {
+      const overrides: Obj = {}
+      if (ev) {
+        if (env.event instanceof Choice) overrides.event = env.event.of(ev.event)
+        if (ev.payload) {
+          const p = ev.payload(env)
+          for (const [k, v] of Object.entries(p)) overrides[k] = value(env[k], v)
+        }
+      }
+      return Object.assign(
+        Object.create(null),
+        env,
+        overrides,
+        Object.fromEntries(Object.entries(writes).map(([k, v]) => [k, value(env[k], v)])),
+        leaf ? {
+          in: (p: string) => { const t = infos.find(x => pathOf(x) === p) ?? refuse('', `no state ${p}`); return under(leaf, t) ? yes : no },
+          last: () => refuse('', 'a history read in a machine with eventless transitions, onDone, raise, enqueueActions, or entry/exit actions that write the context'),
+        } : {},
+      )
+    }
+
+    type QueuedEvent =
+      | {kind: 'done', state: Info}
+      | {kind: 'raised', event: string, payload?: (env: Obj) => Obj}
+    type Variant = {
+      conds: ((env: Obj) => Cond)[],
+      apply: (env: Obj) => Obj,
+      leaf: Info,
+      queue: QueuedEvent[],
+      exits?: boolean,
+    }
+
+    // Collect an `enqueueActions` block's branches, evaluating outer `if` conditions on the entry context of `enqueue`,
+    // then returning flat assign/raise/nested-enqueue sequences per branch.
+    type FlatBranch = {conds: ((env: Obj) => Cond)[], steps: ActionEffect[]}
+    const collectEnqueue = (steps: readonly ActionEffect[], entryEnv: (env: Obj) => Obj): FlatBranch[] => {
+      let branches: FlatBranch[] = [{conds: [], steps: []}]
+      for (const st of steps) {
+        if (st.kind === 'if') {
+          const next: FlatBranch[] = []
+          for (const b of branches) {
+            const thenBs = collectEnqueue(st.then, entryEnv)
+            for (const tb of thenBs) next.push({conds: [...b.conds, env => st.cond(entryEnv(env)), ...tb.conds], steps: [...b.steps, ...tb.steps]})
+            const elseBs = st.else ? collectEnqueue(st.else, entryEnv) : [{conds: [], steps: []}]
+            for (const eb of elseBs) next.push({conds: [...b.conds, env => st.cond(entryEnv(env)).not(), ...eb.conds], steps: [...b.steps, ...eb.steps]})
+          }
+          branches = next
+          if (branches.length > 64) refuse('', 'enqueueActions with more than 64 branches')
+        } else {
+          for (const b of branches) b.steps.push(st)
+        }
+      }
+      return branches
+    }
+
+    // Run a sequence of ActionEffects on a Variant, returning all resulting Variants (branching on `if` / `enqueue`).
+    const runEffects = (effects: readonly ActionEffect[], v: Variant, ev?: EvOverride): Variant[] => {
+      let cur: Variant[] = [v]
+      for (const eff of effects) {
+        const next: Variant[] = []
+        for (const u of cur) {
+          if (eff.kind === 'assign') {
+            const prevApply = u.apply, leaf = u.leaf
+            next.push({
+              ...u,
+              apply: env => {
+                const w = prevApply(env)
+                return {...w, ...eff.set(at(env, w, leaf, ev))}
+              },
+            })
+          } else if (eff.kind === 'raise') {
+            if (typeof eff.event !== 'string') return refuse('', 'raise() with a dynamic event name is not supported (use ifAction/enqueueActions with literal event types)')
+            const eventName: string = eff.event
+            const prevApply = u.apply, leaf = u.leaf, payloadFn = eff.payload
+            const capturedPayload = payloadFn ? (env: Obj) => payloadFn(at(env, prevApply(env), leaf, ev)) : undefined
+            next.push({
+              ...u,
+              queue: [...u.queue, {kind: 'raised', event: eventName, ...(capturedPayload ? {payload: capturedPayload} : {})}],
+            })
+          } else if (eff.kind === 'if') {
+            const prevApply = u.apply, leaf = u.leaf
+            const condFn = (env: Obj) => eff.cond(at(env, prevApply(env), leaf, ev))
+            next.push(...runEffects(eff.then, {...u, conds: [...u.conds, condFn]}, ev))
+            next.push(...runEffects(eff.else ?? [], {...u, conds: [...u.conds, env => condFn(env).not()]}, ev))
+          } else if (eff.kind === 'enqueue') {
+            const prevApply = u.apply, leaf = u.leaf
+            const entryEnv = (env: Obj) => at(env, prevApply(env), leaf, ev)
+            for (const b of collectEnqueue(eff.steps, entryEnv)) {
+              next.push(...runEffects(b.steps, {...u, conds: [...u.conds, ...b.conds]}, ev))
+            }
+          }
+        }
+        if (next.length > 64) refuse('', 'actions with more than 64 ways through')
+        cur = next
+      }
+      return cur
+    }
+
+    // One microstep: transition o of state src, taken from v.leaf (optionally driven by raised event `ev`).
+    const micro = (v: Variant, src: Info, o: Obj, effects: readonly ActionEffect[], where: string, ev?: EvOverride): Variant[] => {
+      if (o.target === undefined) return runEffects(effects, v, ev)
       const {to: T, viaHistory} = resolve(src, list(o.target)[0] as string)
-      if (viaHistory) refuse(where, 'a history target in a machine with eventless transitions or entry or exit actions that write the context')
+      if (viaHistory) refuse(where, 'a history target in a machine with eventless transitions, onDone, raise, enqueueActions, or entry/exit actions that write the context')
       // The transition's domain, as XState computes it: the source, for a target within it that isn't re-entered; else
       // the nearest state above the target that holds the source.
       const internal = version === 5 ? o.reenter !== true : o.internal === true || String(list(o.target)[0]).startsWith('.')
@@ -314,38 +535,101 @@ export function fromXState(machine: MachineLike, opts: Bridge = {}): Chart<Obj, 
       const exited = chain(v.leaf).filter(n => n !== D && under(n, D))
       const entered: Info[] = chain(T).filter(n => n !== D && under(n, D)).reverse()
       for (let n = T; ;) { const kids = infos.filter(x => x.parent === n && x.node.type !== 'history'); if (!kids.length) break; n = kids.find(k => k.segs.at(-1) === n.node.initial) ?? kids[0]!; entered.push(n) }
-      const all = [...exited.map(n => exitOf.get(n)), ...fs, ...entered.map(n => entryOf.get(n))].filter((f): f is (env: Obj) => Obj => !!f)
       const leaf = entered.at(-1) ?? leafOf(T)
-      return {conds: v.conds, leaf, apply: env => run(all, env, v.apply(env), v.leaf), exits: v.exits || exited.some(n => exitOf.get(n))}
+      const allEff: ActionEffect[] = [
+        ...exited.flatMap(n => exitEff.get(n) ?? []),
+        ...effects,
+        ...entered.flatMap(n => entryEff.get(n) ?? []),
+      ]
+      const hasExitWrites = exited.some(n => (exitEff.get(n)?.length ?? 0) > 0)
+      const out = runEffects(allEff, {...v, exits: v.exits || hasExitWrites}, ev).map(u => {
+        // Entering a final child of a compound state enqueues its parent's `onDone` event.
+        const done = entered.some(n => n === leaf) && leaf.node.type === 'final' && leaf.parent && leaf.parent.segs.length > 0
+          ? [{kind: 'done' as const, state: leaf.parent}]
+          : []
+        return {...u, leaf, queue: [...u.queue, ...done]}
+      })
+      return out
     }
-    // The eventless transitions from where a microstep lands, until none is enabled (at most a few in a row).
-    const settle = (v: Variant, depth: number): Variant[] => {
-      const cands = chain(v.leaf).flatMap(n => (alwaysOf.get(n) ?? []).map(a => ({n, ...a})))
-      if (!cands.length) return [v]
-      if (depth >= 6) refuse(pathOf(v.leaf), 'eventless transitions that may run more than 6 times in a row')
+
+    // Drain internal queue (onDone and raised events) after all `always` transitions are settled.
+    const drainQueue = (v: Variant, depth: number): Variant[] => {
+      if (!v.queue.length) return [v]
+      if (depth >= 8) refuse(pathOf(v.leaf), 'raised or onDone transitions that may run more than 8 times in a row')
+      const [head, ...rest] = v.queue as [QueuedEvent, ...QueuedEvent[]]
+      const base: Variant = {...v, queue: rest}
+      const after = (env: Obj, ev?: EvOverride) => at(env, base.apply(env), base.leaf, ev)
+
+      if (head.kind === 'done') {
+        const cands = onDoneOf.get(head.state) ?? []
+        if (!cands.length) return drainQueue(base, depth)
+        const out: Variant[] = [], prior: Guard[] = []
+        for (const {o, where, effects} of cands) {
+          const g = guardOfO(where, o), before = [...prior]
+          const taken: Variant = {...base, conds: [...base.conds, ...before.map(p => (env: Obj) => p(after(env)).not()), ...(g ? [(env: Obj) => g(after(env))] : [])]}
+          for (const next of micro(taken, head.state, o, effects, where)) out.push(...settle(next, depth + 1))
+          if (!g) return out
+          prior.push(g)
+        }
+        out.push(...drainQueue({...base, conds: [...base.conds, ...prior.map(p => (env: Obj) => p(after(env)).not())]}, depth))
+        if (out.length > 64) refuse(pathOf(v.leaf), 'macrostep with more than 64 ways through')
+        return out
+      }
+
+      // head.kind === 'raised': match transitions along chain(base.leaf) (innermost first, then document order).
+      const ev: EvOverride = {event: head.event, ...(head.payload ? {payload: head.payload} : {})}
+      const anc = chain(base.leaf)
+      const cands: Raw[] = []
+      for (const n of anc) {
+        for (const r of raws) if (r.event === head.event && r.src === n) cands.push(r)
+      }
+      if (!cands.length) return drainQueue(base, depth)
       const out: Variant[] = [], prior: Guard[] = []
-      const after = (env: Obj) => at(env, v.apply(env), v.leaf)
-      for (const {n, o, where} of cands) {
-        const g = guardOfO(where, o), before = [...prior]
-        const taken: Variant = {...v, conds: [...v.conds, ...before.map(p => (env: Obj) => p(after(env)).not()), ...(g ? [(env: Obj) => g(after(env))] : [])]}
-        out.push(...settle(micro(taken, n, o, where), depth + 1))
+      for (const r of cands) {
+        const g = guardOfO(r.where, r.o), before = [...prior]
+        const taken: Variant = {...base, conds: [...base.conds, ...before.map(p => (env: Obj) => p(after(env, ev)).not()), ...(g ? [(env: Obj) => g(after(env, ev))] : [])]}
+        for (const next of micro(taken, r.src, r.o, r.effects, r.where, ev)) out.push(...settle(next, depth + 1))
         if (!g) return out
         prior.push(g)
       }
-      out.push({...v, conds: [...v.conds, ...prior.map(p => (env: Obj) => p(after(env)).not())]})
+      out.push(...drainQueue({...base, conds: [...base.conds, ...prior.map(p => (env: Obj) => p(after(env, ev)).not())]}, depth))
+      if (out.length > 64) refuse(pathOf(v.leaf), 'macrostep with more than 64 ways through')
+      return out
+    }
+
+    // Eventless transitions (`always`) from where a microstep lands, until none is enabled, then drain internal queue.
+    const settle = (v: Variant, depth: number, alwaysDepth = 0): Variant[] => {
+      const cands = chain(v.leaf).flatMap(n => (alwaysOf.get(n) ?? []).map(a => ({n, ...a})))
+      if (!cands.length) return drainQueue(v, depth)
+      if (alwaysDepth >= 6) refuse(pathOf(v.leaf), 'eventless transitions that may run more than 6 times in a row')
+      const out: Variant[] = [], prior: Guard[] = []
+      const after = (env: Obj) => at(env, v.apply(env), v.leaf)
+      for (const {n, o, where, effects} of cands) {
+        const g = guardOfO(where, o), before = [...prior]
+        const taken: Variant = {...v, conds: [...v.conds, ...before.map(p => (env: Obj) => p(after(env)).not()), ...(g ? [(env: Obj) => g(after(env))] : [])]}
+        for (const next of micro(taken, n, o, effects, where)) out.push(...settle(next, depth + 1, alwaysDepth + 1))
+        if (!g) return out
+        prior.push(g)
+      }
+      out.push(...drainQueue({...v, conds: [...v.conds, ...prior.map(p => (env: Obj) => p(after(env)).not())]}, depth))
       if (out.length > 64) refuse(pathOf(v.leaf), 'eventless transitions with more than 64 ways through')
       return out
     }
-    // The start: XState enters the initial states, runs their entry actions and then takes any eventless transition
+
+    // The start: XState enters the initial states, runs their entry actions and then takes any eventless/onDone transition
     // enabled. Both are read on the initial context, which must decide them: an entry action's writes become the
-    // context's start (each a value the initial context fixes), and no eventless transition may be enabled there.
+    // context's start (each a value the initial context fixes), and no eventless, onDone or raised transition may run at start.
     const start = leafOf(infos[0]!), path0 = chain(start).reverse()
     const initGuards = path0.flatMap(n => (alwaysOf.get(n) ?? []).map(a => guardOfO(a.where, a.o)))
-    const entries0 = path0.map(n => entryOf.get(n)).filter((f): f is (env: Obj) => Obj => !!f)
+    const entries0 = path0.flatMap(n => entryEff.get(n) ?? [])
+    if (start.node.type === 'final' && start.parent && (onDoneOf.get(start.parent)?.length ?? 0) > 0) {
+      refuse(pathOf(start), 'an onDone transition the machine takes at once from its initial state')
+    }
+    if (entries0.some(hasRichEffect)) refuse(pathOf(start), 'an initial state entry action that uses raise or enqueueActions')
     if (initGuards.length || entries0.length) {
       if (initGuards.some(g => !g)) refuse(pathOf(start), 'an eventless transition the machine takes at once from its initial state')
-      const ctx0 = contextOf(root, opts.context, refuse, opts.ignore), env0: Obj = Object.create(null), kinds: Record<string, Kind<unknown> | undefined> = {}
-      for (const [k, v] of Object.entries(ctx0)) {
+      const env0: Obj = Object.create(null), kinds: Record<string, Kind<unknown> | undefined> = {}
+      for (const [k, v] of Object.entries(ctxSpec)) {
         const {kind, init} = typeof v === 'number' ? {kind: undefined, init: v} : v
         if (typeof init === 'function') refuse(pathOf(start), 'entry actions or an eventless transition at the start, over a context the params make')
         kinds[k] = kind
@@ -353,7 +637,10 @@ export function fromXState(machine: MachineLike, opts: Bridge = {}): Chart<Obj, 
       }
       const fixed = (o: Obj) => new Proxy(at(o, {}, start), {get: (x, k) => (typeof k === 'string' && !(k in x) ? refuse(pathOf(start), `entry actions or an eventless transition at the start that read ${k} (not the context)`) : x[k as string])})
       let writes: Obj = {}
-      for (const f of entries0) writes = {...writes, ...f(fixed({...env0, ...Object.fromEntries(Object.entries(writes).map(([k, w]) => [k, value(env0[k], w)]))}))}
+      for (const eff of entries0) {
+        const f = (eff as {kind: 'assign', set: (env: Obj) => Obj}).set
+        writes = {...writes, ...f(fixed({...env0, ...Object.fromEntries(Object.entries(writes).map(([k, w]) => [k, value(env0[k], w)]))}))}
+      }
       const known: Obj = {}
       for (const [k, w] of Object.entries(writes)) {
         const x = value(env0[k], w)
@@ -369,32 +656,51 @@ export function fromXState(machine: MachineLike, opts: Bridge = {}): Chart<Obj, 
         if (ok) refuse(pathOf(start), 'an eventless transition the machine takes at once from its initial state')
       }
     }
-    for (const {event, src: i, o, where} of raws) {
+
+    for (const {event, src: i, o, where, effects} of raws) {
       const to = o.target === undefined ? undefined : resolve(i, list(o.target)[0] as string)
       const when = guardOfO(where, o), from = fromOf(i, to?.to)
-      // Per state the machine may be in: where the transition exits states whose exit actions write the context, or
-      // lands where an eventless transition may be enabled, its macrostep by cases there; everywhere else one
-      // transition (its writes and the state it lands in the same from each), after those (which take every case
-      // where they are).
       const sources = i.segs.length ? leavesUnder(i) : top.filter(x => x.node.type !== 'final' && x.node.type !== 'history').flatMap(leavesUnder)
+      const needsPerLeaf = effects.some(hasRichEffect)
       let plain: Variant | undefined
       for (const leaf of sources) {
-        const v0 = micro({conds: [], apply: () => ({}), leaf}, i, o, where)
-        if (!v0.exits && !chain(v0.leaf).some(n => alwaysOf.get(n)?.length)) { plain ??= v0; continue }
-        for (const v of settle(v0, 0)) {
+        const vs = micro({conds: [], apply: () => ({}), leaf, queue: []}, i, o, effects, where)
+        const simple = !needsPerLeaf && vs.length === 1 && !vs[0]!.exits && !vs[0]!.conds.length && !vs[0]!.queue.length && !chain(vs[0]!.leaf).some(n => alwaysOf.get(n)?.length)
+        if (simple) { plain ??= vs[0]!; continue }
+        for (const v0 of vs) for (const v of settle(v0, 0)) {
           const conds = [...(when ? [when] : []), ...v.conds]
-          c = c.on(event, {from, ...(o.target === undefined && v.leaf === leaf ? {} : {to: pathOf(v.leaf), fresh: true}),
-            when: env => all(env.in(pathOf(leaf)), ...conds.map(f => f(env))), set: ((env: Obj) => v.apply(env)) as never})
+          c = c.on(event, {
+            from,
+            ...(o.target === undefined && v.leaf === leaf ? {} : {to: pathOf(v.leaf), fresh: true}),
+            when: env => all(env.in(pathOf(leaf)), ...conds.map(f => f(env))),
+            set: ((env: Obj) => v.apply(env)) as never,
+          })
         }
       }
       if (plain) {
-        // (a transition with no target writes as its actions do from wherever it is taken: in the state it starts in)
-        const p = plain, fs = actionsOf(where, list(o.actions)), apply = o.target === undefined ? (env: Obj) => run(fs, env, {}) : p.apply
+        const p = plain
+        const apply = o.target === undefined ? (env: Obj) => runEffects(effects, {conds: [], apply: () => ({}), leaf: p.leaf, queue: []})[0]!.apply(env) : p.apply
         c = c.on(event, {from, ...(o.target === undefined ? {} : {to: pathOf(p.leaf), fresh: true}), ...(when ? {when} : {}), set: ((env: Obj) => apply(env)) as never})
       }
     }
   }
-  for (const [event, regions] of writers) if (regions.size > 1) refuse(`on ${event}`, `regions ${[...regions].join(' and ')} both write the context (XState runs their actions one after another)`)
+
+  // Check parallel context conflicts: allow disjoint writes across regions, refuse overlapping writes or read-after-write.
+  for (const [event, byReg] of regionRW) {
+    const entries = [...byReg.entries()]
+    for (let a = 0; a < entries.length; a++) {
+      for (let b = a + 1; b < entries.length; b++) {
+        const [r1, rw1] = entries[a]!, [r2, rw2] = entries[b]!
+        if (!orthogonal(r1, r2)) continue
+        const sharedWrite = [...rw1.writes].find(k => rw2.writes.has(k))
+        if (sharedWrite) refuse(`on ${event}`, `regions ${r1} and ${r2} both write the context (${sharedWrite}) (XState runs their actions one after another)`)
+        const r1ToR2 = [...rw1.writes].find(k => rw2.reads.has(k))
+        if (r1ToR2) refuse(`on ${event}`, `regions ${r1} and ${r2} both touch ${r1ToR2} in the context (XState runs their actions one after another)`)
+        const r2ToR1 = [...rw2.writes].find(k => rw1.reads.has(k))
+        if (r2ToR1) refuse(`on ${event}`, `regions ${r1} and ${r2} both touch ${r2ToR1} in the context (XState runs their actions one after another)`)
+      }
+    }
+  }
   return c
 }
 
@@ -443,6 +749,36 @@ function contextOf(root: XNode, given: Bridge['context'], refuse: (where: string
 
 const canonical = (v: unknown): string => (v && typeof v === 'object' ? `{${Object.keys(v).sort().map(k => `${k}:${canonical((v as Obj)[k])}`).join(',')}}` : JSON.stringify(v))
 
+// Reconstruct XState's snapshot `.value` from a decoded chart state, handling compound nesting and nested parallel regions.
+function reconstructValue(root: XNode, d: Obj): unknown {
+  const fromField = (node: XNode, field: string): unknown => {
+    const raw = String(d[field])
+    if (raw === STATELESS) return {}
+    const segs = raw.split('.')
+    // Walk down `node` following `segs` to check if the leaf is a nested parallel state.
+    let cur: XNode | undefined = node
+    for (const seg of segs) cur = cur?.states?.[seg]
+    let leafVal: unknown
+    if (cur?.type === 'parallel') {
+      leafVal = Object.fromEntries(
+        Object.entries(cur.states ?? {})
+          .filter(([, kid]) => kid.type !== 'history')
+          .map(([k, kid]) => [k, fromField(kid, `${field}.${raw}.${k}`)]),
+      )
+      return segs.reduceRight<unknown>((acc, seg) => ({[seg]: acc}), leafVal)
+    }
+    return segs.reduceRight<unknown>((acc, seg) => (acc === undefined ? seg : {[seg]: acc}), undefined)
+  }
+  if (root.type === 'parallel') {
+    return Object.fromEntries(
+      Object.entries(root.states ?? {})
+        .filter(([, kid]) => kid.type !== 'history')
+        .map(([k, kid]) => [k, fromField(kid, k)]),
+    )
+  }
+  return fromField(root, 'state')
+}
+
 // The chart against the machine itself: random events (a payload from `payload`, if the events carry one) sent to a
 // fresh XState actor and to the compiled rule, the state value and the context compared after every event.
 export type XActor = {send: (e: never) => void, getSnapshot: () => {value: unknown, context?: unknown}}
@@ -454,11 +790,6 @@ export function conforms(c: Chart<Obj, Obj, Obj>, machine: MachineLike, createAc
   const value = (segs: string[]): unknown => segs.reduceRight<unknown>((acc, seg) => (acc === undefined ? seg : {[seg]: acc}), undefined)
   const r = c.rule, g = r.compiled(), ps = r.encodeParams((opts.params ?? {}) as never)
   const rand = seeded(opts.seed ?? 1)
-  const valueOf = (d: Obj): unknown => {
-    const nest = (path: string): unknown => path.split('.').reduceRight<unknown>((acc, seg) => (acc === undefined ? seg : {[seg]: acc}), undefined)
-    if (root.type === 'parallel') return Object.fromEntries(Object.keys(root.states ?? {}).filter(k => root.states![k]!.type !== 'history').map(k => [k, nest(String(d[k]))]))
-    return d.state === STATELESS ? {} : nest(String(d.state))
-  }
   const contextKeys = opts.context ?? Object.keys((root.context && typeof root.context === 'object' ? root.context : {}) as Obj)
   let checked = 0
   for (let run = 0; run < (opts.runs ?? 100); run++) {
@@ -475,7 +806,7 @@ export function conforms(c: Chart<Obj, Obj, Obj>, machine: MachineLike, createAc
       opts.beforeSend?.(type, payload)
       actor.send((opts.event ? opts.event(type, payload) : {type, ...payload}) as never)
       st = g.step(ps, st, r.encodeInput({event: type, ...payload} as never))
-      const snap = actor.getSnapshot() as {value: unknown, context?: Obj}, d2 = r.decode(st), want = valueOf(d2)
+      const snap = actor.getSnapshot() as {value: unknown, context?: Obj}, d2 = r.decode(st), want = reconstructValue(root, d2)
       if (canonical(snap.value) !== canonical(want)) { actor.stop?.(); return {checked, failure: `after ${sent.join(', ')}: XState is in ${JSON.stringify(snap.value)}, the chart in ${JSON.stringify(want)}`} }
       for (const k of contextKeys) if (JSON.stringify(snap.context?.[k]) !== JSON.stringify(d2[k])) { actor.stop?.(); return {checked, failure: `after ${sent.join(', ')}: XState's ${k} is ${JSON.stringify(snap.context?.[k])}, the chart's ${JSON.stringify(d2[k])}`} }
       checked++

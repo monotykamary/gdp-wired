@@ -32,10 +32,15 @@ c.prove([c.law('the retries stay within 2', ({retries}) => retries.atMost(2))])
 conforms(c, orderMachine, createActor, {runs: 300, depth: 16})
 ```
 
-- **Read:** nested states, parallel roots, deep history, final states, targetless (internal) transitions, named guards
-  and actions with params, `invoke` `onDone`/`onError` and single `after` timers (as external events, once per visit),
-  and `always` / context-writing `entry`/`exit` folded into XState's macrostep. What a chart cannot run the same way,
-  and any key `fromXState` does not read, is refused when built with the reason.
+- **Read:** nested states, parallel roots and nested parallel states (including disjoint parallel context writes on the
+  same event), deep history, final states, targetless (internal) transitions, named guards and actions with params,
+  `invoke` `onDone`/`onError` and single `after` timers (as external events, once per visit), and `always`,
+  compound-state `onDone`, `raise`, `enqueueActions` (via `assignAction`, `raiseAction`, `ifAction`, `enqueueAction`),
+  and context-writing `entry`/`exit` folded into XState's macrostep. What a chart cannot run the same way, and any key
+  `fromXState` does not read, is refused when built with the reason.
+- **Offline trace conformance:** `conformTrace(chartOrRule, jsonl, {laws?, strict?})` (`gdp-wired/trace`) and
+  `gdp-wired conform <file> --trace <run.jsonl>` check recorded JSONL logs (including XState `{value, context}`
+  snapshots) against any rule or chart and report the exact diverging step, line, and field.
 - **Extraction (only when asked):** `extractXState('./order.ts')` (`gdp-wired/extract`) reads guards and actions from
   the machine's source and runs `conforms` against the project's own `xstate`.
 - **CLI law comments on XState files:** as of 0.57, `npx gdp-wired-cli check order.ts` checks `// gdp: law` comments on

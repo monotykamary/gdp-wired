@@ -1515,3 +1515,47 @@ test('a TypeScript base class in a relative import, and Python\'s super(C, self)
   sampledProof(p.rules[0]!.laws[0]!)
   expect(p.exit).toBe(0)
 }, 120_000)
+
+test('gdp-wired conform checks a JSONL trace against an extracted TypeScript rule (exit 0 on ok, 1 on mismatch, 2 on parse error)', async () => {
+  const {main} = await import('./cli.ts')
+  const d = files({
+    'bucket.ts': `export class Bucket {
+  used = 0
+  constructor(readonly cap: number) {}
+  take(n: number): boolean {
+    if (n < 0 || this.used + n > this.cap) return false
+    this.used += n
+    return true
+  }
+}
+`,
+    'ok.jsonl': [
+      JSON.stringify({params: {cap: 10}}),
+      JSON.stringify({input: {method: 'take', n: 4}, state: {used: 4, take_result: true}}),
+      JSON.stringify({input: {method: 'take', n: 7}, state: {used: 4, take_result: false}}),
+      JSON.stringify({input: {method: 'take', n: 6}, state: {used: 10, take_result: true}}),
+    ].join('\n'),
+    'bad.jsonl': [
+      JSON.stringify({params: {cap: 10}}),
+      JSON.stringify({input: {method: 'take', n: 4}, state: {used: 4}}),
+      JSON.stringify({input: {method: 'take', n: 7}, state: {used: 11}}),
+    ].join('\n'),
+    'malformed.jsonl': '{not valid json',
+  })
+  const runCli = async (argv: string[]) => {
+    const chunks: string[] = [], orig = process.stdout.write.bind(process.stdout)
+    process.stdout.write = ((s: string | Uint8Array) => { chunks.push(String(s)); return true }) as typeof process.stdout.write
+    try { const code = await main(argv); return {code, out: chunks.join('')} } finally { process.stdout.write = orig }
+  }
+  const rOk = await runCli(['conform', `${d}/bucket.ts`, '--trace', `${d}/ok.jsonl`, '--json'])
+  expect(rOk.code, rOk.out).toBe(0)
+  expect(JSON.parse(rOk.out)).toMatchObject({ok: true, steps: 3, finalState: {used: 10}})
+
+  const rBad = await runCli(['conform', `${d}/bucket.ts`, '--trace', `${d}/bad.jsonl`, '--json'])
+  expect(rBad.code, rBad.out).toBe(1)
+  expect(JSON.parse(rBad.out)).toMatchObject({ok: false, failure: {step: 2, line: 3, kind: 'mismatch', field: 'used', expected: 11, actual: 4}})
+
+  const rParse = await runCli(['conform', `${d}/bucket.ts`, '--trace', `${d}/malformed.jsonl`])
+  expect(rParse.code).toBe(2)
+  expect(rParse.out).toContain('FAIL (parse)')
+}, 60_000)

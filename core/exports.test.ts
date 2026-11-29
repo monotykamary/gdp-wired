@@ -120,16 +120,26 @@ test('Effect Schema: public typed frontend stays on the existing optional Effect
   }
 })
 
-test('xstate: public subpath exports MBT helpers without xstate type imports', async () => {
+test('xstate: public subpath exports MBT and v5 action helpers without xstate type imports', async () => {
   const e = pkg.exports['./xstate']!
   expect(e.types).toBe('./dist/core/xstate.d.ts')
   expect(build.files).toContain('core/xstate.ts')
   const mod = await import(built ? `${pkg.name}/xstate` : `${root}core/xstate.ts`) as Record<string, unknown>
-  for (const fn of ['fromXState', 'conforms', 'eventsOf', 'toLogic', 'runToEvents', 'serializeState']) expect(typeof mod[fn]).toBe('function')
+  for (const fn of ['fromXState', 'conforms', 'eventsOf', 'toLogic', 'runToEvents', 'serializeState', 'assignAction', 'raiseAction', 'ifAction', 'enqueueAction']) expect(typeof mod[fn]).toBe('function')
   if (built) {
     const declarations = readFileSync(`${root}dist/core/xstate.d.ts`, 'utf8')
     expect(declarations).not.toMatch(/from ['"](?:xstate|@xstate\/graph)(?:\/[^'"]*)?['"]/)
   }
+})
+
+test('offline trace conformance: separate public subpath with no runtime dependencies', async () => {
+  const e = pkg.exports['./trace']!
+  expect(e.types).toBe('./dist/core/trace.d.ts')
+  expect(build.files).toContain('core/trace.ts')
+  const mod = await import(built ? `${pkg.name}/trace` : `${root}core/trace.ts`) as Record<string, unknown>
+  expect(typeof mod.conformTrace).toBe('function')
+  expect(typeof mod.parseTraceJsonl).toBe('function')
+  expect(typeof mod.formatTraceResult).toBe('function')
 })
 
 test('security templates: public subpath, declarations and both builders', async () => {

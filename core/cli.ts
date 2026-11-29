@@ -47,7 +47,7 @@ const VERDICT = {proven: 'green', broken: 'red', unknown: 'yellow', 'not read': 
 // --- the options ---------------------------------------------------------------------------------------------------------
 export type Opts = {entry?: string, mode?: 'standalone', methods?: string[], failures?: 'refuse' | 'kept', onError?: 'refuse' | 'discard', json?: boolean, ms: number, work?: number, watchdogMs?: number, propose: boolean, root?: string,
   python?: string, clock?: string, cert?: string, [k: string]: unknown}
-const CLI_BOOL_FLAGS = new Set(['--json', '--no-propose', '--security', '--safety', '--require-review'])
+const CLI_BOOL_FLAGS = new Set(['--json', '--no-propose', '--security', '--safety', '--require-review', '--strict'])
 function args(argv: string[]): {cmd: string, targets: string[], o: Partial<Opts>} {
   const {positionals, flags} = parseCliFlags(argv, CLI_BOOL_FLAGS, true)
   const o: Partial<Opts> = {propose: true}
@@ -1325,6 +1325,7 @@ function printRule(r: RuleOut, o: Opts) {
 const label = (n: Name) => (n.role === 'answer' ? `${n.code.split('.').pop()}(...)` : n.role === 'input' && n.method ? `${n.method}(${n.code})` : n.role === 'result' && n.method ? `${n.method}() result` : n.code)
 
 const USAGE = `gdp-wired check <file|dir>... [--entry X] [--mode standalone] [--methods a,b] [--failures kept] [--on-error discard] [--json] [--ms 10000 | --work UNITS] [--watchdog-ms MS] [--no-propose] [--clock s|ms] [--cert <dir>] [--from any] [--require-review] [--security]
+gdp-wired conform <file> --trace <run.jsonl> [--entry X] [--params '{"..."}'] [--strict] [--json]
 gdp-wired emit <module>#<export> [--out <file.ts>] [--check] [--verify] [--laws <export>] [--step-laws <export>] [--name <ident>] [--from any] [--ms 10000] [--json]
 gdp-wired lift <capsule> <source.json> [--out DIR] [--emit-only] [--sha256 HASH] [--json]
 gdp-wired mutate <config.json> [--json]
@@ -1388,6 +1389,37 @@ async function draft(target: string, o: Opts): Promise<number> {
   return kept.length ? 0 : 2
 }
 
+async function conform(target: string, o: Opts): Promise<number> {
+  const {conformTrace, formatTraceResult} = await import('./trace.ts')
+  const traceFile = o.trace as string | undefined
+  if (!traceFile) { out('gdp-wired conform: --trace <run.jsonl>'); return 2 }
+  const absTrace = path.resolve(traceFile)
+  if (!fs.existsSync(absTrace)) { out(`gdp-wired conform: ${traceFile}: no such file`); return 2 }
+  let extraParams: Record<string, unknown> | undefined
+  if (o.params !== undefined) {
+    try { extraParams = (typeof o.params === 'string' ? JSON.parse(o.params) : o.params) as Record<string, unknown> } catch (e) {
+      out(`gdp-wired conform: invalid --params JSON (${(e as Error).message})`); return 2
+    }
+  }
+  const t = targetsOf(target)[0]!, rules = await drivePipeline(rulesOf(t, {...o, propose: false}, [])), hit = rules.find(r => r.x.ok && r.x.rule)
+  if (!hit?.x.rule) {
+    const why = rules[0]?.x.refusals[0]?.what ?? 'no rule read'
+    if (o.json) out(JSON.stringify({ok: false, error: `${target}: ${why}`}, null, 1))
+    else out(`gdp-wired conform: no rule read from ${target}: ${why}`)
+    return 2
+  }
+  const text = fs.readFileSync(absTrace, 'utf8')
+  const result = conformTrace(hit.x.rule as never, text, {
+    ...(extraParams ? {params: extraParams} : {}),
+    ...(hit.x.names ? {names: hit.x.names} : {}),
+    strict: Boolean(o.strict),
+  })
+  if (o.json) out(JSON.stringify({file: target, entry: hit.entry, trace: traceFile, ...result}, null, 1))
+  else out(formatTraceResult(result, `${target}${hit.entry ? `: ${hit.entry}` : ''}`))
+  if (result.ok) return 0
+  return result.failure?.kind === 'parse' ? 2 : 1
+}
+
 // Every target's rules and their laws, and the exit code (1: a stated law broken; 2: one not checked, or with
 // --require-review, one cited unreviewed).
 export async function main(argv: string[]): Promise<number> {
@@ -1395,6 +1427,7 @@ export async function main(argv: string[]): Promise<number> {
   if (argv[0] === 'emit') return (await import('./emit-cli.ts')).emitMain(argv.slice(1))
   const {cmd, targets, o: given} = args(argv)
   const o: Opts = {ms: 10_000, propose: true, ...given}
+  if (cmd === 'conform' && targets.length === 1) return conform(targets[0]!, o)
   if (cmd === 'mutate' && targets.length === 1) {
     const {checkMutations} = await import('./mutate.ts')
     const file = path.resolve(targets[0]!), config = JSON.parse(fs.readFileSync(file, 'utf8')) as import('./mutate.ts').MutationConfig

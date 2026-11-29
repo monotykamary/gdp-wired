@@ -360,6 +360,7 @@ The npm package is the library. Its entry points:
 | `gdp-wired` | The builders, `proveRule` and the other provers, `minimizeRun` |
 | `gdp-wired/machine` | The runtimes: the interpreter, generated JavaScript, `search` |
 | `gdp-wired/extract`, `gdp-wired/effect`, `gdp-wired/xstate` | Rules read from TypeScript, Effect services and XState machines (need `typescript`; Effect needs `effect`) |
+| `gdp-wired/trace` | Offline JSONL trace conformance against a rule or chart (`conformTrace`, `gdp-wired conform`) |
 | `gdp-wired/infer`, `gdp-wired/discover` | Invariants and lemmas nobody stated |
 | `gdp-wired/compose`, `gdp-wired/minimize` | Composition; shrinking a breaking run |
 | `gdp-wired/lean` | The Lean export |

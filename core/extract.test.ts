@@ -832,9 +832,94 @@ test('XState: what a factory or a machine could not run the same way is refused,
   // two timers in a state fire in the order of their delays: refused; a guard writing the context from outside: an effect
   const timers = extractXState(m(`export const mm = setup({}).createMachine({initial: 'a', states: {a: {after: {100: 'b', 200: 'c'}}, b: {}, c: {}}})`), {file: 'm.ts', entry: 'mm', xstate})
   expect(timers.refusals[0]!.what).toMatch(/two timers in one state/)
-  // raise sends to the machine itself: refused
-  const raise = extractXState(`import {setup, raise} from 'xstate'\nexport const mm = setup({actions: {again: raise({type: 'GO'})}}).createMachine({initial: 'a', states: {a: {on: {GO: {target: 'b', actions: 'again'}}}, b: {}}})`, {file: 'm.ts', entry: 'mm', xstate})
-  expect(raise.refusals[0]!.what).toMatch(/sends to the machine itself/)
+  // sendTo sends to another actor: refused
+  const sendTo = extractXState(`import {setup, sendTo} from 'xstate'\nexport const mm = setup({actions: {notify: sendTo('child', {type: 'GO'})}}).createMachine({initial: 'a', states: {a: {on: {GO: {target: 'b', actions: 'notify'}}}, b: {}}})`, {file: 'm.ts', entry: 'mm', xstate})
+  expect(sendTo.refusals[0]!.what).toMatch(/sends to another actor/)
+})
+
+test('XState v5: extractXState reads compound onDone, raise, enqueueActions, and nested parallel states', () => {
+  // 1. Compound onDone + enqueueActions (with check, enqueue.assign, enqueue.raise)
+  const x = extractXState(`import {setup, assign, enqueueActions} from 'xstate'
+    export const job = setup({
+      types: {} as {context: {tries: number, billed: number}, events: {type: 'FAIL'} | {type: 'RETRY'} | {type: 'ABORT'} | {type: 'FINISH'}},
+      guards: {underCap: ({context}) => context.tries < 3},
+      actions: {
+        charge: assign({billed: ({context}) => context.billed + 1}),
+        onFail: enqueueActions(({enqueue, check}) => {
+          if (check('underCap')) {
+            enqueue.assign({tries: ({context}) => context.tries + 1})
+            enqueue.raise({type: 'RETRY'})
+          } else {
+            enqueue.raise({type: 'ABORT'})
+          }
+        }),
+      },
+    }).createMachine({
+      id: 'job', initial: 'running', context: {tries: 0, billed: 0},
+      states: {
+        running: {
+          initial: 'step1',
+          onDone: {target: 'complete', actions: 'charge'},
+          states: {
+            step1: {on: {FAIL: {actions: 'onFail'}, RETRY: 'step1', ABORT: '#job.failed', FINISH: 'done'}},
+            done: {type: 'final'},
+          },
+        },
+        complete: {type: 'final'},
+        failed: {type: 'final'},
+      },
+    })`, {file: 'job.ts', entry: 'job', xstate, check: {runs: 150, depth: 12}})
+  if (!x.ok) throw new Error(JSON.stringify(x.refusals))
+  expect(x.evidence!.events).toBeGreaterThan(1000)
+  const c = x.chart!
+  expect(c.prove([
+    c.law('at most 3 retries', ({tries}: any) => tries.atMost(3)),
+    c.law('billed at most once', ({billed}: any) => billed.atMost(1)),
+  ])).toMatchObject({proven: true, checked: true})
+
+  // 2. Standalone raise() with computed payload
+  const r = extractXState(`import {setup, assign, raise} from 'xstate'
+    export const adder = setup({
+      types: {} as {context: {n: number}, events: {type: 'KICK'} | {type: 'ADD', delta: number}},
+      actions: {
+        kick: raise(({context}) => ({type: 'ADD', delta: context.n < 4 ? 1 : 0})),
+        add: assign({n: ({context, event}) => event.type === 'ADD' ? context.n + event.delta : context.n}),
+      },
+    }).createMachine({
+      id: 'adder', initial: 'ready', context: {n: 0},
+      states: {
+        ready: {on: {KICK: {actions: 'kick'}, ADD: {actions: 'add'}}},
+      },
+    })`, {file: 'adder.ts', entry: 'adder', xstate, check: {runs: 100, depth: 12}})
+  if (!r.ok) throw new Error(JSON.stringify(r.refusals))
+  expect(r.evidence!.events).toBeGreaterThan(500)
+
+  // 3. Nested parallel state with disjoint context writes on one event
+  const p = extractXState(`import {setup, assign} from 'xstate'
+    export const editor = setup({
+      types: {} as {context: {b: number, i: number}, events: {type: 'OPEN'} | {type: 'BOTH'} | {type: 'CLOSE'}},
+      actions: {
+        incB: assign({b: ({context}) => context.b + 1}),
+        incI: assign({i: ({context}) => context.i + 1}),
+      },
+    }).createMachine({
+      id: 'editor', initial: 'idle', context: {b: 0, i: 0},
+      states: {
+        idle: {on: {OPEN: 'editing'}},
+        editing: {
+          type: 'parallel',
+          on: {CLOSE: 'idle'},
+          states: {
+            bold: {initial: 'off', states: {off: {on: {BOTH: {target: 'on', actions: 'incB'}}}, on: {}}},
+            italic: {initial: 'off', states: {off: {on: {BOTH: {target: 'on', actions: 'incI'}}}, on: {}}},
+          },
+        },
+      },
+    })`, {file: 'editor.ts', entry: 'editor', xstate, check: {runs: 100, depth: 12}})
+  if (!p.ok) throw new Error(JSON.stringify(p.refusals))
+  expect(p.chart!.prove([
+    p.chart!.law('b equals i', ({b, i}: any) => b.eq(i)),
+  ])).toMatchObject({proven: true, checked: true})
 })
 
 // Default auto-search may use 10s, beyond Bun's 5s test default.

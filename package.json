@@ -76,6 +76,10 @@
       "types": "./dist/core/xstate.d.ts",
       "default": "./dist/core/xstate.js"
     },
+    "./trace": {
+      "types": "./dist/core/trace.d.ts",
+      "default": "./dist/core/trace.js"
+    },
     "./discover": {
       "types": "./dist/core/discover.d.ts",
       "default": "./dist/core/discover.js"

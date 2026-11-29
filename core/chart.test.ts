@@ -108,3 +108,40 @@ test('internal transitions, outputs reset each step, a named state field and a d
   expect(binding('grants after closing').prove([], bindingLaws(binding('grants after closing'))).proven).toBe(false)
   expect(() => chart('x').events('a').states({s: {}}).on('b', {from: 's'}).rule).toThrow(/isn't one of the events declared/)
 }, 30_000)
+
+test('nested parallel states: orthogonal transitions, parent exit, child-to-outside exit, check() and prove()', () => {
+  const editor = chart('editor')
+    .context({edits: 0})
+    .states({
+      idle: {},
+      editing: {
+        parallel: true,
+        states: {
+          bold: {states: {off: {}, on: {}}},
+          italic: {states: {off: {}, on: {}, secret: {}}},
+        },
+      },
+      archived: {final: true},
+    })
+    .on('open', {from: 'idle', to: 'editing'})
+    .on('toggleBold', {from: 'editing.bold.off', to: 'editing.bold.on', set: ({edits}) => ({edits: edits.plus(1)})})
+    .on('toggleBold', {from: 'editing.bold.on', to: 'editing.bold.off', set: ({edits}) => ({edits: edits.plus(1)})})
+    .on('toggleItalic', {from: 'editing.italic.off', to: 'editing.italic.on'})
+    .on('toggleItalic', {from: 'editing.italic.on', to: 'editing.italic.off'})
+    .on('secret', {from: 'editing.italic.off', to: 'editing.italic.secret', when: env => env.in('archived')})
+    .on('close', {from: 'editing', to: 'idle'})
+    .on('archive', {from: 'editing.bold.on', to: 'archived'})
+
+  const report = editor.check()
+  expect(report.ok).toBe(true)
+  expect(report.stuck).toEqual([])
+  expect(report.ambiguous).toEqual([])
+  expect(report.reached['editing.italic.secret']).toBe('unreachable')
+  const openRun = report.reached['editing.bold.off']
+  expect(typeof openRun === 'object' && openRun.run.map(x => x.event)).toEqual(['open'])
+
+  expect(editor.prove([
+    editor.law('archived implies edited', env => env.in('archived').implies(env.edits.atLeast(1))),
+    editor.law('bold on implies edited', env => env.in('editing.bold.on').implies(env.edits.atLeast(1))),
+  ])).toMatchObject({proven: true, checked: true})
+})

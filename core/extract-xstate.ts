@@ -18,9 +18,11 @@
 // - The context: its fields of the subset's types (numbers, booleans, string unions, strings, each also as `T | null`
 //   or optional, a maybe); a field of another type (an object, a function) is left out where no guard or kept write
 //   reads it (it reaches only the actors and effects outside), else refused where it is read.
-// - Actions: `assign`; `emit`, `sendParent`, v4's `sendUpdate`, `spawnChild` and `log` write no context (what they
-//   send goes outside: an emitted event to listeners, a spawned actor's answers come back as events from outside);
-//   `raise`, `sendTo`, `enqueueActions`, `forwardTo`, `cancel`, `stopChild` and v4's `choose` and `pure` are refused.
+// - Actions: `assign`, `raise` (with literal event type, static or computed payload), `enqueueActions` (with `if`/`else`,
+//   `check`, `enqueue.assign`, `enqueue.raise`, `enqueue('named')`, and outside effects); `emit`, `sendParent`, v4's
+//   `sendUpdate`, `spawnChild` and `log` write no context (what they send goes outside: an emitted event to listeners, a
+//   spawned actor's answers come back as events from outside); `sendTo`, `forwardTo`, `cancel`, `stopChild` and v4's
+//   `choose` and `pure` are refused.
 // - v4 machines (`createMachine(config, options)`): `cond`, `(context, event)` guards and actions, `services`. The check
 //   runs them on the XState v4 given (opts.xstate).
 import ts from 'typescript'
@@ -34,7 +36,7 @@ import type {Name} from './extract.ts'
 import type {Rule} from './dsl.ts'
 import {type Printer, kindOf, pb, pterm, sortsOf} from './extract-print.ts'
 import {type Coverage, sandbox} from './extract-check.ts'
-import {conforms, eventsOf, fromXState} from './xstate.ts'
+import {assignAction, conforms, enqueueAction, eventsOf, fromXState, ifAction, raiseAction} from './xstate.ts'
 
 export type XStateOptions = {
   // The file's name, for code given as a string; the machine (or the function that makes one), by default the file's one.
@@ -331,41 +333,237 @@ function readXState(code: string, opts: XStateOptions & {file: string, entry: st
     // A write that can't be read (from a payload the subset doesn't read, of another type than the field's) is kept as
     // why: the field it writes is left out where nothing else reads it, else refused there.
     type Write = {k: string, x?: V, failed?: string}
+    type ActionIR =
+      | {k: 'assign', writes: Write[]}
+      | {k: 'raise', event: string, payload?: [string, V][]}
+      | {k: 'if', cond: B | {in: string}, then: ActionIR[], else?: ActionIR[]}
+      | {k: 'enqueue', steps: ActionIR[]}
+      | {k: 'ref', name: string}
     const failing = <T>(f: () => T): T | {failed: string} => { try { return f() } catch (e) { if (e instanceof Refusal) return {failed: `${e.where}: ${e.what}`}; throw e } }
-    const actionOf = (a: ts.Expression, name: string): Write[] | null => {
+
+    // Parse an `assign(arg)` call (shared by standalone `assign(...)` and `enqueue.assign(...)`).
+    const readAssign = (a: ts.CallExpression, name: string): Write[] => {
+      const arg = a.arguments[0] ? strip(a.arguments[0]) : refuse(a, 'assign()')
+      const writes: Write[] = []
+      if (ts.isObjectLiteralExpression(arg)) {
+        for (const p of arg.properties) {
+          if (!ts.isPropertyAssignment(p)) { refuse(p, 'an assign entry other than key: value'); continue }
+          const k = memberName(p.name), v1 = strip(p.initializer)
+          const x = failing(() => (isFn(v1) ? run(v1, `the action ${name}'s ${k}`).v : ex.ev(v1, {pc: [], locals: new Map(scope), heap: ctxHeap() as never, wrote: [], nows: 0})[0]))
+          writes.push('failed' in x ? {k, failed: x.failed} : {k, x})
+        }
+      } else {
+        const r = failing(() => run(arg, `the action ${name}`))
+        if ('failed' in r) {
+          // Unread as a whole: the fields it returns (an object literal's) each written by it, unread.
+          const body = isFn(arg) ? (ts.isBlock(arg.body) ? (arg.body.statements.at(-1) && ts.isReturnStatement(arg.body.statements.at(-1)!) ? (arg.body.statements.at(-1) as ts.ReturnStatement).expression : undefined) : arg.body) : undefined
+          const lit = body && strip(body)
+          if (!lit || !ts.isObjectLiteralExpression(lit)) refuse(arg, r.failed)
+          for (const p of (lit as ts.ObjectLiteralExpression).properties) if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) writes.push({k: memberName(p.name), failed: r.failed})
+        } else {
+          const {v: out, p} = r
+          const o = out.t === 'ref' ? p.heap.get(out.id) : undefined
+          if (o?.k !== 'rec') refuse(arg, `the action ${name} returns other than an object of context fields`)
+          for (const [k, x] of (o as {fields: Map<string, V>}).fields) writes.push({k, x})
+        }
+      }
+      for (const w of writes) if (!fields.some(f => f.k === w.k)) refuse(a, `the action ${name} assigns ${w.k}, not in the context`)
+      return writes
+    }
+
+    // Parse a `raise(arg)` call (shared by standalone `raise(...)` and `enqueue.raise(...)`).
+    const readRaise = (a: ts.CallExpression, name: string): ActionIR => {
+      if (a.arguments.length > 1) refuse(a, `the action ${name}: raise with delay/options is not in the subset`)
+      const arg = a.arguments[0] ? strip(a.arguments[0]) : refuse(a, `the action ${name}: raise()`)
+      let recFields: [string, V][]
+      if (ts.isObjectLiteralExpression(arg)) {
+        recFields = []
+        for (const p of arg.properties) {
+          if (!ts.isPropertyAssignment(p)) return refuse(p, `the action ${name}: raise entry other than key: value`)
+          const k = memberName(p.name)
+          const [v0] = ex.ev(strip(p.initializer), {pc: [], locals: new Map(scope), heap: ctxHeap() as never, wrote: [], nows: 0})
+          recFields.push([k, v0])
+        }
+      } else {
+        const {v: out, p} = run(arg, `the action ${name}`)
+        const o = out.t === 'ref' ? p.heap.get(out.id) : undefined
+        if (o?.k !== 'rec') return refuse(arg, `the action ${name}: raise returns other than an event object`)
+        recFields = [...(o as {fields: Map<string, V>}).fields]
+      }
+      const tp = recFields.find(([k]) => k === 'type')?.[1]
+      if (!tp || tp.t !== 'str' || tp.e.op !== 'slit') return refuse(arg, `the action ${name}: raise needs a constant string literal event type`)
+      const payload = recFields.filter(([k]) => k !== 'type')
+      return {k: 'raise', event: tp.e.value, ...(payload.length ? {payload} : {})}
+    }
+
+    // Parse an `enqueueActions(({context, event, enqueue, check}) => { ... })` body.
+    let namedGuardMap = new Map<string, B | {in: string}>()
+    const readEnqueueActions = (a: ts.CallExpression, name: string): ActionIR => {
+      if (v !== 5) refuse(a, `the action ${name}: enqueueActions is XState v5 only`)
+      const arg = a.arguments[0] ? valueOf(strip(a.arguments[0])) : refuse(a, `the action ${name}: enqueueActions()`)
+      if (!isFn(arg) && !ts.isFunctionDeclaration(arg)) return refuse(a, `the action ${name}: enqueueActions expects a function`)
+      if (arg.parameters.length > 1) refuse(arg, `the action ${name}: enqueueActions with params is not in the subset`)
+      if (arg.getSourceFile() === sf) (s.spans ??= []).push([arg.getStart(), arg.end])
+      // Identify parameter bindings for `enqueue`, `check`, `context`, `event` (destructured or via single param object).
+      let enqueueId: string | undefined, checkId: string | undefined, argObjId: string | undefined
+      let basePath: Path = {pc: [], locals: new Map(scope), heap: ctxHeap() as never, wrote: [], nows: 0}
+      const p0 = arg.parameters[0]
+      if (p0) {
+        if (ts.isIdentifier(p0.name)) {
+          argObjId = p0.name.text
+          basePath = ex.bind(p0.name, {t: 'ref', id: 'xs.arg'}, basePath)
+        } else if (ts.isObjectBindingPattern(p0.name)) {
+          for (const el of p0.name.elements) {
+            if (el.dotDotDotToken || !ts.isIdentifier(el.name)) return refuse(el, `the action ${name}: unsupported destructuring in enqueueActions`)
+            const propName = el.propertyName ? memberName(el.propertyName) : el.name.text
+            const localName = el.name.text
+            if (propName === 'enqueue') enqueueId = localName
+            else if (propName === 'check') checkId = localName
+            else if (propName === 'context') basePath.locals.set(localName, ctxValue())
+            else if (propName === 'event') basePath.locals.set(localName, {t: 'ref', id: 'xs.event'})
+            else refuse(el, `the action ${name}: enqueueActions parameter ${propName} is not in the subset`)
+          }
+        } else refuse(p0, `the action ${name}: unsupported parameter in enqueueActions`)
+      }
+      const isCallOn = (e: ts.Expression, id: string | undefined, propName: string): ts.CallExpression | undefined => {
+        const s0 = strip(e)
+        if (!ts.isCallExpression(s0)) return undefined
+        const ce = strip(s0.expression)
+        if (id && ts.isIdentifier(ce) && ce.text === id) return s0
+        if (argObjId && ts.isPropertyAccessExpression(ce) && ts.isIdentifier(ce.expression) && ce.expression.text === argObjId && ce.name.text === propName) return s0
+        return undefined
+      }
+      const isEnqueueMethod = (e: ts.Expression): {method: string, call: ts.CallExpression} | undefined => {
+        const s0 = strip(e)
+        if (!ts.isCallExpression(s0)) return undefined
+        const ce = strip(s0.expression)
+        if (!ts.isPropertyAccessExpression(ce)) return undefined
+        const obj = strip(ce.expression)
+        if (enqueueId && ts.isIdentifier(obj) && obj.text === enqueueId) return {method: ce.name.text, call: s0}
+        if (argObjId && ts.isPropertyAccessExpression(obj) && ts.isIdentifier(obj.expression) && obj.expression.text === argObjId && obj.name.text === 'enqueue') return {method: ce.name.text, call: s0}
+        return undefined
+      }
+      const evalCond = (e: ts.Expression, p: Path): B | {in: string} => {
+        e = strip(e)
+        if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) {
+          const inner = evalCond(e.operand, p)
+          if ('in' in inner) return refuse(e, `the action ${name}: negated stateIn guard in check() is not in the subset`)
+          return I.not(inner)
+        }
+        if (ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || e.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
+          const l = evalCond(e.left, p), r = evalCond(e.right, p)
+          if ('in' in l || 'in' in r) return refuse(e, `the action ${name}: boolean combination with stateIn in check() is not in the subset`)
+          return e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ? I.and(l, r) : I.or(l, r)
+        }
+        const chk = isCallOn(e, checkId, 'check')
+        if (chk) {
+          const gArg = chk.arguments[0] ? strip(chk.arguments[0]) : refuse(chk, `the action ${name}: check()`)
+          if (ts.isStringLiteral(gArg)) {
+            return namedGuardMap.get(gArg.text) ?? refuse(gArg, `the action ${name}: check(${JSON.stringify(gArg.text)}) names no guard in setup({guards})`)
+          }
+          if (ts.isObjectLiteralExpression(gArg)) {
+            const tp = prop(gArg, 'type')
+            if (tp && ts.isStringLiteral(tp)) {
+              if (prop(gArg, 'params')) refuse(gArg, `the action ${name}: check() with params is not in the subset`)
+              return namedGuardMap.get(tp.text) ?? refuse(gArg, `the action ${name}: check({type: ${JSON.stringify(tp.text)}}) names no guard in setup({guards})`)
+            }
+          }
+          return guardOf(gArg, `${name}.check`)
+        }
+        const [v0] = ex.ev(e, p)
+        if (v0.t !== 'bool') return refuse(e, `the action ${name}: enqueueActions condition is not a boolean`)
+        return v0.e
+      }
+      const readCall = (e: ts.Expression): ActionIR[] => {
+        const em = isEnqueueMethod(e)
+        if (em) {
+          if (em.method === 'assign') return [{k: 'assign', writes: readAssign(em.call, name)}]
+          if (em.method === 'raise') return [readRaise(em.call, name)]
+          if (['emit', 'sendParent', 'spawnChild', 'log'].includes(em.method)) {
+            notes.push(`the action ${name}: enqueue.${em.method} writes no context (outside the machine)`)
+            return []
+          }
+          return refuse(em.call, `the action ${name}: enqueue.${em.method} is not in the subset`)
+        }
+        const direct = isCallOn(e, enqueueId, 'enqueue')
+        if (direct) {
+          const sub = direct.arguments[0] ? strip(direct.arguments[0]) : refuse(direct, `the action ${name}: enqueue()`)
+          if (ts.isStringLiteral(sub)) return [{k: 'ref', name: sub.text}]
+          if (ts.isObjectLiteralExpression(sub)) {
+            const tp = prop(sub, 'type')
+            if (tp && ts.isStringLiteral(tp)) {
+              if (prop(sub, 'params')) refuse(sub, `the action ${name}: enqueue({type, params}) is not in the subset`)
+              return [{k: 'ref', name: tp.text}]
+            }
+          }
+          const inner = actionOf(sub, `${name}.enqueue`)
+          return inner ? [inner] : []
+        }
+        return refuse(e, `the action ${name}: statement inside enqueueActions must call enqueue(...) or enqueue.assign/raise(...)`)
+      }
+      const readStmts = (stmts: readonly ts.Statement[], p: Path): {steps: ActionIR[], returned: boolean} => {
+        const steps: ActionIR[] = []
+        let curP = p
+        for (let i = 0; i < stmts.length; i++) {
+          const st = stmts[i]!
+          if (ts.isEmptyStatement(st)) continue
+          if (ts.isReturnStatement(st)) {
+            if (st.expression) refuse(st, `the action ${name}: enqueueActions return with value`)
+            return {steps, returned: true}
+          }
+          if (ts.isVariableStatement(st)) {
+            for (const d of st.declarationList.declarations) {
+              if (!ts.isIdentifier(d.name) || !d.initializer) refuse(d, `the action ${name}: unsupported variable declaration in enqueueActions`)
+              const [val, nextP] = ex.ev(strip(d.initializer!), curP)
+              curP = {...nextP, locals: new Map(nextP.locals)}
+              curP.locals.set((d.name as ts.Identifier).text, val)
+            }
+            continue
+          }
+          if (ts.isExpressionStatement(st)) {
+            steps.push(...readCall(st.expression))
+            continue
+          }
+          if (ts.isIfStatement(st)) {
+            const cond = evalCond(st.expression, curP)
+            const asStmts = (s1: ts.Statement): readonly ts.Statement[] => (ts.isBlock(s1) ? s1.statements : [s1])
+            const thenRes = readStmts(asStmts(st.thenStatement), curP)
+            const elseRes = st.elseStatement ? readStmts(asStmts(st.elseStatement), curP) : {steps: [], returned: false}
+            const rest = stmts.slice(i + 1)
+            if (rest.length && (thenRes.returned || elseRes.returned)) {
+              const tail = readStmts(rest, curP)
+              const thenSteps = thenRes.returned ? thenRes.steps : [...thenRes.steps, ...tail.steps]
+              const elseSteps = elseRes.returned ? elseRes.steps : [...elseRes.steps, ...tail.steps]
+              steps.push({k: 'if', cond, then: thenSteps, ...(elseSteps.length ? {else: elseSteps} : {})})
+              return {steps, returned: thenRes.returned && elseRes.returned ? true : tail.returned}
+            }
+            steps.push({k: 'if', cond, then: thenRes.steps, ...(elseRes.steps.length ? {else: elseRes.steps} : {})})
+            continue
+          }
+          if (ts.isBlock(st)) {
+            const b = readStmts(st.statements, curP)
+            steps.push(...b.steps)
+            if (b.returned) return {steps, returned: true}
+            continue
+          }
+          refuse(st, `the action ${name}: unsupported statement in enqueueActions`)
+        }
+        return {steps, returned: false}
+      }
+      const body = arg.body!
+      const res = ts.isBlock(body) ? readStmts(body.statements, basePath) : {steps: readCall(body as ts.Expression), returned: false}
+      return {k: 'enqueue', steps: res.steps}
+    }
+
+    const actionOf = (a: ts.Expression, name: string): ActionIR | null => {
       const av = valueOf(a)
       if (ts.isFunctionDeclaration(av)) { notes.push(`the action ${name} writes no context (its effects outside the machine are left out)`); return null }
       a = av
       const fname = ts.isCallExpression(a) && ts.isIdentifier(a.expression) ? a.expression.text : undefined
-      if (fname === 'assign' && ts.isCallExpression(a)) {
-        const arg = a.arguments[0] ? strip(a.arguments[0]) : refuse(a, 'assign()')
-        const writes: Write[] = []
-        if (ts.isObjectLiteralExpression(arg)) {
-          for (const p of arg.properties) {
-            if (!ts.isPropertyAssignment(p)) { refuse(p, 'an assign entry other than key: value'); continue }
-            const k = memberName(p.name), v1 = strip(p.initializer)
-            const x = failing(() => (isFn(v1) ? run(v1, `the action ${name}'s ${k}`).v : ex.ev(v1, {pc: [], locals: new Map(scope), heap: ctxHeap() as never, wrote: [], nows: 0})[0]))
-            writes.push('failed' in x ? {k, failed: x.failed} : {k, x})
-          }
-        } else {
-          const r = failing(() => run(arg, `the action ${name}`))
-          if ('failed' in r) {
-            // Unread as a whole: the fields it returns (an object literal's) each written by it, unread.
-            const body = isFn(arg) ? (ts.isBlock(arg.body) ? (arg.body.statements.at(-1) && ts.isReturnStatement(arg.body.statements.at(-1)!) ? (arg.body.statements.at(-1) as ts.ReturnStatement).expression : undefined) : arg.body) : undefined
-            const lit = body && strip(body)
-            if (!lit || !ts.isObjectLiteralExpression(lit)) refuse(arg, r.failed)
-            for (const p of (lit as ts.ObjectLiteralExpression).properties) if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) writes.push({k: memberName(p.name), failed: r.failed})
-          } else {
-            const {v: out, p} = r
-            const o = out.t === 'ref' ? p.heap.get(out.id) : undefined
-            if (o?.k !== 'rec') refuse(arg, `the action ${name} returns other than an object of context fields`)
-            for (const [k, x] of (o as {fields: Map<string, V>}).fields) writes.push({k, x})
-          }
-        }
-        for (const w of writes) if (!fields.some(f => f.k === w.k)) refuse(a, `the action ${name} assigns ${w.k}, not in the context`)
-        return writes
-      }
-      if (fname && ['raise', 'sendTo', 'enqueueActions', 'forwardTo', 'cancel', 'stopChild', 'choose', 'pure', 'send', 'respond', 'escalate'].includes(fname)) return refuse(a, `the action ${name}: ${fname} (an action that sends to the machine itself, or picks its actions as it runs, is not in the subset)`)
+      if (fname === 'assign' && ts.isCallExpression(a)) return {k: 'assign', writes: readAssign(a, name)}
+      if (fname === 'raise' && ts.isCallExpression(a)) return readRaise(a, name)
+      if (fname === 'enqueueActions' && ts.isCallExpression(a)) return readEnqueueActions(a, name)
+      if (fname && ['sendTo', 'forwardTo', 'cancel', 'stopChild', 'choose', 'pure', 'send', 'respond', 'escalate'].includes(fname)) return refuse(a, `the action ${name}: ${fname} (an action that sends to another actor, or picks its actions dynamically, is not in the subset)`)
       if (fname && ['emit', 'sendParent', 'sendUpdate', 'spawnChild', 'log'].includes(fname)) { notes.push(`the action ${name}: ${fname} writes no context (${fname === 'spawnChild' ? 'the actor it starts answers by events from outside' : 'what it sends goes outside the machine'})`); return null }
       // A plain function: it writes no context (XState's actions write it through assign only); its effects are
       // outside the machine, left out.
@@ -383,8 +581,8 @@ function readXState(code: string, opts: XStateOptions & {file: string, entry: st
       }
       return out
     }
-    // Only the guards and actions the config names are read: XState runs no other (an object shared by several machines
-    // holds others').
+    // Only the guards and actions the config names (directly or transitively through enqueueActions) are read:
+    // XState runs no other (an object shared by several machines holds others').
     const names = new Set<string>()
     const namesIn = (e: ts.Expression, role?: boolean): void => {
       e = strip(e)
@@ -398,21 +596,49 @@ function readXState(code: string, opts: XStateOptions & {file: string, entry: st
       }
     }
     namesIn(config)
+    const where0 = v === 5 ? setupArg : options
+    const allActionExprs = named(objOf(where0, 'actions'))
+    // Transitively discover guard and action names referenced by `check('...')` / `enqueue('...')` inside enqueueActions.
+    const scanAstNames = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const ce = strip(node.expression)
+        const calleeName = ts.isIdentifier(ce) ? ce.text : ts.isPropertyAccessExpression(ce) ? ce.name.text : ''
+        if ((calleeName === 'check' || calleeName === 'enqueue') && node.arguments[0]) {
+          const a0 = strip(node.arguments[0])
+          if (ts.isStringLiteral(a0)) names.add(a0.text)
+          else if (ts.isObjectLiteralExpression(a0)) {
+            const tp = prop(a0, 'type')
+            if (tp && ts.isStringLiteral(tp)) names.add(tp.text)
+          }
+        }
+      }
+      ts.forEachChild(node, scanAstNames)
+    }
+    // Scan inline actions in config and referenced named actions until fixed point.
+    scanAstNames(config)
+    let prevSize = -1
+    while (names.size !== prevSize) {
+      prevSize = names.size
+      for (const n of [...names]) {
+        const expr = allActionExprs.get(n)
+        if (expr) scanAstNames(valueOf(expr))
+      }
+    }
     const implementations = (o: ts.ObjectLiteralExpression | undefined, what: string) => {
       const all = [...named(o)], used = all.filter(([n]) => names.has(n))
       if (used.length < all.length) notes.push(`${all.length - used.length} ${what} of the object the config never names, not read (XState runs only those it names)`)
       return used
     }
-    const guards: [string, B | {in: string}][] = [], actions: [string, Write[] | null][] = []
-    const where0 = v === 5 ? setupArg : options
+    const guards: [string, B | {in: string}][] = [], actions: [string, ActionIR | null][] = []
     for (const [n, g] of implementations(objOf(where0, 'guards'), 'guards')) guards.push([n, guardOf(g, n)])
+    namedGuardMap = new Map(guards)
     for (const [n, a] of implementations(objOf(where0, 'actions'), 'actions')) actions.push([n, actionOf(a, n)])
     if (v === 4 && setupArg) refuse(setupArg, 'setup() with XState v4')
     const unread = (where0 && ts.isObjectLiteralExpression(where0) ? where0.properties : []).map(x => (x.name ? memberName(x.name) : '')).filter(k => !['guards', 'actions', 'delays', 'actors', 'services', 'types', 'schemas'].includes(k))
     if (unread.length) refuse(where0!, `${unread.join(', ')} in ${v === 5 ? 'setup' : 'the options'}: not read`)
     // Inline guards and actions: the config's source and the machine's own config walked together, each function the
     // config holds named by its path in it (what fromXState's `inline` takes).
-    const inlineGuards: [string, B | {in: string}][] = [], inlineActions: [string, Write[] | null][] = []
+    const inlineGuards: [string, B | {in: string}][] = [], inlineActions: [string, ActionIR | null][] = []
     const key = (k: string) => (/^[A-Za-z_$][\w$]*$/.test(k) ? `.${k}` : `[${JSON.stringify(k)}]`)
     const machineName = factory ? 'machine' : opts.entry
     // A computed key ([RECONNECT_DELAY_MS]): its value, a number or a string the module's consts make.
@@ -453,6 +679,27 @@ function readXState(code: string, opts: XStateOptions & {file: string, entry: st
     }
     walk(config, m0.config, `${machineName}.config`)
     if (inlineActions.length || inlineGuards.length) notes.push(`${inlineActions.length} inline actions and ${inlineGuards.length} inline guards, each given by its place in the config`)
+    // Walk nested ActionIR trees to collect writes, conditions, and raise payloads.
+    const writesInIR = (ir: ActionIR | null): Write[] => {
+      if (!ir) return []
+      if (ir.k === 'assign') return ir.writes
+      if (ir.k === 'if') return [...ir.then.flatMap(writesInIR), ...(ir.else ?? []).flatMap(writesInIR)]
+      if (ir.k === 'enqueue') return ir.steps.flatMap(writesInIR)
+      return []
+    }
+    const condsInIR = (ir: ActionIR | null): (B | {in: string})[] => {
+      if (!ir) return []
+      if (ir.k === 'if') return [ir.cond, ...ir.then.flatMap(condsInIR), ...(ir.else ?? []).flatMap(condsInIR)]
+      if (ir.k === 'enqueue') return ir.steps.flatMap(condsInIR)
+      return []
+    }
+    const payloadsInIR = (ir: ActionIR | null): [string, V][] => {
+      if (!ir) return []
+      if (ir.k === 'raise') return ir.payload ?? []
+      if (ir.k === 'if') return [...ir.then.flatMap(payloadsInIR), ...(ir.else ?? []).flatMap(payloadsInIR)]
+      if (ir.k === 'enqueue') return ir.steps.flatMap(payloadsInIR)
+      return []
+    }
     // A write of another kind than its field's, or unread: as a failure.
     const fits = (f: Field, x: V): string | undefined => {
       const target = f.var ?? f.maybe!.inner, scalar = (y: V) => (target.sort.k === 'num' ? y.t === 'num' : target.sort.k === 'bool' ? y.t === 'bool' : y.t === 'choice' || y.t === 'str')
@@ -462,7 +709,10 @@ function readXState(code: string, opts: XStateOptions & {file: string, entry: st
       if (x.t === 'opt') return !!x.null !== f.maybe.null && !(x.has.op === 'const' && x.has.v) ? `a value missing as ${x.null ? 'null' : 'undefined'} written to ${f.k}` : scalar(x.v) ? undefined : `a ${x.v.t} written to ${f.k}`
       return scalar(x) ? undefined : `a ${x.t} written to ${f.k}`
     }
-    const everyWrite = [...actions, ...inlineActions].flatMap(([, ws]) => ws ?? [])
+    const allActionIRs = [...actions, ...inlineActions]
+    const everyWrite = allActionIRs.flatMap(([, ir]) => writesInIR(ir))
+    const everyActionCond = allActionIRs.flatMap(([, ir]) => condsInIR(ir))
+    const everyPayload = allActionIRs.flatMap(([, ir]) => payloadsInIR(ir))
     for (const w of everyWrite) { const f = fields.find(x => x.k === w.k)!; if (!f.dropped && w.x && !w.failed) { const why = fits(f, w.x); if (why) { w.failed = why; delete w.x } } }
     // The names a term reads (a field by its own name, a maybe's by its parts').
     const namesOf = (x: V | B, out = new Set<string>()): Set<string> => {
@@ -474,6 +724,8 @@ function readXState(code: string, opts: XStateOptions & {file: string, entry: st
     const reads = (k: string, ws: Write[]) => {
       const names = new Set<string>()
       for (const [, g] of [...guards, ...inlineGuards]) if (!('in' in g)) namesOf(g, names)
+      for (const c0 of everyActionCond) if (!('in' in c0)) namesOf(c0, names)
+      for (const [, v0] of everyPayload) namesOf(v0, names)
       for (const w of ws) if (w.x && w.k !== k) namesOf(w.x, names)
       return [...names].some(n => n === k || n.startsWith(`${k}.`))
     }
@@ -488,7 +740,7 @@ function readXState(code: string, opts: XStateOptions & {file: string, entry: st
     const kept = (k: string) => !fields.find(f => f.k === k)!.dropped
     // Which context numbers are naturals: as a rule's state, each written by every use of an action that writes it,
     // under its transition's guard (an action no transition names, or an entry or exit action, without one).
-    const writesOf = new Map<string, Write[] | null>([...actions.map(([n, ws]) => [`named:${n}`, ws] as const), ...inlineActions])
+    const writesOf = new Map<string, Write[] | null>([...actions.map(([n, ir]) => [`named:${n}`, ir ? writesInIR(ir) : null] as const), ...inlineActions.map(([p, ir]) => [p, ir ? writesInIR(ir) : null] as const)])
     const guardOfKey = new Map<string, B | {in: string}>([...guards.map(([n, g]) => [`named:${n}`, g] as const), ...inlineGuards])
     const used = new Set(uses.map(u => u.action))
     const all: {action: string, guard?: string}[] = [...uses, ...[...writesOf.keys()].filter(k => !used.has(k)).map(action => ({action}))]
@@ -550,8 +802,7 @@ function readXState(code: string, opts: XStateOptions & {file: string, entry: st
       const inner = one(x)
       return {text: `optional(yes, ${inner.text})`, terms: inner.terms}
     }
-    const actionSrc = (ws: Write[] | null, name: string) => {
-      if (!ws) return 'null'
+    const assignFnSrc = (ws: Write[], name: string): string | null => {
       const out = ws.filter(w => kept(w.k)).map(w => {
         const f = fields.find(x => x.k === w.k)!
         if (!w.x) throw new Refusal(file, `the action ${name} writes ${w.k}: ${w.failed}`)
@@ -559,9 +810,56 @@ function readXState(code: string, opts: XStateOptions & {file: string, entry: st
         if (f.var && (w.x.t === 'num' || w.x.t === 'bool' || w.x.t === 'choice' || w.x.t === 'str') && w.x.e.op === (f.var.sort.k === 'str' ? 'svar' : 'var') && (w.x.e as {name: string}).name === f.var.name) return undefined
         return [w.k, valueOfWrite(f, w.x, `the action ${name}`)] as const
       }).filter((x): x is readonly [string, {text: string, terms: object[]}] => !!x)
-      return out.length ? `(${envOf(...out.flatMap(([, x]) => x.terms))}) => ({${out.map(([k, x]) => `${k}: ${x.text}`).join(', ')}})` : 'null'
+      return out.length ? `(${envOf(...out.flatMap(([, x]) => x.terms))}) => ({${out.map(([k, x]) => `${k}: ${x.text}`).join(', ')}})` : null
     }
+    const namedActionMap = new Map(actions)
     const guardSrc = (g: B | {in: string}) => ('in' in g ? `env => env.in(${JSON.stringify(g.in)})` : `(${envOf(g)}) => ${pb(g, P, cx())}`)
+    const payloadValSrc = (k: string, y: V, name: string): {text: string, terms: object[]} | undefined => {
+      const target = model.inputs.find(x => ([...s.lazy].find(([kn, l]) => kn === x.name && l.prefix === '')?.[1].field ?? x.name) === k)
+      if (!target) return undefined
+      const t: Term | undefined = y.t === 'num' ? {s: 'num', e: y.e} : y.t === 'bool' ? {s: 'bool', e: y.e} : y.t === 'choice' ? {s: 'choice', e: y.e} : y.t === 'str' ? {s: 'str', e: y.e} : undefined
+      if (!t) throw new Refusal(file, `the action ${name}: raise payload ${k} is a ${y.t}`)
+      return {text: pterm(t, P, cx(), target.name), terms: [t.e]}
+    }
+    const effectSrc = (ir: ActionIR, name: string, seen = new Set<string>()): string | null => {
+      if (ir.k === 'assign') {
+        const fn = assignFnSrc(ir.writes, name)
+        return fn ? `assignAction(${fn})` : null
+      }
+      if (ir.k === 'raise') {
+        const entries = (ir.payload ?? []).map(([pk, pv]) => {
+          const r = payloadValSrc(pk, pv, name)
+          const target = model.inputs.find(x => ([...s.lazy].find(([kn, l]) => kn === x.name && l.prefix === '')?.[1].field ?? x.name) === pk)
+          return r && target ? [target.name, r] as const : undefined
+        }).filter((x): x is readonly [string, {text: string, terms: object[]}] => !!x)
+        if (!entries.length) return `raiseAction(${JSON.stringify(ir.event)})`
+        return `raiseAction(${JSON.stringify(ir.event)}, (${envOf(...entries.flatMap(([, x]) => x.terms))}) => ({${entries.map(([k, x]) => `${k}: ${x.text}`).join(', ')}}))`
+      }
+      if (ir.k === 'if') {
+        const ts = ir.then.map(x => effectSrc(x, name, seen)).filter((x): x is string => !!x)
+        const es = (ir.else ?? []).map(x => effectSrc(x, name, seen)).filter((x): x is string => !!x)
+        if (!ts.length && !es.length) return null
+        return es.length ? `ifAction(${guardSrc(ir.cond)}, [${ts.join(', ')}], [${es.join(', ')}])` : `ifAction(${guardSrc(ir.cond)}, [${ts.join(', ')}])`
+      }
+      if (ir.k === 'enqueue') {
+        const ss = ir.steps.map(x => effectSrc(x, name, seen)).filter((x): x is string => !!x)
+        return ss.length ? `enqueueAction(${ss.join(', ')})` : null
+      }
+      if (ir.k === 'ref') {
+        if (seen.has(ir.name)) throw new Refusal(file, `the action ${name}: cyclic enqueue(${JSON.stringify(ir.name)})`)
+        const target = namedActionMap.get(ir.name)
+        if (target === undefined) throw new Refusal(file, `the action ${name}: enqueue(${JSON.stringify(ir.name)}) names no action in setup({actions})`)
+        if (target === null) return null
+        const nextSeen = new Set(seen); nextSeen.add(ir.name)
+        return effectSrc(target, `${name}.${ir.name}`, nextSeen)
+      }
+      return null
+    }
+    const actionSrc = (ir: ActionIR | null, name: string): string => {
+      if (!ir) return 'null'
+      if (ir.k === 'assign') return assignFnSrc(ir.writes, name) ?? 'null'
+      return effectSrc(ir, name) ?? 'null'
+    }
     // The bridge fromXState takes.
     const parts: string[] = []
     if (params.length) parts.push(`params: {${params.map(x => `${x.name}: ${kindOfField(fields.find(f => `${f.k}0` === x.name)!)}`).join(', ')}}`)
@@ -579,21 +877,24 @@ function readXState(code: string, opts: XStateOptions & {file: string, entry: st
     if (dropped.length) parts.push(`ignore: ${JSON.stringify(dropped)}`)
     if (events.length > handled.length) parts.push(`events: ${JSON.stringify(events)}`)
     if (guards.length) parts.push(`guards: {${guards.map(([n, g]) => `${JSON.stringify(n)}: ${guardSrc(g)}`).join(', ')}}`)
-    if (actions.length) parts.push(`actions: {${actions.map(([n, ws]) => `${JSON.stringify(n)}: ${actionSrc(ws, n)}`).join(', ')}}`)
-    if (inlineGuards.length || inlineActions.length) parts.push(`inline: {${[inlineGuards.length ? `guards: new Map([${inlineGuards.map(([p, g]) => `[${p}, ${guardSrc(g)}]`).join(', ')}])` : '', inlineActions.length ? `actions: new Map([${inlineActions.map(([p, ws]) => `[${p}, ${actionSrc(ws, p)}]`).join(', ')}])` : ''].filter(Boolean).join(', ')}}`)
-    // The inputs: those the guards and the writes kept read.
+    if (actions.length) parts.push(`actions: {${actions.map(([n, ir]) => `${JSON.stringify(n)}: ${actionSrc(ir, n)}`).join(', ')}}`)
+    if (inlineGuards.length || inlineActions.length) parts.push(`inline: {${[inlineGuards.length ? `guards: new Map([${inlineGuards.map(([p, g]) => `[${p}, ${guardSrc(g)}]`).join(', ')}])` : '', inlineActions.length ? `actions: new Map([${inlineActions.map(([p, ir]) => `[${p}, ${actionSrc(ir, p)}]`).join(', ')}])` : ''].filter(Boolean).join(', ')}}`)
+    // The inputs: those the guards, writes, enqueueActions conditions, and raise payloads kept read.
     const usedNames = new Set<string>()
     for (const [, g] of [...guards, ...inlineGuards]) if (!('in' in g)) namesOf(g, usedNames)
+    for (const c0 of everyActionCond) if (!('in' in c0)) namesOf(c0, usedNames)
+    for (const [, v0] of everyPayload) namesOf(v0, usedNames)
     for (const w of everyWrite) if (w.x && kept(w.k)) namesOf(w.x, usedNames)
     const inputs = model.inputs.filter(x => usedNames.has(x.name))
     if (inputs.length) parts.splice(inputsAt, 0, `inputs: {${inputs.map(x => `${x.name}: ${kindOf(x, sorts)}`).join(', ')}}`)
     const bridge = `{${parts.join(', ')}}`
     const builders = ['bool', 'int', 'nat', 'oneOf', 'str', 'maybe', 'optional', 'when', 'all', 'any', 'not', 'min', 'max', 'lit', 'Int', 'yes', 'no', 'intern'].filter(n => new RegExp(`\\b${n}\\b`).test(bridge.replace(/'[^']*'|"[^"]*"/g, '')))
+    const xstateHelpers = ['assignAction', 'raiseAction', 'ifAction', 'enqueueAction'].filter(n => new RegExp(`\\b${n}\\b`).test(bridge.replace(/'[^']*'|"[^"]*"/g, '')))
     const makes = factory ? `${opts.entry}(${(factory.parameters).map(() => '{} as never').join(', ')})` : opts.entry
     const source = [
       `// Extracted by gdp-wired/extract from ${file} (${opts.entry}, ${factory ? 'a function that makes an XState machine' : 'an XState machine'}): its guards and actions read from the code.`,
       `// Checked against XState's own actor; read again with extractXState() after the code changes.`,
-      `import {fromXState} from 'gdp-wired/xstate'`,
+      `import {${['fromXState', ...xstateHelpers].join(', ')}} from 'gdp-wired/xstate'`,
       ...(builders.length ? [`import {${builders.join(', ')}} from 'gdp-wired'`] : []),
       `import {${opts.entry}} from './${file.replace(/\.(ts|js|tsx|jsx)$/, '')}'`,
       '',
@@ -605,7 +906,7 @@ function readXState(code: string, opts: XStateOptions & {file: string, entry: st
     // fromXState's own refusals (what a chart can't run the same way), with its reason.
     let chart: ReturnType<typeof fromXState>
     try {
-      chart = compileFunction<(...xs: unknown[]) => ReturnType<typeof fromXState>>([...NAMES, 'fromXState', machineName], `return fromXState(${machineName}, ${bridge})`)(...NAMES.map(n => (dsl as Record<string, unknown>)[n]), fromXState, m0)
+      chart = compileFunction<(...xs: unknown[]) => ReturnType<typeof fromXState>>([...NAMES, 'fromXState', 'assignAction', 'raiseAction', 'ifAction', 'enqueueAction', machineName], `return fromXState(${machineName}, ${bridge})`)(...NAMES.map(n => (dsl as Record<string, unknown>)[n]), fromXState, assignAction, raiseAction, ifAction, enqueueAction, m0)
       void chart.rule.machine
     } catch (e) { if (e instanceof Refusal) throw e; return {ok: false, source, refusals: [{where: file, what: `fromXState: ${(e as Error).message}`}], notes} }
 
