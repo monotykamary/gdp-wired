@@ -3,6 +3,28 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.63.0
+
+### Added
+
+- **Offline JSONL trace conformance (`core/trace.ts`, `gdp-wired/trace`, `gdp-wired conform`):** `conformTrace(ruleOrChart, jsonl, {params?, laws?, strict?, names?})`
+  and `npx gdp-wired-cli conform <file> --trace <run.jsonl> [--entry X] [--params '{"..."}'] [--strict] [--json]` replay
+  recorded execution logs against any `Rule` or `Chart`, checking preconditions, assumptions, scalar and map state
+  observations (including XState-shaped `{value, context}` snapshots and nested parallel states), and optional
+  invariants and step laws. The first divergence is reported with its step, line number, field or law name, and input
+  prefix (exit `0` on conformance, `1` on mismatch/law/assumption failure, `2` on parse or extraction error).
+- **Nested parallel states in statecharts (`core/chart.ts`):** `StateNode` now accepts `parallel: true` at any depth
+  inside a compound state (not only at the chart root), compiling each nested orthogonal region to a parent-gated state
+  variable with child-to-outside exiting transitions, reachability/stuck checks in `check()`, and `in()` / `prove()`
+  support.
+- **XState v5 macrostep & parallel support (`core/xstate.ts`, `core/extract-xstate.ts`):**
+  - Compound-state `onDone` transitions folded into XState's macrostep settlement.
+  - `raise` and `enqueueActions` supported in both `fromXState` (via `assignAction`, `raiseAction`, `ifAction`, and
+    `enqueueAction`) and `extractXState` (`if`/`else`, `check`, `enqueue.assign`, `enqueue.raise`, `enqueue('named')`,
+    transitive guard/action discovery, and static or computed raise payloads), with bounded cycle refusal.
+  - Nested parallel states (with recursive `.value` reconstruction in `conforms`) and disjoint parallel context writes
+    on the same event, while continuing to refuse overlapping writes and cross-region read-after-write dependencies.
+
 ## 0.62.0
 
 ### Added

@@ -23,6 +23,7 @@ npm install --no-audit --no-fund --silent "$tarball" "typescript@$(node -p "requ
   "@gdp-ts/core@$(node -p "require('$root/package.json').devDependencies['@gdp-ts/core']")"
 cat > smoke.mjs <<'JS'
 import {everyKey, min, minimizeRun, nat, proveRule, recur, rule, variant, when} from 'gdp-wired'
+import {conformTrace} from 'gdp-wired/trace'
 import {interpret} from 'gdp-wired/machine'
 import {minimizeRunDetailed} from 'gdp-wired/minimize'
 import {leanProject, toLean} from 'gdp-wired/lean'
@@ -41,6 +42,8 @@ const run = budget.compiled(), params = budget.encodeParams({b: 100, m: 30})
 let st = run.init(params)
 for (const c of [50, 40, 70, 20]) st = run.step(params, st, budget.encodeInput({c}))
 if (st.scalars.s !== 110) throw new Error(`compiled spend ${st.scalars.s}, not 110`)
+const tr = conformTrace(budget, [JSON.stringify({params: {b: 100, m: 30}}), JSON.stringify({input: {c: 50}, state: {s: 30}}), JSON.stringify({input: {c: 40}, state: {s: 60}})].join('\n'), {laws: [boundedLaw]})
+if (!tr.ok || tr.steps !== 2) throw new Error(`gdp-wired/trace: ${JSON.stringify(tr)}`)
 if (typeof interpret !== 'function') throw new Error('gdp-wired/machine has no interpret')
 const lean = toLean([{id: 'budget', machine: budget.machine, laws: [budget.law('spend stays within b + m', ({s, b, m}) => s.atMost(b.plus(m)))]}])
 if (!lean.includes('theorem law0') || !lean.includes('ρ «s» ≤ (ρ «b» + ρ «m»)')) throw new Error('gdp-wired/lean: no readable statement')
@@ -151,7 +154,7 @@ npx --no-install gdp-wired check wallet2.ts --no-propose > cli.log || code=$?
 grep -q 'broken   a credit adds one more' cli.log || { cat cli.log; exit 1; }
 echo "gdp-wired check: a proven law exits 0, a broken one 1"
 cat > consumer.ts <<'TS'
-import {bool, forall, fun, minimizeRun, minimizeRunDetailed, type MinimizeOptions, type Minimized, nat, proveRule, proveSteps, record, recur, rule, variant, type Verdict} from 'gdp-wired'
+import {bool, forall, fun, minimizeRun, minimizeRunDetailed, type MinimizeOptions, type Minimized, nat, proveRule, proveSteps, record, recur, rule, variant, type Verdict, yes} from 'gdp-wired'
 import {minimizeRun as minimizeSubpath} from 'gdp-wired/minimize'
 import type {Machine} from 'gdp-wired/machine'
 import {check} from 'gdp-wired/kernel'
@@ -162,7 +165,8 @@ import {product} from 'gdp-wired/compose'
 import {type Mint, guard} from 'gdp-wired/gdp'
 import {defineProof} from '@gdp-ts/core'
 import {type EffectOptions, type Service, extractEffect} from 'gdp-wired/effect'
-import {type RuleLogic, runToEvents, serializeState, toLogic} from 'gdp-wired/xstate'
+import {type RuleLogic, assignAction, enqueueAction, ifAction, raiseAction, runToEvents, serializeState, toLogic} from 'gdp-wired/xstate'
+import {type TraceResult, conformTrace, formatTraceResult, parseTraceJsonl} from 'gdp-wired/trace'
 import {type PyOptions, extractPython} from 'gdp-wired/extract-py'
 import {type GoOptions, extractGo} from 'gdp-wired/extract-go'
 const goRead: (dir: string, o: GoOptions) => boolean = (dir, o) => extractGo(dir, o).ok
@@ -188,7 +192,11 @@ const minDetail: Minimized<{params: Record<string, number>, trace: Record<string
 const capsLogic: RuleLogic = toLogic(caps, {params: {d: 2}})
 const capsEvents = runToEvents(caps, {params: {d: 2}, trace: [{day: 0}]})
 const capsKey: string = serializeState(capsLogic.getInitialSnapshot())
-export {v, s, m, check, text, mint, ok, steps, effectRead, service, pyRead, goRead, liftAPI, minimizeRun, minimizeSubpath, minDetail, capsLogic, capsEvents, capsKey}
+const traceCheck: TraceResult = conformTrace(caps, JSON.stringify({params: {d: 2}}) + '\n' + JSON.stringify({input: {day: 0}}))
+const traceMsg: string = formatTraceResult(traceCheck)
+const parsedTrace = parseTraceJsonl(JSON.stringify({input: {day: 0}}))
+const xstateEffects = enqueueAction(ifAction(() => yes, [assignAction(() => ({})), raiseAction('GO')]))
+export {v, s, m, check, text, mint, ok, steps, effectRead, service, pyRead, goRead, liftAPI, minimizeRun, minimizeSubpath, minDetail, capsLogic, capsEvents, capsKey, traceCheck, traceMsg, parsedTrace, xstateEffects}
 TS
 printf '{"compilerOptions":{"strict":true,"noEmit":true,"module":"nodenext","moduleResolution":"nodenext","target":"es2022","lib":["es2022"],"types":[],"skipLibCheck":false},"files":["consumer.ts"]}\n' > tsconfig.json
 npx tsc -p tsconfig.json
