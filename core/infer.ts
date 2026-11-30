@@ -45,6 +45,7 @@ import {bgcd} from './q.ts'
 import {showC, showE} from './exists.ts'
 import {REFUTED, type Refuted, growCdcl} from '../kernel/cdcl.ts'
 import {eprMeter, withEprCap} from '../kernel/epr.ts'
+import {type EverystateHook, falsifyMachineWithEverystate, sampleStatesWithEverystate} from './tla.ts'
 
 type AnyRule = Parameters<typeof proveRule>[0]
 type Env = Record<string, number>
@@ -73,6 +74,7 @@ export type InferOptions = {
   cubes?: number // the engine's minimal ∀ cubes of at most this many literals alone, as found laws, nothing proven (core/counts.ts's)
   rows?: {params: Record<string, number>, st: State}[] // more reachable states the engine's cubes are read off, beside its small instance's (core/counts.ts's)
   wall?: number // the wall stop at this performance.now() in place of `ms` past the start: a caller's own end, so a slow machine reads the same counted budget, later (core/counts.ts's)
+  everystate?: EverystateHook // optional untrusted everystate checker for replay-verified falsification and deep/symmetry-reduced state sampling
 }
 // What was found: each law as a Law (pass it with the rule's laws), how it reads, and for a rule, the builder call
 // that states it (`r.law(...)`), to paste.
@@ -735,8 +737,19 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
   // The old public prover's first pass also sampled reachable counterexamples.
   // Keep that negative model evidence without invoking a source finalizer.
   const refuted = !opts.first && !opts.cubes && rule ? refuteModelByRuns(rule, laws, stepLaws) : undefined
+  const evRefuted = !opts.first && !opts.cubes && !refuted?.run && opts.everystate
+    ? falsifyMachineWithEverystate(target, laws, opts.everystate, {stepLaws}) : undefined
+  const evAsRefuted = evRefuted ? {
+    goal: `${evRefuted.law} @step (a run of ${evRefuted.depth} steps from the start)`,
+    witness: evRefuted.witness,
+    run: {
+      params: evRefuted.params,
+      trace: evRefuted.trace.map(inp => Object.fromEntries(Object.entries(inp).map(([k2, v2]) => [k2, typeof v2 === 'number' ? v2 : Object.fromEntries(v2)]))),
+    },
+  } : undefined
   const first = opts.first ?? (refuted?.run ? {proven: false, checked: false, stuck: 'sat', ...refuted} as Verdict
-    : opts.cubes ? {proven: false, checked: false} as Verdict : prove(laws))
+    : evAsRefuted ? {proven: false, checked: false, stuck: 'sat', ...evAsRefuted} as Verdict
+      : opts.cubes ? {proven: false, checked: false} as Verdict : prove(laws))
   if ((first.proven && first.checked) || first.run) return {...first, found: [], stats: stats(0, 0, 0)}
 
   // --- runs ------------------------------------------------------------------------------------------------------------
@@ -761,6 +774,8 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     samples[i] = s; keys[i] = k; held.add(k)
   }
   for (const st of opts.seen ?? []) if (!m.params.length) keep({params: {}, st})
+  const everystateRows: Sample[] = !opts.cubes && opts.everystate ? sampleStatesWithEverystate(target, opts.everystate, {maxStates: 1000}) : []
+  for (const row of everystateRows) keep(row)
   // Initial scalar bounds come from exploration, not the later small-instance
   // cube filter. A supplied finite row set cannot replace that exploration for
   // counters or stored numeric inputs. Boolean control has no missing numeric
@@ -2396,7 +2411,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
         for (const q of own) for (const [mp, cs] of Object.entries(q.st.maps)) for (const c of cs.values()) most.set(mp, Math.max(most.get(mp) ?? 0, c))
         // (the rows given, where their cells take values the small instance's do (a yes/no's 1 at least): more states, not
         // more values, so the literals the cubes are made of are the instance's own)
-        smallAll = [...(opts.rows ?? []).filter(q => Object.entries(q.st.maps).every(([mp, cs]) => [...cs.values()].every(c => c <= Math.max(1, most.get(mp) ?? 1)))), ...own]
+        smallAll = [...[...(opts.rows ?? []), ...everystateRows].filter(q => Object.entries(q.st.maps).every(([mp, cs]) => [...cs.values()].every(c => c <= Math.max(1, most.get(mp) ?? 1)))), ...own]
       }
       // (a map read at a key of one sort whose values are keys of another, offset by a constant (Src[p] = n + 1): its
       // value at a key, less the offset, a key of the values' sort)

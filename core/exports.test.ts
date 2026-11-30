@@ -100,6 +100,26 @@ test('security templates: public subpath, declarations and both builders', async
   expect(typeof mod.securityTemplates).toBe('function')
 })
 
+test('TLA+ / Everystate integration: public subpath, declarations and zero everystate imports', async () => {
+  const e = pkg.exports['./tla']!
+  expect(e.types).toBe('./dist/core/tla.d.ts')
+  expect(build.files).toContain('core/tla.ts')
+  const mod = await import(built ? `${pkg.name}/tla` : `${root}core/tla.ts`) as Record<string, unknown>
+  for (const fn of [
+    'toTla', 'traceToObservations', 'traceToJsonl', 'encodePartialObservation',
+    'checkWithEverystate', 'conformWithEverystate', 'conformLogWithEverystate', 'createTraceRecorder',
+    'replayEverystateTrace', 'falsifyWithEverystate', 'falsifyMachineWithEverystate',
+    'findLassoWithEverystate', 'findLoopLassoWithEverystate',
+    'sampleStatesWithEverystate', 'vetCandidatesWithEverystate',
+  ]) expect(typeof mod[fn]).toBe('function')
+  if (built) {
+    for (const dts of ['tla', 'dsl', 'chart', 'infer', 'counts', 'live', 'nonterm']) {
+      const declarations = readFileSync(`${root}dist/core/${dts}.d.ts`, 'utf8')
+      expect(declarations).not.toMatch(/from ['"]everystate(?:\/[^'"]*)?['"]/)
+    }
+  }
+})
+
 test('gdp-wired-cli: gdp-wired\'s CLI with TypeScript beside it, at gdp-wired\'s own version (they release together)', async () => {
   const cli = JSON.parse(readFileSync(`${root}packages/cli/package.json`, 'utf8')) as {name: string, version: string, bin: Record<string, string>, dependencies: Record<string, string>}
   expect(cli.name).toBe('gdp-wired-cli')

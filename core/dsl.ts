@@ -27,7 +27,8 @@ import {WallExpired, checkWall, searchWall} from './wall.ts'
 import {type Translated, type UsualProof, certCyclic, certOn, crossCyclic, cyclicOn, foldNodes, proveCyclic, quietly, recurNodes, translatedProof, uncovered} from './cyclic.ts'
 import {discover} from './discover.ts'
 import {inferLaws, inferRates} from './infer.ts'
-import {findBoundedRun} from './bmc.ts'
+import {bmcFits, findBoundedRun} from './bmc.ts'
+import {type EverystateHook, falsifyMachineWithEverystate} from './tla.ts'
 import {conjunction, proveKInduction} from './kind.ts'
 import {cycleLemmas, findLeadsTo, findRank} from './cycles.ts'
 import {findNeverEnds} from './nonterm.ts'
@@ -2765,7 +2766,7 @@ export type Found = {laws?: {law: Law, text: string, source?: string}[], lemmas?
 // (`stuck: 'sat'`, `witness`), reachable or not.
 // `fast`: the laws proven as a set by kernel/prove.ts's proveSetFast (a search's set proof, asked again after a drop: what
 // was settled before kept where it stands), not proveLaws; no cyclic certificate.
-export type ProveOptions = {search?: boolean | {ms?: number, cycles?: boolean}, from?: 'reachable' | 'any', fast?: boolean}
+export type ProveOptions = {search?: boolean | {ms?: number, cycles?: boolean}, from?: 'reachable' | 'any', fast?: boolean, everystate?: EverystateHook}
 // A verdict that isn't a checked proof, as the error a lemma, a guard or a gate is refused with (the verdict on `.verdict`).
 export class Unproven extends Error {
   constructor(what: string, readonly verdict: Verdict) {
@@ -2930,8 +2931,15 @@ function proveRuleIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[
   if (refuted) return refuted.run ? refutedVerdict(refuted) : searched(r, laws, [], refutedVerdict(refuted), opts)
   // A rule with counts: its goals are the counted ones (core/counts.ts searches them; the kernel checks the set).
   if (r.machine.counts && Object.keys(r.machine.counts).length) {
-    const c = searchCounted(r.machine, withKinds(r, laws), typeof opts.search === 'object' ? opts.search.ms ?? 60_000 : 60_000)
+    const c = searchCounted(r.machine, withKinds(r, laws), typeof opts.search === 'object' ? opts.search.ms ?? 60_000 : 60_000, opts.everystate ? {everystate: opts.everystate} : undefined)
+    if (c.run) return {proven: false, checked: false, stuck: 'sat', ...(c.goal ? {goal: c.goal} : {}), ...(c.witness ? {witness: c.witness} : {}), run: c.run, ...(c.why ? {why: c.why} : {})}
     return {proven: c.proven, checked: c.proven, ...(c.why ? {why: c.why} : {}), found: {laws: c.laws.map(l => ({text: l.name}))}} as unknown as Verdict
+  }
+  // Optional replay-verified finite falsification via everystate where core/bmc.ts refuses (maps, inputMaps, quantified
+  // flags, products, or ∀/∃ laws): untrusted, confirms every violation on interpret(m) + watch before refuting.
+  if (opts.everystate && opts.from !== 'any' && !bmcFits(r.machine, laws)) {
+    const ev = falsifyMachineWithEverystate(r, laws, opts.everystate)
+    if (ev) return refutedVerdict({goal: `${ev.law} @step (a run of ${ev.depth} steps from the start)`, witness: ev.witness, run: {params: ev.params, trace: ev.trace.map(shownRequest)}})
   }
   // (with a search budget, the laws as given within it on the wall: a step goal of hundreds of hypotheses has a second
   // each by its own budget, so the search would never start)
@@ -2970,6 +2978,10 @@ function proveStepsIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law
   // (a step law broken from a state the laws allow, with no run to it: the laws may need an invariant there, or the run
   // be further than these runs go; the search goes on from it, as from the kernel's)
   if (refuted) return refuted.run ? refutedVerdict(refuted) : searched(r, laws, stepLaws, refutedVerdict(refuted), opts)
+  if (opts.everystate && opts.from !== 'any' && !bmcFits(r.machine, laws)) {
+    const ev = falsifyMachineWithEverystate(r, laws, opts.everystate, {stepLaws})
+    if (ev) return refutedVerdict({goal: `${ev.law} @step (a run of ${ev.depth} steps from the start)`, witness: ev.witness, run: {params: ev.params, trace: ev.trace.map(shownRequest)}})
+  }
   const out = proveStepLaws(r.machine, withKinds(r, laws), stepLaws)
   const v = verdictOf(out)
   return searched(r, laws, stepLaws, v, opts)
@@ -2997,7 +3009,14 @@ function stepGhosts(m: Machine, stepLaws: StepLaw[]): {machine: Machine, laws: L
 // prover's on the laws with what was found; when nothing is found, the prover's own (with why).
 function searched(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], stepLaws: StepLaw[], v: Verdict, opts: ProveOptions): Verdict {
   const any = opts.from === 'any'
-  if ((v.proven && v.checked) || opts.search === false || v.run || v.stuck === 'sat' && (any || !/@step|@\d+ steps/.test(v.goal ?? ''))) return v
+  if ((v.proven && v.checked) || v.run || v.stuck === 'sat' && (any || !/@step|@\d+ steps/.test(v.goal ?? ''))) return v
+  if (opts.search === false) {
+    if (opts.everystate && !any) {
+      const ev = falsifyMachineWithEverystate(r, laws, opts.everystate, {stepLaws})
+      if (ev) return refutedVerdict({goal: `${ev.law} @step (a run of ${ev.depth} steps from the start)`, witness: ev.witness, run: {params: ev.params, trace: ev.trace.map(shownRequest)}})
+    }
+    return v
+  }
   // The deeper runs; then runs over small values (keys that meet, small params), whose requests meet their
   // assumption's equalities and clocks, or near the counterexample the verdict ends at.
   // (the three within the search's budget again, on the wall: past it they stop, and the search starts as it would)
@@ -3041,6 +3060,10 @@ function searchedUntil(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: La
   const refutedBy = (b: NonNullable<ReturnType<typeof bounded>>): Verdict => refutedVerdict({goal: `${b.law} @step (a run of ${b.depth} steps from the start)`, witness: b.witness, run: {params: b.params, trace: b.trace.map(shownRequest)}})
   const shallow = bounded(Math.min(250, total / 40), 1)
   if (shallow) return refutedBy(shallow)
+  if (opts.everystate && !any) {
+    const ev = falsifyMachineWithEverystate(r, laws, opts.everystate, {stepLaws})
+    if (ev) return refutedBy(ev)
+  }
   // k-induction (core/kind.ts): the plain laws as one, over k = 2, 3, ... steps in a row, the rule's kinds assumed;
   // within a twentieth of the budget (at most 500 ms, counted so too).
   if (!any && !stepLaws.length && laws.every(l => !l.forall && !l.keys?.length && !l.some?.length)) {
@@ -3154,13 +3177,13 @@ function searchedUntil(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: La
       keep = keep.filter(c => !drop.includes(c))
     }
   }
-  const inf = withWall(tailAt(), () => inferLaws(target, [...fresh.map(f => f.law), ...sought], stepLaws, {ms, ...((rule === r && !fresh.length) || sk ? {first: v} : {}), ...(sk ? {join: 0} : {})}))
+  const inf = withWall(tailAt(), () => inferLaws(target, [...fresh.map(f => f.law), ...sought], stepLaws, {ms, ...((rule === r && !fresh.length) || sk ? {first: v} : {}), ...(sk ? {join: 0} : {}), ...(opts.everystate ? {everystate: opts.everystate} : {})}))
   if (!(inf.proven && inf.checked)) {
     // The sum of each map the step writes (withMapSums): the search again over the rule with them, within half of what
     // is left (at most 20 s), where a law of cells against a total needs one (no ERC20 balance past the supply).
     const summed = target.withMapSums()
     if (summed && until - clock() - tail > 1000) {
-      const inf2 = withWall(tailAt(), () => inferLaws(summed, [...fresh.map(f => f.law), ...sought], stepLaws, {ms: Math.min(20_000, (until - clock() - tail) / 2)}))
+      const inf2 = withWall(tailAt(), () => inferLaws(summed, [...fresh.map(f => f.law), ...sought], stepLaws, {ms: Math.min(20_000, (until - clock() - tail) / 2), ...(opts.everystate ? {everystate: opts.everystate} : {})}))
       if (inf2.proven && inf2.checked) { const {found, stats: _s2, ...verdict} = inf2; void _s2; const b = back(summed, found); if (!sk || (b.proven && b.checked)) return {...(sk ? {} : verdict), ...b, proven: true, checked: true, found: {laws: [...fresh, ...found], ...(lemmas ? {lemmas} : {})}, ...withAssumes([...fresh, ...found])} }
     }
     // (a step law's ghost: at most 10 s of it, as its goals cost more than the laws')
@@ -3211,15 +3234,30 @@ export type {Liveness}
 export type KeyedLiveness = Liveness & {forall?: string}
 // The rule a keyed liveness is proven on: the rule with its key as one more param (a natural), any other rule as it is.
 export const keyed = <R extends Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>>(r: R, l: KeyedLiveness): R => (l.forall ? r.params({[l.forall]: nat}) as unknown as R : r)
-export function proveLeadsTo(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], l: KeyedLiveness, opts: {ms?: number} = {}): Verdict {
+export function proveLeadsTo(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], l: KeyedLiveness, opts: {ms?: number, everystate?: EverystateHook} = {}): Verdict {
   return translationVerdict(r, [...laws, l], proveLeadsToIn(r, laws, l, opts))
 }
-function proveLeadsToIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], l: KeyedLiveness, opts: {ms?: number}): Verdict {
+function proveLeadsToIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], l: KeyedLiveness, opts: {ms?: number, everystate?: EverystateHook}): Verdict {
   r = keyed(r, l).withSumsOf(laws, l)
   noting(r, laws, l)
   if (laws.some(law => law.some?.length)) throw new Error(`${r.machine.name}: a law with "there exists" goes to proveRule or proveSteps; a liveness takes plain laws (the ones its proof printed, Verdict.witnesses)`)
   if (Array.isArray(l.rank) && !l.rank.length) {
     const until = clock() + (opts.ms ?? 10_000), draws = {params: (rand: Rand, bound: number) => r.randomParams(rand, bound), input: (rand: Rand, bound: number, ps: Record<string, number>) => r.randomInput(rand, bound, ps)}
+    // Fast finite liveness/fairness refutation via everystate-seeded fair ring before rank synthesis:
+    // only refutes when the kernel (`refutedBy`) certifies the ring.
+    if (opts.everystate) {
+      const ring = findRing(r.machine, withKinds(r, laws), l, {...draws, rule: r}, {ms: Math.min(2000, Math.max(200, (until - clock()) / 4)), everystate: opts.everystate})
+      if (ring?.verdict.refuted) {
+        return {
+          proven: false,
+          checked: false,
+          goal: `${l.name} @liveness (refuted by fair lasso)`,
+          stuck: 'sat',
+          run: {params: ring.ring.params, trace: ring.ring.stem.map(shownRequest)},
+          why: `refuted by kernel-checked fair ring (${ring.verdict.fair?.join(', ') ?? 'fair'}) seeded by everystate`,
+        }
+      }
+    }
     // (the laws about the keys a counter hands out or a high-water mark bounds, core/fresh.ts, within a twentieth: given
     // to both searches, each proven again with the rank)
     const share = (until - clock()) / 20, fresh = Object.keys(r.machine.maps ?? {}).length ? withDeadline(clock() + share, () => freshLaws(r.machine, r.kindLaws(), draws, {ms: share})) : []
@@ -3227,7 +3265,7 @@ function proveLeadsToIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: L
     let f = findLeadsTo(r.machine, withKinds(r, laws), l, {...draws, rule: r}, {ms: until - clock()})
     // Where the rank fitted to the runs isn't the one: a rank of the rule's own terms (core/live.ts), in the time left.
     if (!(f.proven && f.checked) && until - clock() > 500) {
-      const g = leadsByTerms(r.machine, withKinds(r, laws), l, {...draws, rule: r, state: (rand, bound) => Object.assign({}, ...r.kindsOfState().map(([n, kd]) => kd.random(n, rand, bound)))}, {ms: until - clock()})
+      const g = leadsByTerms(r.machine, withKinds(r, laws), l, {...draws, rule: r, state: (rand, bound) => Object.assign({}, ...r.kindsOfState().map(([n, kd]) => kd.random(n, rand, bound)))}, {ms: until - clock(), ...(opts.everystate ? {everystate: opts.everystate} : {})})
       if (g.proven && g.checked) f = g
     }
     // The sum of each map the step writes (withMapSums), where neither found a rank: both again over the rule with them,
@@ -3238,7 +3276,7 @@ function proveLeadsToIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: L
       const f2 = findLeadsTo(summed.machine, withKinds(summed, laws), l, {...sd, rule: summed}, {ms: until - clock()})
       if (f2.proven && f2.checked) f = f2
       else if (until - clock() > 500) {
-        const g2 = leadsByTerms(summed.machine, withKinds(summed, laws), l, {...sd, rule: summed, state: (rand, bound) => Object.assign({}, ...summed.kindsOfState().map(([n, kd]) => kd.random(n, rand, bound)))}, {ms: until - clock()})
+        const g2 = leadsByTerms(summed.machine, withKinds(summed, laws), l, {...sd, rule: summed, state: (rand, bound) => Object.assign({}, ...summed.kindsOfState().map(([n, kd]) => kd.random(n, rand, bound)))}, {ms: until - clock(), ...(opts.everystate ? {everystate: opts.everystate} : {})})
         if (g2.proven && g2.checked) f = g2
       }
     }
@@ -3252,9 +3290,9 @@ function proveLeadsToIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: L
 // A leads-to refuted by a fair run that never gets there (core/live.ts's findRing, checked by refutedBy): a stem from
 // the start, then round a ring of sets each request of which the kernel proves allowed and into the next set, fair to
 // each helpful request (taken in the ring, or never allowed in a set). Undefined where none is found within `ms`.
-export function refuteLeadsTo(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], l: KeyedLiveness, opts: {ms?: number} = {}): ReturnType<typeof findRing> {
+export function refuteLeadsTo(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], l: KeyedLiveness, opts: {ms?: number, everystate?: EverystateHook} = {}): ReturnType<typeof findRing> {
   const k = keyed(r, l)
-  return findRing(k.machine, withKinds(k, laws), l, {params: (rand, bound) => k.randomParams(rand, bound), input: (rand, bound, ps) => k.randomInput(rand, bound, ps)}, opts)
+  return findRing(k.machine, withKinds(k, laws), l, {params: (rand, bound) => k.randomParams(rand, bound), input: (rand, bound, ps) => k.randomInput(rand, bound, ps), rule: k}, opts)
 }
 // `ms`: the budget (the prover's own per goal, 20 s or a second a hypothesis, where none is given), on the clock the
 // prover reads (the counted one inside a counted search): past it the verdict is unknown.
@@ -3310,9 +3348,9 @@ export const proveLoop = (l: LoopRule<Obj, Obj, Obj>, laws: Law[], opts: {ms?: n
 // that the set is closed (kernel.ts's checkRecur), and Lean checks it again from toLean's `{id, neverEnds: v.loop, recur:
 // v.recur}` (Kern.never_ends_of). `run`: the start and the stem's turns; `by`: a lasso, a policy's lasso or a set.
 export type NeverEnds = Verdict & {recur?: Recur, loop?: Loop, by?: string}
-export function proveNeverEnds<P extends Obj, I extends Obj, S extends Obj>(l: LoopRule<P, I, S>, opts: {ms?: number, from?: (p: P) => Cond} = {}): NeverEnds {
+export function proveNeverEnds<P extends Obj, I extends Obj, S extends Obj>(l: LoopRule<P, I, S>, opts: {ms?: number, from?: (p: P) => Cond, everystate?: EverystateHook} = {}): NeverEnds {
   const loop = (opts.from ? l.pre(opts.from) : l).loop
-  const f = findNeverEnds(loop, {ms: opts.ms ?? 10_000})
+  const f = findNeverEnds(loop, {ms: opts.ms ?? 10_000, ...(opts.everystate ? {everystate: opts.everystate} : {})})
   if (!f.recur) return {proven: false, checked: false, ...(f.why ? {why: f.why} : {}), loop}
   return {proven: f.proven, checked: f.checked && checkRecur(loop, f.recur), recur: f.recur, loop, ...(f.by ? {by: f.by} : {}), run: {params: f.recur.start, trace: f.recur.stem}}
 }

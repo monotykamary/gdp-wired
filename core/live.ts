@@ -18,6 +18,7 @@ import {clock, proveLiveness, proveProgress, proveStepLaws, withDeadline} from '
 import {allowed, watch} from './watch.ts'
 import {type LeadsVerdict, showE} from './cycles.ts'
 import {inferLaws} from './infer.ts'
+import {type EverystateHook, findLassoWithEverystate} from './tla.ts'
 
 type Env = Record<string, number>
 // `rule`: the rule the machine is, for inferLaws (which draws its runs and states by the rule's kinds).
@@ -95,8 +96,14 @@ const bounded = (m: Machine, laws: Law[]): string[] => {
   return [...out]
 }
 
-export function leadsByTerms(m: Machine, laws: Law[], l: Liveness, draws: Draws, opts: {ms?: number} = {}): LeadsVerdict {
+export function leadsByTerms(m: Machine, laws: Law[], l: Liveness, draws: Draws, opts: {ms?: number, everystate?: EverystateHook} = {}): LeadsVerdict {
   const t0 = clock(), until = t0 + (opts.ms ?? 10_000), rand = seeded(31), run = interpret(m), helpful = livenessHelpful(l)
+  if (opts.everystate) {
+    const ring = findRing(m, laws, l, draws, {ms: Math.min(1500, Math.max(200, (until - t0) / 4)), everystate: opts.everystate})
+    if (ring?.verdict.refuted) {
+      return {proven: false, checked: false, goal: `${l.name} @liveness (refuted by fair lasso)`, stuck: 'sat', why: `refuted by kernel-checked fair ring (${ring.verdict.fair?.join(', ') ?? 'fair'}) seeded by everystate`}
+    }
+  }
   const env = (ps: Env, st: State): Env => ({...ps, ...st.scalars})
   const holds = (c: C, ps: Env, st: State) => { try { return evalC(c, env(ps, st), st, m) } catch { return undefined } }
   const pending = (ps: Env, st: State) => holds(l.from, ps, st) === true && holds(l.to, ps, st) === false
@@ -220,7 +227,7 @@ export function leadsByTerms(m: Machine, laws: Law[], l: Liveness, draws: Draws,
   // the first rank with the invariants its goals need
   const rank = best, lv: Liveness = {...l, rank}, ms = until - clock()
   if (ms > 300) {
-    const {stay, cover, helps} = livenessParts(m, lv), inf = inferLaws(draws.rule ?? m, laws, [stay, cover, ...helps], {ms})
+    const {stay, cover, helps} = livenessParts(m, lv), inf = inferLaws(draws.rule ?? m, laws, [stay, cover, ...helps], {ms, ...(opts.everystate ? {everystate: opts.everystate} : {})})
     const kept = inf.found.filter(f => !f.law.some?.length), more = kept.map(f => f.law)
     if (inf.proven && more.length) {
       const again = withDeadline(until + 5000, () => proveLiveness(m, [...laws, ...more], lv))
@@ -299,7 +306,7 @@ export function refutedBy(m: Machine, laws: Law[], l: Liveness, ring: Ring): Rin
 // its states, its requests the walk's (an input a helpful request's term where it has that value, else its value); a
 // literal of R_{j+1} that R_j's request isn't proven to keep is dropped (Houdini, round the cycle) until each is kept;
 // then refutedBy checks the ring. The first ring refuted; else the first checked; undefined where no cycle is found.
-export function findRing(m: Machine, laws: Law[], l: Liveness, draws: Draws, opts: {ms?: number} = {}): {ring: Ring, verdict: RingVerdict} | undefined {
+export function findRing(m: Machine, laws: Law[], l: Liveness, draws: Draws, opts: {ms?: number, everystate?: EverystateHook} = {}): {ring: Ring, verdict: RingVerdict} | undefined {
   const until = clock() + (opts.ms ?? 10_000), rand = seeded(17), run = interpret(m), helpful = livenessHelpful(l), H = helpful.length
   const env = (ps: Env, st: State): Env => ({...ps, ...st.scalars})
   const holds = (c: C, ps: Env, st: State) => { try { return evalC(c, env(ps, st), st, m) } catch { return undefined } }
@@ -394,6 +401,32 @@ export function findRing(m: Machine, laws: Law[], l: Liveness, draws: Draws, opt
       }
     }
     return undefined
+  }
+  // Seed candidate fair cycles directly from everystate's complete-graph liveness checker before random walks;
+  // every seeded cycle still passes fairness, repetition, Houdini literal abstraction and kernel `refutedBy`.
+  if (opts.everystate && clock() < until) {
+    const seededLassos = findLassoWithEverystate(draws.rule ?? m, l, opts.everystate)
+    for (const {params: ps, stem, cycle, states, cycleStart} of seededLassos) {
+      if (clock() >= until) break
+      const cyc: At[] = []
+      let okPending = true
+      for (let j = 0; j < cycle.length; j++) {
+        const st = states[cycleStart + j]!, req = cycle[j]!
+        if (!pending(ps, st)) { okPending = false; break }
+        const allows = helpful.map(h => { try { return allowed(m, run, ps, st, concrete(h.request, ps, st)) } catch { return false } })
+        const taken = helpful.map(h => Object.entries(h.request).every(([x, t]) => value(t, ps, st) === req[x]))
+        const region = helpful.map(h => holds(h.when, ps, st) === true)
+        cyc.push({st, req, key: keyAt(ps, st), allows, taken, region})
+      }
+      if (!okPending || !cyc.length || !fair(cyc)) continue
+      const reqs = cyc.map(a => termsOf(a.req, ps, a.st)), shape = id([cyc.map(a => a.key), reqs])
+      if (tried.has(shape)) continue
+      tried.add(shape)
+      if (!repeats(ps, cyc[0]!.st, cyc, reqs)) continue
+      const out = check(ps, stem, cyc, reqs)
+      if (out?.verdict.refuted) return out
+      first ??= out
+    }
   }
   for (let trial = 0; trial < 400 && clock() < until; trial++) {
     let ps: Env, st: State

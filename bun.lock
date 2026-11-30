@@ -11,6 +11,7 @@
         "@webgpu/types": "0.1.66",
         "effect": "4.0.7",
         "effect3": "npm:effect@3.22.4",
+        "everystate": "0.4.4",
         "oxlint": "1.88.0",
         "oxlint-tsgolint": "7.0.2004",
         "typescript": "5.9.3",
@@ -101,6 +102,8 @@
     "effect": ["effect@4.0.7", "", {}, "sha512-47CiUzNAmeLr40pDT9vKMxxtB8o3bdpZEKU4IUM3fVxsK2GYzPsV7fQoZP0I41A308BZd71nMxqJ0KRh3s9u2g=="],
 
     "effect3": ["effect@3.22.4", "", { "dependencies": { "@standard-schema/spec": "^1.0.0", "fast-check": "^3.23.1" } }, "sha512-RNshu7AXVxxDh6aS4lothhJ+QoZ4xSykbWNaaVdvDN72RMyVwhCGdALkyl1TbEydgAmRIdD1eTyJqBUGwSBGDA=="],
+
+    "everystate": ["everystate@0.4.4", "", { "bin": { "everystate": "bin/everystate.mjs" } }, "sha512-SQoCtcgismZ26FOBLsbsQk5GYk/dJ9X+DQJY0iOKCxq3ypfOMQcISXciWyGY0HNsE+rFrac9g8nzda4OWiVdjg=="],
 
     "fast-check": ["fast-check@3.23.2", "", { "dependencies": { "pure-rand": "^6.1.0" } }, "sha512-h5+1OzzfCC3Ef7VbtKdcv7zsstUQwUDlYpUTvjeUsJAssPgLn7QzbboPtL5ro04Mq0rPOsMzl7q5hIbRs2wD1A=="],
 

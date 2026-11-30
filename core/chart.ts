@@ -17,9 +17,10 @@
 // same event at once. A transition into a compound state enters its initial child, or the child it was last in when the
 // compound keeps its history; `set` writes the extended state (a variable two regions both set takes the first region's).
 import {type Kind, type ProveOptions, type Rule, type TermLike, type Verdict, Choice, Cond, Term, all, any, no, oneOf, proveRule, proveSteps, rule, when, yes} from './dsl.ts'
-import {type Law, type Request, type State, interpret, numbersOf} from './machine.ts'
+import {type C, type Law, type Machine, type Request, type State, interpret, numbersOf} from './machine.ts'
 import {allowed} from './watch.ts'
 import type {StepLaw} from '../kernel/kernel.ts'
+import {type EverystateHook, checkWithEverystate, falsifyMachineWithEverystate, normalizeEverystateHook, replayEverystateTrace} from './tla.ts'
 
 // A state: a leaf, or a compound with its children (the first is the initial one unless `initial` names another).
 export type StateNode = {states?: Record<string, StateNode>, initial?: string, history?: boolean, final?: boolean}
@@ -189,13 +190,78 @@ export class Chart<P extends Obj = {}, I extends Obj = {}, X extends Obj = {}> {
   }
   prove(laws: Law[] = [], stepLaws: StepLaw[] = [], opts: ProveOptions = {}): Verdict { const given = [...this.chartLaws(), ...laws]; return stepLaws.length ? proveSteps(this.rule, given, stepLaws, opts) : proveRule(this.rule, given, opts) }
 
+  // Export the finite reachable state graph (explored under `params`, `bound`, `maxStates`) as Graphviz DOT.
+  toDot(opts: {params?: Obj, bound?: number, maxStates?: number} = {}): string {
+    const {rule: r, regions, events} = this.build(), m = r.machine, run = interpret(m), bound = opts.bound ?? 2
+    const single = regions.length === 1 && regions[0]!.name === 'state', label = (reg: Region, l: string) => (single ? l : `${reg.name}.${l}`)
+    const params = opts.params ? r.encodeParams(opts.params as never) : Object.fromEntries(m.params.map(p => [p, bound]))
+    const tops = new Map<string, number>()
+    const conj = (c: typeof m.assume): NonNullable<typeof m.assume>[] => (c === undefined ? [] : c.op === 'and' ? c.xs.flatMap(conj) : [c])
+    for (const c of conj(m.assume)) if ((c.op === '<' || c.op === '<=') && c.a.op === 'var' && c.b.op === 'const') tops.set(c.a.name, c.op === '<' ? c.b.value - 1 : c.b.value)
+    const requests = m.inputs.reduce<Request[]>((acc, n) => acc.flatMap(t => Array.from({length: Math.min(tops.get(n) ?? bound, 15) + 1}, (_, i) => ({...t, [n]: i}))), [{}])
+    const key = (st: State) => JSON.stringify([st.scalars, Object.entries(st.maps).map(([n, c]) => [n, [...c]])])
+    const start = run.init(params), startKey = key(start)
+    const ids = new Map<string, number>([[startKey, 0]]), nodes: {id: number, st: State}[] = [{id: 0, st: start}]
+    const queue = [startKey], edges = new Set<string>(), edgeLines: string[] = []
+    const maxStates = opts.maxStates ?? 20_000
+    const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    const regionFields = new Set(regions.map(reg => reg.field))
+
+    while (queue.length) {
+      const k = queue.shift()!, fromId = ids.get(k)!, st = nodes[fromId]!.st
+      for (const req of requests) {
+        if (!allowed(m, run, params, st, req)) continue
+        const next = run.step(params, st, req), nk = key(next)
+        if (nk === k) continue
+        let toId = ids.get(nk)
+        if (toId === undefined) {
+          if (nodes.length >= maxStates) continue
+          toId = nodes.length
+          ids.set(nk, toId)
+          nodes.push({id: toId, st: next})
+          queue.push(nk)
+        }
+        const evIdx = typeof req.event === 'number' ? req.event : -1
+        const ev = events[evIdx] ?? String(evIdx)
+        const payload = Object.entries(numbersOf(req)).filter(([n]) => n !== 'event').map(([n, v]) => `${n}=${v}`).join(',')
+        const lbl = payload ? `${ev}(${payload})` : ev
+        const ek = `${fromId}->${toId}:${lbl}`
+        if (!edges.has(ek)) { edges.add(ek); edgeLines.push(`  s${fromId} -> s${toId} [label="${esc(lbl)}"];`) }
+      }
+    }
+
+    const lines = [`digraph "${esc(this.s.name)}" {`, '  rankdir=LR;']
+    for (const {id, st} of nodes) {
+      const regText = regions.map(reg => label(reg, reg.leaves[st.scalars[reg.field]!]!)).join(' | ')
+      const ctxText = Object.entries(st.scalars)
+        .filter(([n, v]) => !regionFields.has(n) && !n.includes('.last.') && v !== start.scalars[n])
+        .map(([n, v]) => `${n}=${v}`).join(', ')
+      const nodeLabel = ctxText ? `${regText}\\n${ctxText}` : regText
+      const isFinal = regions.every(reg => reg.finals.has(reg.leaves[st.scalars[reg.field]!]!))
+      const attrs = [`label="${esc(nodeLabel)}"`, ...(isFinal ? ['shape=doublecircle'] : []), ...(id === 0 ? ['style=filled'] : [])]
+      lines.push(`  s${id} [${attrs.join(', ')}];`)
+    }
+    lines.push(...edgeLines, '}')
+    return `${lines.join('\n')}\n`
+  }
+
   // --- the checks a chart's author expects -------------------------------------------------------------------------
   // reached: each state, with the first run from the start that reaches it (a breadth-first walk of the compiled rule
   // over every event and small payloads, `bound` the largest natural tried, under `params`), or `unreachable` where the
-  // prover proves no run reaches it, or `unknown`. stuck: states with no transition out that aren't final. ambiguous:
-  // two transitions of one region, as specific as each other, both enabled by one request (the first declared is taken;
-  // the check names the pair and a request that enables both), each pair proven apart otherwise.
-  check(opts: {params?: Obj, bound?: number, maxStates?: number} = {}): {ok: boolean, reached: Record<string, {run: Obj[]} | 'unreachable' | 'unknown'>, stuck: string[], ambiguous: {event: string, transitions: [number, number], verdict: Verdict}[]} {
+  // prover proves no run reaches it, or `unknown`. When `everystate` is supplied, states left `unknown` after the JS
+  // BFS are checked deeper via replay-verified `everystate` falsification, and `deadlock: true` checks for reachable
+  // non-final states with no enabled transition. `dot: true` attaches a Graphviz DOT rendering of the explored graph.
+  // stuck: states with no transition out that aren't final. ambiguous: two transitions of one region, as specific as
+  // each other, both enabled by one request (the first declared is taken; the check names the pair and a request that
+  // enables both), each pair proven apart otherwise.
+  check(opts: {params?: Obj, bound?: number, maxStates?: number, everystate?: EverystateHook, deadlock?: boolean, dot?: boolean} = {}): {
+    ok: boolean,
+    reached: Record<string, {run: Obj[]} | 'unreachable' | 'unknown'>,
+    stuck: string[],
+    ambiguous: {event: string, transitions: [number, number], verdict: Verdict}[],
+    deadlock?: {found: boolean, verified?: boolean, run?: Obj[], state?: Obj, distinct?: number, depth?: number},
+    dot?: string,
+  } {
     const {rule: r, regions, placed, events} = this.build(), m = r.machine, run = interpret(m), bound = opts.bound ?? 2
     const single = regions.length === 1 && regions[0]!.name === 'state', label = (reg: Region, l: string) => (single ? l : `${reg.name}.${l}`)
     const params = opts.params ? r.encodeParams(opts.params as never) : Object.fromEntries(m.params.map(p => [p, bound]))
@@ -220,7 +286,8 @@ export class Chart<P extends Obj = {}, I extends Obj = {}, X extends Obj = {}> {
         seen.set(nk, {st: next, from: k, by: req}); queue.push(nk); note(nk, next)
       }
     }
-    const runTo = (k: string): Obj[] => { const out: Obj[] = []; for (let at = seen.get(k)!; at.by; at = seen.get(at.from!)!) out.unshift({...numbersOf(at.by), event: events[at.by.event as number]}); return out }
+    const decodeReq = (req: Request): Obj => ({...numbersOf(req), event: events[req.event as number]})
+    const runTo = (k: string): Obj[] => { const out: Obj[] = []; for (let at = seen.get(k)!; at.by; at = seen.get(at.from!)!) out.unshift(decodeReq(at.by)); return out }
     // States no run reached: proven unreachable together (one may lean on another), else each on its own.
     const reached: Record<string, {run: Obj[]} | 'unreachable' | 'unknown'> = {}, missed: {name: string, law: Law}[] = []
     for (const reg of regions) for (const l of reg.leaves) {
@@ -231,6 +298,54 @@ export class Chart<P extends Obj = {}, I extends Obj = {}, X extends Obj = {}> {
     const proven = (v: Verdict) => v.proven && v.checked
     const allMissed = missed.length > 0 && proven(proveRule(r, [...this.chartLaws(), ...missed.map(x => x.law)], {search: false}))
     for (const x of missed) reached[x.name] = allMissed || proven(proveRule(r, [...this.chartLaws(), x.law], {search: false})) ? 'unreachable' : 'unknown'
+    // Optional deeper reachability via everystate for any state still `unknown` after the JS BFS (replay-verified).
+    if (opts.everystate) {
+      for (const x of missed) {
+        if (reached[x.name] !== 'unknown') continue
+        const ev = falsifyMachineWithEverystate(this, [x.law], opts.everystate, {params: [params], rawParams: true, bound})
+        if (ev) reached[x.name] = {run: ev.trace.map(decodeReq)}
+      }
+    }
+    // Optional runtime guard-deadlock check via everystate: a reachable non-final state where no transition is enabled.
+    let deadlock: {found: boolean, verified?: boolean, run?: Obj[], state?: Obj, distinct?: number, depth?: number} | undefined
+    if (opts.deadlock && opts.everystate) {
+      const h = normalizeEverystateHook(opts.everystate)
+      const anyTake: C = {op: 'or', xs: placed.map((_, i) => ({op: 'flag', name: `take${i}`}))}
+      const allFinal: C | undefined = regions.every(reg => reg.finals.size > 0)
+        ? {op: 'and', xs: regions.map(reg => ({op: 'or', xs: [...reg.finals].map(f => ({op: '=', a: {op: 'var', name: reg.field}, b: {op: 'const', value: reg.leaves.indexOf(f)}}))}))}
+        : undefined
+      const activeGuard: C = allFinal ? {op: 'or', xs: [allFinal, anyTake]} : anyTake
+      const activeMachine: Machine = {...m, assume: m.assume ? {op: 'and', xs: [m.assume, activeGuard]} : activeGuard}
+      try {
+        const res = checkWithEverystate(activeMachine, h.check, {
+          ...(h.inputs ? {inputs: h.inputs} : {}),
+          ...(h.keys !== undefined ? {keys: h.keys} : {}),
+          ...(h.stateConstraint ? {stateConstraint: h.stateConstraint} : {}),
+          ...(h.simulate !== undefined ? {simulate: h.simulate} : {}),
+          params,
+          rawParams: true,
+          bound: h.bound ?? bound,
+          deadlock: true,
+          recordInputs: true,
+          actionNames: {input: 'event', names: events},
+        })
+        if (res.result.status === 'deadlock' && res.result.trace?.length) {
+          const replay = replayEverystateTrace(this, res.emitted, {result: res.result, model: res.model})
+          const finalSt = replay.states.at(-1)
+          const isFinal = finalSt ? regions.every(reg => reg.finals.has(reg.leaves[finalSt.scalars[reg.field]!]!)) : false
+          deadlock = {
+            found: true,
+            verified: replay.verified && !isFinal,
+            run: replay.requests.map(decodeReq),
+            ...(finalSt ? {state: r.decode(finalSt) as Obj} : {}),
+            distinct: res.result.distinct,
+            depth: res.result.depth,
+          }
+        } else if (res.result.status === 'ok') {
+          deadlock = {found: false, distinct: res.result.distinct, depth: res.result.depth}
+        }
+      } catch { /* unsupported feature: leave deadlock undefined */ }
+    }
     // A way out is a transition to a state: an internal one stays where it is.
     const stuck = regions.flatMap(reg => reg.leaves.filter(l => !reg.finals.has(l) && !placed.some(t => t.to !== undefined && t.region === reg.name && t.sources.includes(l))).map(l => label(reg, l)))
     // Pairs as specific as each other, on one event, from a state they share: proven never both enabled, all at once,
@@ -243,7 +358,15 @@ export class Chart<P extends Obj = {}, I extends Obj = {}, X extends Obj = {}> {
     const ambiguous: {event: string, transitions: [number, number], verdict: Verdict}[] = []
     if (pairs.length && !proven(proveSteps(r, this.chartLaws(), pairs.map(x => x.law), {search: false})))
       for (const {t, u, law} of pairs) { const v = proveSteps(r, this.chartLaws(), [law], {search: false}); if (!proven(v)) ambiguous.push({event: t.event, transitions: [t.order, u.order], verdict: v}) }
-    return {ok: !stuck.length && !ambiguous.length && Object.values(reached).every(x => x !== 'unknown'), reached, stuck, ambiguous}
+    const ok = !stuck.length && !ambiguous.length && !(deadlock?.found && deadlock.verified) && Object.values(reached).every(x => x !== 'unknown')
+    return {
+      ok,
+      reached,
+      stuck,
+      ambiguous,
+      ...(deadlock ? {deadlock} : {}),
+      ...(opts.dot ? {dot: this.toDot(opts)} : {}),
+    }
   }
 }
 // The value a step writes: of the transitions taken, the first in order that writes one. Transitions of one region exclude

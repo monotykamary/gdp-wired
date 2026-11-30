@@ -29,6 +29,7 @@ import {clock, counted, grow, realModels} from '../kernel/prove.ts'
 import {work} from './solver.ts'
 import {accelerated, relationBuilt, stemsTo} from './accel.ts'
 import {findBoundedRun} from './bmc.ts'
+import {type EverystateHook, findLoopLassoWithEverystate} from './tla.ts'
 
 // `lassos`: only lassos of the random runs (no policy, no set fitted), the cheap case. `counted`: the budget read off the
 // prover's counted clock (kernel/prove.ts's `counted`, that many units of work a millisecond; each turn simulated is one,
@@ -39,7 +40,7 @@ import {findBoundedRun} from './bmc.ts'
 // forms, and a run gets there) may take until this many ms from the start, past `ms`, for its closure.
 // `cases`: an accelerated set with a large closure goal, at locations, may be closed by its cases (kernel.ts's
 // checkRecurCases, NonTerm.lean's never_ends_of_cases): the verdict's `cases`, in place of `recur`.
-export type NeverEndsOptions = {ms?: number, seed?: number, maxTurns?: number, lassos?: boolean, counted?: number, accel?: number, extend?: number, cases?: boolean}
+export type NeverEndsOptions = {ms?: number, seed?: number, maxTurns?: number, lassos?: boolean, counted?: number, accel?: number, extend?: number, cases?: boolean, everystate?: EverystateHook}
 // `lasso`: where the set is a lasso's, its turns' inputs (a stem from the start, then a cycle back to the state it began
 // at), so a caller can replay it on its own semantics.
 export type NeverEndsVerdict = {proven: boolean, checked: boolean, recur?: Recur, cases?: RecurCases, by?: 'lasso' | 'policy lasso' | 'recurrent set' | 'accelerated', why?: string,
@@ -307,6 +308,38 @@ function search(l: Loop, opts: NeverEndsOptions): NeverEndsVerdict {
     for (const n of l.inputs) wit[n] = cycle.slice(0, -1).reduceRight<E>((acc, c) => ite(at(c.st), K(c.input[n] ?? 0), acc), K(cycle.at(-1)!.input[n] ?? 0))
     const out = certify({start: params(v.params), stem: asStem(stemOf(v)), set, wit}, by)
     return out && {...out, lasso: {params: params(v.params), stem: asStem(stemOf(v)), cycle: asStem(cycle.map(c => c.input))}}
+  }
+
+  // 0. Optional everystate lasso seeding: bounded liveness counterexamples replayed on turn() and kernel-certified via lassoRecur -> checkRecur.
+  if (opts.everystate && now() < until) {
+    try {
+      const seededLassos = findLoopLassoWithEverystate(l, opts.everystate)
+      for (const cand of seededLassos) {
+        if (now() >= until) break
+        if (!pre(cand.params)) continue
+        let st = start(cand.params)
+        let ok = true
+        for (const inp of cand.stem) {
+          const next = turn(st, inp)
+          if (!next) { ok = false; break }
+          stats.turns++
+          st = next
+        }
+        if (!ok) continue
+        const entry = st, entryKey = keyOf(entry)
+        const verifiedCycle: {st: Env, input: Env}[] = []
+        for (const step of cand.cycle) {
+          const next = turn(st, step.input)
+          if (!next) { ok = false; break }
+          stats.turns++
+          verifiedCycle.push({st, input: step.input})
+          st = next
+        }
+        if (!ok || !verifiedCycle.length || keyOf(st) !== entryKey) continue
+        const v = lassoRecur({params: cand.params, trail: cand.stem, at: cand.stem.length, st: entry}, verifiedCycle, 'lasso')
+        if (v) return v
+      }
+    } catch (e) { if (!(e instanceof Overflow)) { /* untrusted seed: fall through to standard search */ } }
   }
 
   // 1. Random runs: the states they reach, each with its stem; a lasso on the way is tried at once.

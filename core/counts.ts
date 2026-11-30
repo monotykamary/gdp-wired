@@ -39,7 +39,8 @@ import {focusedCountRecoveryEnabled,proveFocusedCounts} from './count-focus-proo
 import {preferMemberInclusions} from './count-recovery/member-inclusions.ts'
 import {independentCountInstances} from './count-focused.ts'
 import {admitMemberWitnesses,instantiateMemberPremises,memberHints,memberPremiseState,type MemberHint} from './count-recovery/member-premises.ts'
-import {smallOf, trueSmall} from './exists.ts'
+import {holdsAt, smallOf, trueSmall} from './exists.ts'
+import {type EverystateHook, falsifyMachineWithEverystate, sampleStatesWithEverystate, vetCandidatesWithEverystate} from './tla.ts'
 import {WallExpired, checkWall, searchWall} from './wall.ts'
 import {env} from './solver.ts'
 import {proofOrigins, proposeLemmaCuts} from './lemma-cuts.ts'
@@ -308,13 +309,14 @@ export function certFor(goal: {hyps: C[]}, decls: {map: string, below: E, j: str
 // small instances reach; the guards' count comparisons (guardLaws, `guarded`); one key a row; the engine's minimal ∀
 // cubes of at most two literals (core/infer.ts's `cubes`, read off these small states, within a quarter of the search's
 // budget `ms`, 15 s at most), its template `shapes` (the caller's laws, or an ∃ law's frame), each guard `u < param` loosened where a caller reads u with no param bound.
-export function candidates(src: Parameters<typeof inferLaws>[0], m: Machine, caller: Law[], shapes: Law[], guarded: Law[], ms: number, until: number, support = new Set<Law>()): Law[] {
+export function candidates(src: Parameters<typeof inferLaws>[0], m: Machine, caller: Law[], shapes: Law[], guarded: Law[], ms: number, until: number, support = new Set<Law>(), everystate?: EverystateHook): Law[] {
   const source = 'machine' in src ? src.machine : src
   const states = ptime('small', () => smallOf(m))
+  const evRows = everystate ? ptime('everystateSample', () => sampleStatesWithEverystate(source, everystate, {maxStates: 1000, symmetryView: 'auto'})) : []
   // (a law of the state only: one the kernel's scope refuses, reading an input or a count of the request (a guard's
   // comparison with a second request count), has no value at a state, and is not proposed)
   const ofState = (l: Law) => { try { scope(m, [l]); return true } catch { return false } }
-  const trueAll = (l: Law) => clock() < until && ofState(l) && trueSmall(m, [l])
+  const trueAll = (l: Law) => clock() < until && ofState(l) && trueSmall(m, [l]) && (!evRows.length || evRows.every(({params: ep, st: est}) => holdsAt(m, l, ep, est, 4)))
   const kinds: Law[] = Object.keys(m.maps ?? {}).map(mp => {
     const most = Math.max(0, ...states.flatMap(({sts}) => sts.flatMap(st => [...(st.maps[mp]?.values() ?? [])])))
     return {name: `${mp} at most ${most}`, forall: 'a$c', holds: {op: '<=', a: {op: 'get', map: mp, key: v('a$c')}, b: k(most)}} as Law
@@ -333,7 +335,7 @@ export function candidates(src: Parameters<typeof inferLaws>[0], m: Machine, cal
         holds: {op: 'or', xs: [{op: 'not', x: {op: 'and', xs: [...[a, x, y].map((z): C => ({op: '<', a: z, b: k(n)})), cell(x), cell(y)]}}, {op: '=', a: x, b: y}]}}
     })
   })
-  const t1 = clock(), rows = states.flatMap(({p, sts}) => sts.map(st => ({params: p, st})))
+  const t1 = clock(), rows = [...states.flatMap(({p, sts}) => sts.map(st => ({params: p, st}))), ...evRows]
   // (the cubes' budget counted, their wall stop the search's own: a slow machine finds the same cubes, later)
   const cubes0 = ptime('cubes', () => inferLaws(src, shapes, [], {cubes: 2, ms: Math.min(15_000, ms / 4), wall: wallAt(), first: {proven: false, checked: false}, rows}).found.map(f => f.law))
   // (a cube's guard `u < param` dropped where u sits at a map's place that a caller reads with no param bound, the
@@ -383,6 +385,9 @@ export function candidates(src: Parameters<typeof inferLaws>[0], m: Machine, cal
         onRound: row => { if (env.GDP_COUNTS_TRACE) console.error(`counts: finite Houdini ${JSON.stringify(row)}`) },
       }))
     }
+  }
+  if (everystate && out.length > 0 && out.length <= 64 && clock() < until) {
+    out = ptime('everystateVet', () => vetCandidatesWithEverystate(m, out, everystate, {maxRounds: 8}).kept)
   }
   // A rejected proposal must not enlarge every later counted goal. Retain only
   // lifted counts read by an admitted law (and their transitive dependencies).
@@ -462,7 +467,7 @@ export function supportOrder(set: Law[], caller: Law[], support: Set<Law>, forMo
   if (!activeSupport(set, support)) return [...set.filter(l => !caller.includes(l)), ...set.filter(l => caller.includes(l))]
   return [...set.filter(l => support.has(l) && !caller.includes(l)), ...set.filter(l => caller.includes(l)), ...set.filter(l => !support.has(l) && !caller.includes(l))]
 }
-export type Counted = {proven: boolean, laws: Law[], m: Machine, proof?: {instances: Record<string, Instances>, certs: Record<string, CountCert>}, why?: string}
+export type Counted = {proven: boolean, laws: Law[], m: Machine, proof?: {instances: Record<string, Instances>, certs: Record<string, CountCert>}, why?: string, goal?: string, witness?: Record<string, number>, run?: {params: Record<string, number>, trace: Record<string, unknown>[]}}
 // On the counted clock (kernel/prove.ts's `counted`, the cost model's work at fullRate a millisecond), as the engine's
 // search is: counted fuel and ordering are unchanged up to the wall cutoff. The
 // wall is an independent hard ceiling, including sampling and generation. A slow
@@ -477,14 +482,14 @@ function structuredFallback(until: number, attempt: (structured: boolean) => Cou
   countsDump.on?.({phase: 'structured-family-expansion'})
   return attempt(true)
 }
-export function searchCounted(m0: Machine, caller: Law[], ms = 60_000): Counted {
+export function searchCounted(m0: Machine, caller: Law[], ms = 60_000, opts?: {everystate?: EverystateHook}): Counted {
   let m = m0
   const run = () => withWall(searchWall(ms), (): Counted => {
     try {
       const g = ptime('guards', () => guardLaws(m0))
       m = {...m0, counts: {...m0.counts, ...g.counts}}
       ptime('small', () => smallOf(m, m0))
-      return counted(fullRate, () => searchCounted0(m0, g, m, caller, ms), true)
+      return counted(fullRate, () => searchCounted0(m0, g, m, caller, ms, opts?.everystate), true)
     } catch (e) {
       if (!(e instanceof WallExpired)) throw e
       return {proven: false, laws: caller, m, why: e.message}
@@ -496,13 +501,31 @@ export function searchCounted(m0: Machine, caller: Law[], ms = 60_000): Counted 
   console.error(`counts: prof total ${Math.round(performance.now() - t)} ms; ${Object.entries(cprof).map(([k2, x]) => `${k2} ${Math.round(x)}`).join(', ')}; cdcl runs ${cdclStats.runs} conflicts ${cdclStats.conflicts} decisions ${cdclStats.decisions} solveMs ${Math.round(cdclStats.solveMs)} rowsMs ${Math.round(cdclStats.rowsMs)} coreMs ${Math.round(cdclStats.coreMs)} unfoldMs ${Math.round(cdclStats.unfoldMs)} lpMs ${Math.round(cdclStats.lpMs)} boundMs ${Math.round(cdclStats.boundMs)} orderMs ${Math.round(cdclStats.orderMs)} fmCalls ${cdclStats.fmCalls} lpMisses ${cdclStats.lpMisses} lpUnknown ${cdclStats.lpUnknown} missMs ${Math.round(cdclStats.missMs)} fastMs ${Math.round(cdclStats.fastMs)} fmOpenMs ${Math.round(cdclStats.fmOpenMs)} fmLeafMs ${Math.round(cdclStats.fmLeafMs)} nodes ${cdclStats.nodes}`)
   return out
 }
-function searchCounted0(m0: Machine, g: ReturnType<typeof guardLaws>, m: Machine, caller: Law[], ms: number): Counted {
+function searchCounted0(m0: Machine, g: ReturnType<typeof guardLaws>, m: Machine, caller: Law[], ms: number, everystate?: EverystateHook): Counted {
   const until = clock() + ms
-  if (!caller.every(l => clock() < until && trueSmall(m, [l]))) return {proven: false, laws: caller, m, why: clock() < until ? 'a law fails on the small instances' : 'time'}
+  const smallOk = caller.every(l => clock() < until && trueSmall(m, [l]))
+  if (everystate && clock() < until) {
+    const ev = ptime('everystateFalsify', () => falsifyMachineWithEverystate(m0, caller, everystate))
+    if (ev) {
+      return {
+        proven: false,
+        laws: caller,
+        m,
+        goal: `${ev.law} @step (a run of ${ev.depth} steps from the start)`,
+        witness: ev.witness,
+        run: {
+          params: ev.params,
+          trace: ev.trace.map(inp => Object.fromEntries(Object.entries(inp).map(([k2, v2]) => [k2, typeof v2 === 'number' ? v2 : Object.fromEntries(v2)]))),
+        },
+        why: `refuted by everystate (${ev.law} in ${ev.depth} steps)`,
+      }
+    }
+  }
+  if (!smallOk) return {proven: false, laws: caller, m, why: clock() < until ? 'a law fails on the small instances' : 'time'}
   const t1 = clock()
   // (GDP_COUNTS_GIVEN=1, research's: the callers alone, no candidate: whether a set written whole goes through)
   const support = new Set<Law>()
-  let set = env.GDP_COUNTS_GIVEN === '1' ? [...caller] : [...caller, ...candidates(m0, m, caller, caller, g.laws, ms, until, support)]
+  let set = env.GDP_COUNTS_GIVEN === '1' ? [...caller] : [...caller, ...candidates(m0, m, caller, caller, g.laws, ms, until, support, everystate)]
   countsDump.on?.({phase: 'candidates', machine: m, laws: set})
   if (env.GDP_COUNTS_TRACE) console.error(`counts: candidates at ${Math.round(clock() - t1)} ms: ${set.map(l => l.name).join('; ')}`)
   const context=countSupportContext(m,caller,set,support)

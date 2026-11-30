@@ -168,6 +168,10 @@
       "types": "./dist/interchange/check.d.ts",
       "default": "./dist/interchange/check.js"
     },
+    "./tla": {
+      "types": "./dist/core/tla.d.ts",
+      "default": "./dist/core/tla.js"
+    },
     "./package.json": "./package.json"
   },
   "bin": {
@@ -212,6 +216,7 @@
     "@webgpu/types": "0.1.66",
     "effect": "4.0.7",
     "effect3": "npm:effect@3.22.4",
+    "everystate": "0.4.4",
     "oxlint": "1.88.0",
     "oxlint-tsgolint": "7.0.2004",
     "typescript": "5.9.3",
