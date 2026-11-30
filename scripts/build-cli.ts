@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto'
 import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {dirname, join, resolve} from 'node:path'
+import {fileURLToPath} from 'node:url'
 
 const root = resolve(import.meta.dir, '..')
 const coreDir = join(root, 'core')
@@ -56,17 +57,17 @@ try {
   const entry = join(work, 'standalone-cli.ts')
   const extractStepPath = join(root, 'core', 'extract-step.ts')
   const cliPath = join(root, 'core', 'cli.ts')
+  const tsPath = fileURLToPath(import.meta.resolve('typescript'))
   writeFileSync(entry, [
     '// Auto-generated standalone CLI entrypoint by scripts/build-cli.ts',
     `import ${JSON.stringify(initFile)}`,
+    `import ts from ${JSON.stringify(tsPath)}`,
     `import {registerEmbeddedAssets} from ${JSON.stringify(extractStepPath)}`,
-    `import {main} from ${JSON.stringify(cliPath)}`,
+    `import {runCli} from ${JSON.stringify(cliPath)}`,
+    '(globalThis as {__GDP_WIRED_TS__?: typeof ts}).__GDP_WIRED_TS__ = ts',
     `const ASSETS: Record<string, string> = ${JSON.stringify(assets)}`,
     `registerEmbeddedAssets(ASSETS, ${JSON.stringify(`${pkg.version}-${assetHash}`)})`,
-    'main(process.argv.slice(2)).then(',
-    '  code => { process.exitCode = code },',
-    '  err => { process.stdout.write(`gdp-wired: ${(err as Error).message}\\n`); process.exitCode = 2 },',
-    ')',
+    'runCli(process.argv.slice(2))',
     '',
   ].join('\n'))
 

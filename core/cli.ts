@@ -479,6 +479,8 @@ type TSMod = typeof import('typescript')
 let cachedTS: TSMod | undefined
 function loadTS(): TSMod {
   if (cachedTS) return cachedTS
+  const bundled = (globalThis as {__GDP_WIRED_TS__?: TSMod}).__GDP_WIRED_TS__
+  if (bundled) { cachedTS = bundled; return cachedTS }
   const {createRequire} = proc.getBuiltinModule('node:module') as {createRequire: (p: string) => (id: string) => unknown}
   cachedTS = createRequire(import.meta.url)('typescript') as TSMod
   return cachedTS
