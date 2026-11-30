@@ -876,6 +876,7 @@ export async function main(argv: string[]): Promise<number> {
   return code
 }
 
-if (import.meta.url === `file://${proc.argv[1]}` || /\/(cli\.(ts|js)|gdp-wired)$/.test(proc.argv[1] ?? '')) {
+if (!(globalThis as {__GDP_WIRED_STANDALONE__?: boolean}).__GDP_WIRED_STANDALONE__
+  && (import.meta.url === `file://${proc.argv[1]}` || /\/(cli\.(ts|js)|gdp-wired)$/.test(proc.argv[1] ?? ''))) {
   main(proc.argv.slice(2)).then(c => { proc.exitCode = c }, e => { out(`gdp-wired: ${(e as Error).message}`); proc.exitCode = 2 })
 }

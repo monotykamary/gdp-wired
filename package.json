@@ -172,6 +172,18 @@
       "types": "./dist/core/tla.d.ts",
       "default": "./dist/core/tla.js"
     },
+    "./browser": {
+      "types": "./dist/core/browser.d.ts",
+      "default": "./dist/browser/gdp-wired.js"
+    },
+    "./worker": {
+      "types": "./dist/core/worker.d.ts",
+      "default": "./dist/core/worker.js"
+    },
+    "./browser-worker": {
+      "types": "./dist/core/worker-entry.d.ts",
+      "default": "./dist/browser/gdp-wired-worker.js"
+    },
     "./package.json": "./package.json"
   },
   "bin": {
@@ -203,6 +215,8 @@
     "lint": "oxlint --type-aware --deny-warnings --disable-nested-config",
     "check": "tsc -p . && oxlint --type-aware --deny-warnings --disable-nested-config",
     "build": "bun scripts/build.ts",
+    "build:browser": "bun scripts/build-browser.ts",
+    "build:cli": "bun scripts/build-cli.ts",
     "prepublishOnly": "bun scripts/build.ts",
     "smoke": "sh scripts/smoke.sh",
     "bar": "bun gates/bar.ts",

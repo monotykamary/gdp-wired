@@ -113,9 +113,37 @@ test('TLA+ / Everystate integration: public subpath, declarations and zero every
     'sampleStatesWithEverystate', 'vetCandidatesWithEverystate',
   ]) expect(typeof mod[fn]).toBe('function')
   if (built) {
-    for (const dts of ['tla', 'dsl', 'chart', 'infer', 'counts', 'live', 'nonterm']) {
+    for (const dts of ['tla', 'dsl', 'chart', 'infer', 'counts', 'live', 'nonterm', 'browser', 'worker']) {
       const declarations = readFileSync(`${root}dist/core/${dts}.d.ts`, 'utf8')
       expect(declarations).not.toMatch(/from ['"]everystate(?:\/[^'"]*)?['"]/)
+    }
+  }
+})
+
+test('Browser & Web Worker core bundles: exported, pure zero-dep, no node: imports or unguarded process access', async () => {
+  const b = pkg.exports['./browser']!
+  const w = pkg.exports['./worker']!
+  const bw = pkg.exports['./browser-worker']!
+  expect(b.default).toBe('./dist/browser/gdp-wired.js')
+  expect(b.types).toBe('./dist/core/browser.d.ts')
+  expect(w.default).toBe('./dist/core/worker.js')
+  expect(w.types).toBe('./dist/core/worker.d.ts')
+  expect(bw.default).toBe('./dist/browser/gdp-wired-worker.js')
+  expect(bw.types).toBe('./dist/core/worker-entry.d.ts')
+  for (const f of ['core/browser.ts', 'core/worker.ts', 'core/worker-entry.ts']) expect(build.files).toContain(f)
+  const bmod = await import(built ? `${pkg.name}/browser` : `${root}core/browser.ts`) as Record<string, unknown>
+  for (const fn of ['rule', 'chart', 'proveRule', 'inferLaws', 'toTla', 'checkDocument', 'createWorkerClient', 'attachWorker', 'proveMachineAsync']) {
+    expect(typeof bmod[fn]).toBe('function')
+  }
+  const wmod = await import(built ? `${pkg.name}/worker` : `${root}core/worker.ts`) as Record<string, unknown>
+  for (const fn of ['attachWorker', 'createWorkerClient', 'createAsyncProver', 'handleWorkerRequest', 'proveMachineAsync', 'checkWithEverystateAsync']) {
+    expect(typeof wmod[fn]).toBe('function')
+  }
+  if (built) {
+    const {verifyBrowserPurity} = await import('../scripts/build-browser.ts')
+    for (const name of ['gdp-wired.js', 'gdp-wired-worker.js']) {
+      const text = readFileSync(`${root}dist/browser/${name}`, 'utf8')
+      expect(verifyBrowserPurity(name, text)).toEqual([])
     }
   }
 })

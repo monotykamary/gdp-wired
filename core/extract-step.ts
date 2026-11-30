@@ -4596,9 +4596,36 @@ type Raw = number | boolean | string
 type FS = {mkdtempSync: (p: string) => string, rmSync: (p: string, o?: unknown) => void, openSync: (p: string, f: string) => number, closeSync: (fd: number) => void, readSync: (fd: number, b: Uint8Array, o: number, n: number, at: null) => number, writeSync: (fd: number, s: string) => number}
 const proc = (globalThis as {process?: {getBuiltinModule?: (id: string) => unknown, env?: Record<string, string | undefined>}}).process
 export const node = <T>(id: string): T => { const m = proc?.getBuiltinModule?.(id); if (!m) throw new Error(`the extractor runs the code's toolchain through ${id} (Node 20.16 or later, or Bun)`); return m as T }
+let embeddedAssets: {files: Record<string, string>, hash: string, dir?: string} | undefined
+// Registers embedded core/<lang>/* assets for standalone `bun build --compile` binaries so `asset(rel)` materializes
+// them lazily into a content-hashed temp directory when running outside a repo or node_modules install.
+export function registerEmbeddedAssets(files: Record<string, string>, hash = 'embedded'): void {
+  embeddedAssets = {files: {...files}, hash}
+}
 // A file gdp-wired runs beside its modules (a front end's reader or harness, core/<lang>/...): its path, or a clear
 // error when the install lacks it.
 export function asset(rel: string): string {
+  if (embeddedAssets && Object.hasOwn(embeddedAssets.files, rel)) {
+    const fs = node<{existsSync: (p: string) => boolean, mkdirSync: (p: string, o: {recursive: boolean}) => unknown, writeFileSync: (p: string, s: string) => void, renameSync: (a: string, b: string) => void, rmSync: (p: string, o?: unknown) => void}>('node:fs')
+    const path = node<{dirname: (p: string) => string, join: (...p: string[]) => string}>('node:path')
+    const os = node<{tmpdir: () => string}>('node:os')
+    const pid = (globalThis as {process?: {pid?: number}}).process?.pid ?? 0
+    const rootDir = embeddedAssets.dir ?? (embeddedAssets.dir = path.join(os.tmpdir(), `gdp-wired-assets-${embeddedAssets.hash}`))
+    const target = path.join(rootDir, rel)
+    if (!fs.existsSync(target)) {
+      const prefix = rel.includes('/') ? `${rel.slice(0, rel.indexOf('/') + 1)}` : ''
+      for (const [k, content] of Object.entries(embeddedAssets.files)) {
+        if (prefix && !k.startsWith(prefix)) continue
+        const dst = path.join(rootDir, k)
+        if (fs.existsSync(dst)) continue
+        fs.mkdirSync(path.dirname(dst), {recursive: true})
+        const tmp = `${dst}.${pid}.${Math.random().toString(36).slice(2, 8)}.tmp`
+        fs.writeFileSync(tmp, content)
+        try { fs.renameSync(tmp, dst) } catch { try { fs.rmSync(tmp, {force: true}) } catch { /* ignore */ } }
+      }
+    }
+    return target
+  }
   const p = node<{fileURLToPath: (u: URL) => string}>('node:url').fileURLToPath(new URL(`./${rel}`, import.meta.url))
   if (!node<{existsSync: (p: string) => boolean}>('node:fs').existsSync(p)) throw new Error(`gdp-wired's ${rel} is missing from its install (${p}): reinstall gdp-wired`)
   return p

@@ -23,4 +23,6 @@ for (const f of runtimeAssets(join(root, 'core'))) {
 }
 const left = readdirSync(dist, {recursive: true, encoding: 'utf8'}).filter(f => /\.(js|d\.ts)$/.test(f) && /from ['"]\.{1,2}\/[^'"]+\.ts['"]/.test(readFileSync(join(dist, f), 'utf8')))
 if (left.length) throw new Error(`.ts imports left in ${left.join(', ')}`)
+const browser = Bun.spawnSync(['bun', 'scripts/build-browser.ts'], {cwd: root, stdout: 'inherit', stderr: 'inherit'})
+if (browser.exitCode !== 0) process.exit(browser.exitCode ?? 1)
 console.log(`dist: ${readdirSync(dist, {recursive: true}).length} entries`)

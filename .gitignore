@@ -31,6 +31,7 @@ lean-kernel/NonTermConformance.lean
 lean-kernel/RingConformance.lean
 lean-kernel/Examples*.lean
 dist/
+dist-cli/
 lean-kernel/RatConformance.lean
 lean-kernel/RatExamples.lean
 lean-kernel/KindConformance.lean
