@@ -5,7 +5,7 @@
 //
 // Everything here is untrusted (docs/ARCHITECTURE.md): proofs remain the kernel's and Lean's. `toTla` never silently
 // approximates features outside its finite translation (histories, opaque JS functions without a domain table,
-// multi-step or input-reading step laws): each is refused with the reason.
+// multi-step step laws): each is refused with the reason.
 import {type C, type Counted, type E, type Fn, type Law, type Machine, type MapUpdate, type Request, type State, cpair, directOf, evalC, fnValue, interpret, isArithmetic, numbersOf, pairedArgs, seeded} from './machine.ts'
 import type {Kind, Rule} from './dsl.ts'
 import type {Chart} from './chart.ts'
@@ -113,6 +113,8 @@ export type TlaTarget = Machine | AnyRule | AnyChart
 
 export type DomainBound = number | {min: number, max: number} | readonly number[]
 export type TlaFairness = 'none' | 'weak' | 'strong' | 'weak-actions' | 'strong-actions' | 'helpful'
+export type TlaEnumStyle = 'strings' | 'constants' | 'integers'
+export type TlaStepLawMode = 'auto' | 'monitor' | 'action-property'
 
 export interface ToTlaOptions {
   /** Override the emitted TLA+ module name (defaults to a sanitized identifier derived from the rule's name). */
@@ -139,10 +141,18 @@ export interface ToTlaOptions {
   actionNames?: {input: string, names: readonly string[]}
   /** Name for the single action when `Next` is not split by an event/op input (default `'Step'`). */
   stepName?: string
+  /** Explicit enum label lists for discrete natural state/input/param variables (in addition to auto-detected `oneOf` kinds). */
+  enums?: Record<string, readonly string[]>
+  /** How `oneOf` and `enums` values are emitted: `'strings'` (default; falls back to constants if used arithmetically), `'constants'`, or `'integers'`. */
+  enumStyle?: TlaEnumStyle
+  /** Lift a shared action guard out of total no-op `IF g THEN ... ELSE x` updates (dropping disabled no-op self-loops for idiomatic TLA+ actions). */
+  guardActions?: boolean
   /** Invariants to emit and register as `INVARIANT` in the `.cfg`. */
   laws?: readonly Law[]
-  /** One-step state/map properties to emit as `[][P]_vars` and register as `PROPERTY` in the `.cfg`. */
+  /** One-step laws (state-only, input-reading, or flag-reading) to check as `[][P]_vars` or zero-overhead monitor invariants. */
   stepLaws?: readonly StepLaw[]
+  /** How 1-step `stepLaws` are emitted: `'auto'` (default: `[][P]_vars` for state-only, monitor `INVARIANT` for input/flag-reading), `'monitor'` (always monitor `INVARIANT`), or `'action-property'` (always `[][P]_vars`, enabling `recordInputs` + `stepToggle` when inputs/flags are read). */
+  stepLawMode?: TlaStepLawMode
   /** Liveness claims (`from ~> to`, including keyed `leadsTo`) to emit and register as `PROPERTY` in the `.cfg`. */
   liveness?: readonly (Liveness & {forall?: string})[]
   /** Fairness added to `Spec` when `SPECIFICATION Spec` is emitted (defaults to `'weak'` if `liveness` is given, else `'none'`). */
@@ -199,6 +209,14 @@ export interface EverystateHookOptions {
   symmetry?: string
   /** Opt-in integer-key multiset `VIEW GdpSymView` reduction for unordered maps. */
   symmetryView?: boolean
+  /** Explicit enum label lists for discrete natural variables. */
+  enums?: Record<string, readonly string[]>
+  /** Enum emission style (`'strings'` default, `'constants'`, or `'integers'`). */
+  enumStyle?: TlaEnumStyle
+  /** Lift shared action guards out of no-op `IF g THEN ... ELSE x` updates. */
+  guardActions?: boolean
+  /** How 1-step `stepLaws` are emitted (`'auto'`, `'monitor'`, `'action-property'`). */
+  stepLawMode?: TlaStepLawMode
   /** Additional raw TLA+ definitions. */
   extraDefs?: readonly string[]
   /** Additional raw `.cfg` lines. */
@@ -243,8 +261,11 @@ export interface TlaEmission {
     properties: Record<string, string>
     recordedInputs?: Record<string, string>
     recordedInputMaps?: Record<string, string>
+    monitoredStepLaws?: Record<string, string>
   }
-  /** Emitted TLA+ variable names in declaration order (state variables first, followed by any recorded-input variables). */
+  /** Enum label tables for variables emitted as TLA+ string values (machine var name -> ordered labels). */
+  stringEnums?: Record<string, readonly string[]>
+  /** Emitted TLA+ variable names in declaration order (state variables first, followed by any auxiliary variables). */
   vars: string[]
   /** State-only TLA+ variable names (excluding recorded-input auxiliary variables). */
   stateVars: string[]
@@ -694,10 +715,347 @@ function tupleDomainTla(arity: number, k: number): string {
   return `{${expr} : ${vars.map(v => `${v} \\in 0..${k - 1}`).join(', ')}}`
 }
 
+// --- AST partial evaluation, constant folding & enum analysis --------------------------------------------------------
+
+const TRUE_C: C = {op: 'and', xs: []}
+const FALSE_C: C = {op: 'or', xs: []}
+const isTrueC = (c: C): boolean => c.op === 'and' && c.xs.length === 0
+const isFalseC = (c: C): boolean => c.op === 'or' && c.xs.length === 0
+
+function sameE(a: E, b: E): boolean {
+  if (a === b) return true
+  if (a.op !== b.op) return false
+  switch (a.op) {
+    case 'var': return a.name === (b as typeof a).name
+    case 'const': return a.value === (b as typeof a).value
+    case 'mul': return a.k === (b as typeof a).k && sameE(a.a, (b as typeof a).a)
+    case 'proj': return a.k === (b as typeof a).k && sameE(a.a, (b as typeof a).a)
+    case 'add': case 'sub': case 'min': case 'max': case 'prod': case 'tup':
+      return sameE(a.a, (b as typeof a).a) && sameE(a.b, (b as typeof a).b)
+    case 'if':
+      return sameC(a.c, (b as typeof a).c) && sameE(a.then, (b as typeof a).then) && sameE(a.else, (b as typeof a).else)
+    case 'get':
+      return a.map === (b as typeof a).map && sameE(a.key, (b as typeof a).key)
+  }
+}
+
+function sameC(a: C, b: C): boolean {
+  if (a === b) return true
+  if (a.op !== b.op) return false
+  switch (a.op) {
+    case '<': case '<=': case '=':
+      return sameE(a.a, (b as typeof a).a) && sameE(a.b, (b as typeof a).b)
+    case 'and': case 'or': {
+      const bs = (b as typeof a).xs
+      return a.xs.length === bs.length && a.xs.every((x, i) => sameC(x, bs[i]!))
+    }
+    case 'not': return sameC(a.x, (b as typeof a).x)
+    case 'flag': return a.name === (b as typeof a).name
+    case 'all': {
+      const bb = b as typeof a
+      const ka = boundOf(a), kb = boundOf(bb)
+      return ka.length === kb.length && ka.every((k, i) => k === kb[i]) && sameC(a.c, bb.c)
+    }
+  }
+}
+
+function flatAnd(c: C): C[] {
+  if (c.op === 'and') return c.xs.flatMap(flatAnd)
+  return [c]
+}
+
+function flatOr(c: C): C[] {
+  if (c.op === 'or') return c.xs.flatMap(flatOr)
+  return [c]
+}
+
+interface PeEnv {
+  vars: Record<string, E>
+  flags: Record<string, C>
+  assumeTrue?: readonly C[]
+  assumeFalse?: readonly C[]
+  /** Replace primed state scalar/map names with their unprimed counterparts (used on no-op branches). */
+  unprime?: boolean
+}
+
+function peE(e: E, env: PeEnv): E {
+  switch (e.op) {
+    case 'var': {
+      if (Object.hasOwn(env.vars, e.name)) return peE(env.vars[e.name]!, {...env, vars: {}})
+      if (env.unprime && e.name.endsWith("'")) return {op: 'var', name: e.name.slice(0, -1)}
+      return e
+    }
+    case 'const': return e
+    case 'add': {
+      const a = peE(e.a, env), b = peE(e.b, env)
+      if (a.op === 'const' && b.op === 'const') return {op: 'const', value: a.value + b.value}
+      if (a.op === 'const' && a.value === 0) return b
+      if (b.op === 'const' && b.value === 0) return a
+      return {op: 'add', a, b}
+    }
+    case 'sub': {
+      const a = peE(e.a, env), b = peE(e.b, env)
+      if (a.op === 'const' && b.op === 'const') return {op: 'const', value: Math.max(0, a.value - b.value)}
+      if (b.op === 'const' && b.value === 0) return a
+      if (a.op === 'const' && a.value === 0) return {op: 'const', value: 0}
+      if (sameE(a, b)) return {op: 'const', value: 0}
+      return {op: 'sub', a, b}
+    }
+    case 'mul': {
+      if (e.k === 0) return {op: 'const', value: 0}
+      const a = peE(e.a, env)
+      if (e.k === 1) return a
+      if (a.op === 'const') return {op: 'const', value: e.k * a.value}
+      return {op: 'mul', k: e.k, a}
+    }
+    case 'prod': {
+      const a = peE(e.a, env), b = peE(e.b, env)
+      if (a.op === 'const' && b.op === 'const') return {op: 'const', value: a.value * b.value}
+      if ((a.op === 'const' && a.value === 0) || (b.op === 'const' && b.value === 0)) return {op: 'const', value: 0}
+      if (a.op === 'const' && a.value === 1) return b
+      if (b.op === 'const' && b.value === 1) return a
+      return {op: 'prod', a, b}
+    }
+    case 'min': {
+      const a = peE(e.a, env), b = peE(e.b, env)
+      if (a.op === 'const' && b.op === 'const') return {op: 'const', value: Math.min(a.value, b.value)}
+      if ((a.op === 'const' && a.value === 0) || (b.op === 'const' && b.value === 0)) return {op: 'const', value: 0}
+      if (sameE(a, b)) return a
+      return {op: 'min', a, b}
+    }
+    case 'max': {
+      const a = peE(e.a, env), b = peE(e.b, env)
+      if (a.op === 'const' && b.op === 'const') return {op: 'const', value: Math.max(a.value, b.value)}
+      if (a.op === 'const' && a.value === 0) return b
+      if (b.op === 'const' && b.value === 0) return a
+      if (sameE(a, b)) return a
+      return {op: 'max', a, b}
+    }
+    case 'if': {
+      const c = peC(e.c, env)
+      if (isTrueC(c)) return peE(e.then, env)
+      if (isFalseC(c)) return peE(e.else, env)
+      const t = peE(e.then, env), el = peE(e.else, env)
+      if (sameE(t, el)) return t
+      if (c.op === 'not') return {op: 'if', c: c.x, then: el, else: t}
+      return {op: 'if', c, then: t, else: el}
+    }
+    case 'get': {
+      const map = env.unprime && e.map.endsWith("'") ? e.map.slice(0, -1) : e.map
+      return {op: 'get', map, key: peE(e.key, env)}
+    }
+    case 'tup': return {op: 'tup', a: peE(e.a, env), b: peE(e.b, env)}
+    case 'proj': {
+      const a = peE(e.a, env)
+      if (a.op === 'tup') return e.k === 0 ? a.a : a.b
+      return {op: 'proj', k: e.k, a}
+    }
+  }
+}
+
+function peC(c: C, env: PeEnv): C {
+  const checkAssumed = (x: C): C => {
+    if (env.assumeTrue?.some(t => sameC(t, x))) return TRUE_C
+    if (env.assumeFalse?.some(f => sameC(f, x))) return FALSE_C
+    return x
+  }
+  const hit = checkAssumed(c)
+  if (hit !== c) return hit
+  switch (c.op) {
+    case '<': {
+      const a = peE(c.a, env), b = peE(c.b, env)
+      if (a.op === 'const' && b.op === 'const') return a.value < b.value ? TRUE_C : FALSE_C
+      if (b.op === 'const' && b.value === 0) return FALSE_C
+      if (sameE(a, b)) return FALSE_C
+      return checkAssumed({op: '<', a, b})
+    }
+    case '<=': {
+      const a = peE(c.a, env), b = peE(c.b, env)
+      if (a.op === 'const' && b.op === 'const') return a.value <= b.value ? TRUE_C : FALSE_C
+      if (a.op === 'const' && a.value === 0) return TRUE_C
+      if (sameE(a, b)) return TRUE_C
+      return checkAssumed({op: '<=', a, b})
+    }
+    case '=': {
+      const a = peE(c.a, env), b = peE(c.b, env)
+      if (a.op === 'const' && b.op === 'const') return a.value === b.value ? TRUE_C : FALSE_C
+      if (sameE(a, b)) return TRUE_C
+      return checkAssumed({op: '=', a, b})
+    }
+    case 'not': {
+      const x = peC(c.x, env)
+      if (isTrueC(x)) return FALSE_C
+      if (isFalseC(x)) return TRUE_C
+      if (x.op === 'not') return x.x
+      return checkAssumed({op: 'not', x})
+    }
+    case 'and': {
+      const out: C[] = []
+      for (const raw of c.xs) {
+        const y = peC(raw, env)
+        if (isFalseC(y)) return FALSE_C
+        for (const p of flatAnd(y)) {
+          if (isFalseC(p)) return FALSE_C
+          if (isTrueC(p)) continue
+          if (out.some(q => sameC(q, p))) continue
+          if (out.some(q => (q.op === 'not' && sameC(q.x, p)) || (p.op === 'not' && sameC(p.x, q)))) return FALSE_C
+          out.push(p)
+        }
+      }
+      if (out.length === 0) return TRUE_C
+      const res: C = out.length === 1 ? out[0]! : {op: 'and', xs: out}
+      return checkAssumed(res)
+    }
+    case 'or': {
+      const out: C[] = []
+      for (const raw of c.xs) {
+        const y = peC(raw, env)
+        if (isTrueC(y)) return TRUE_C
+        for (const p of flatOr(y)) {
+          if (isTrueC(p)) return TRUE_C
+          if (isFalseC(p)) continue
+          if (out.some(q => sameC(q, p))) continue
+          if (out.some(q => (q.op === 'not' && sameC(q.x, p)) || (p.op === 'not' && sameC(p.x, q)))) return TRUE_C
+          out.push(p)
+        }
+      }
+      if (out.length === 0) return FALSE_C
+      const res: C = out.length === 1 ? out[0]! : {op: 'or', xs: out}
+      return checkAssumed(res)
+    }
+    case 'flag': {
+      if (Object.hasOwn(env.flags, c.name)) return checkAssumed(peC(env.flags[c.name]!, env))
+      return checkAssumed(c)
+    }
+    case 'all': {
+      const ks = boundOf(c)
+      const innerVars = {...env.vars}
+      for (const k of ks) delete innerVars[k]
+      const inner = peC(c.c, {...env, vars: innerVars, assumeTrue: undefined, assumeFalse: undefined})
+      if (isTrueC(inner)) return TRUE_C
+      if (isFalseC(inner)) return FALSE_C
+      return checkAssumed({...c, c: inner})
+    }
+  }
+}
+
+function cNodeCount(c: C): number {
+  switch (c.op) {
+    case '<': case '<=': case '=': return 1 + eNodeCount(c.a) + eNodeCount(c.b)
+    case 'and': case 'or': return 1 + c.xs.reduce((n, x) => n + cNodeCount(x), 0)
+    case 'not': return 1 + cNodeCount(c.x)
+    case 'flag': return 1
+    case 'all': return 100
+  }
+}
+
+function eNodeCount(e: E): number {
+  switch (e.op) {
+    case 'var': case 'const': return 1
+    case 'mul': case 'proj': return 1 + eNodeCount(e.a)
+    case 'add': case 'sub': case 'min': case 'max': case 'prod': case 'tup': return 1 + eNodeCount(e.a) + eNodeCount(e.b)
+    case 'if': return 1 + cNodeCount(e.c) + eNodeCount(e.then) + eNodeCount(e.else)
+    case 'get': return 1 + eNodeCount(e.key)
+  }
+}
+
+function evalPureUnaryC(c: C, varName: string, val: number): boolean | undefined {
+  const res = peC(c, {vars: {[varName]: {op: 'const', value: val}}, flags: {}})
+  if (isTrueC(res)) return true
+  if (isFalseC(res)) return false
+  return undefined
+}
+
+function tlaString(s: string): string {
+  return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\t/g, '\\t').replace(/\r/g, '\\r')}"`
+}
+
+function stripOuterParens(s: string): string {
+  let out = s.trim()
+  while (out.startsWith('(') && out.endsWith(')')) {
+    let depth = 0, inStr = false, wrapsWhole = true
+    for (let i = 0; i < out.length; i++) {
+      const ch = out[i]!
+      if (inStr) {
+        if (ch === '\\') i++
+        else if (ch === '"') inStr = false
+        continue
+      }
+      if (ch === '"') { inStr = true; continue }
+      if (ch === '(') depth++
+      else if (ch === ')') {
+        depth--
+        if (depth === 0 && i < out.length - 1) { wrapsWhole = false; break }
+      }
+    }
+    if (!wrapsWhole) break
+    out = out.slice(1, -1).trim()
+  }
+  return out
+}
+
+function unchangedExpr(tlaVars: readonly string[]): string {
+  return tlaVars.length === 1 ? `UNCHANGED ${tlaVars[0]!}` : `UNCHANGED <<${tlaVars.join(', ')}>>`
+}
+
+function collectRuleEnums(rule: AnyRule | undefined, extra?: Record<string, readonly string[]>): Map<string, readonly string[]> {
+  const out = new Map<string, readonly string[]>()
+  const noteKind = (name: string, kind: Kind<unknown>) => {
+    const k = kind as Kind<unknown> & {values?: readonly string[]}
+    if (Array.isArray(k.values) && k.values.length > 0 && k.values.every(v => typeof v === 'string') && k.vars(name).length === 1) {
+      out.set(name, [...k.values])
+    }
+  }
+  if (rule) {
+    for (const [n, k] of rule.parts.params) noteKind(n, k)
+    for (const [n, k] of rule.parts.inputs) noteKind(n, k)
+    for (const [n, k] of rule.kindsOfState()) noteKind(n, k)
+  }
+  if (extra) {
+    for (const [n, vals] of Object.entries(extra)) {
+      if (vals.length > 0) out.set(n, [...vals])
+    }
+  }
+  return out
+}
+
+function labelsPrefixCompatible(sub: readonly string[], sup: readonly string[]): boolean {
+  return sub.length <= sup.length && sub.every((s, i) => sup[i] === s)
+}
+
+function labelsCompatible(a: readonly string[], b: readonly string[]): boolean {
+  const n = Math.min(a.length, b.length)
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+function isMapUnchanged(mp: string, w: MapUpdate | undefined, arity: number): boolean {
+  if (!w) return true
+  if ('each' in w) {
+    if (arity > 1) return false
+    return w.value.op === 'get' && w.value.map === mp && w.value.key.op === 'var' && w.value.key.name === w.each
+  }
+  return w.value.op === 'get' && w.value.map === mp && sameE(w.value.key, w.key)
+}
+
+function mapWritePe(w: MapUpdate, env: PeEnv, arity: number): MapUpdate {
+  if ('each' in w) {
+    const innerVars = {...env.vars}
+    if (arity > 1) {
+      const t = eachParts(w, arity)
+      for (const n of t.names) delete innerVars[n]
+    }
+    delete innerVars[w.each]
+    return {each: w.each, value: peE(w.value, {...env, vars: innerVars})}
+  }
+  return {key: peE(w.key, env), value: peE(w.value, env)}
+}
+
 // --- TLA+ emitter ----------------------------------------------------------------------------------------------------
 
 export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
   const {machine: rawMachine, rule} = unwrap(target)
+  if (rawMachine.bigint) throw new Error(`toTla(${rawMachine.name}): bigint machines (e.g. decimal(9..38)) exceed TLC's 32-bit integer model`)
   if (rawMachine.history) throw new Error(`toTla(${rawMachine.name}): machines with .log histories are not supported yet`)
   const m = rawMachine.sums && Object.keys(rawMachine.sums).length ? sumRuntime(rawMachine) : rawMachine
   const laws = opts.laws ?? [], stepLaws = opts.stepLaws ?? [], liveness = opts.liveness ?? []
@@ -716,6 +1074,24 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     if (typeof opts.inputMapMax === 'object' && opts.inputMapMax && Object.hasOwn(opts.inputMapMax, name)) return naturalNumber(opts.inputMapMax[name], `inputMapMax.${name}`)
     return 1
   }
+
+  // Classify 1-step laws before variable allocation so monitor invariants / action properties are wired cleanly.
+  const stepLawMode: TlaStepLawMode = opts.stepLawMode ?? 'auto'
+  const inputSet = new Set<string>([...m.inputs, ...(m.inputMaps ?? [])])
+  const monitoredStepLaws: StepLaw[] = []
+  const propStepLaws: {sl: StepLaw, readsAction: boolean}[] = []
+  for (const sl of stepLaws) {
+    if ((sl.steps ?? 1) !== 1) throw new Error(`toTla(${m.name}): step law "${sl.name}" spans ${sl.steps} steps; TLA+ action properties only support 1-step laws`)
+    const whens = sl.when === undefined ? [] : Array.isArray(sl.when) ? sl.when : [sl.when]
+    const vReads = new Set<string>(), mReads = new Set<string>(), fReads = new Set<string>()
+    for (const c of [...whens, sl.then]) { collectVarReads(c, vReads); collectMapReads(c, mReads); collectFlagReads(c, fReads) }
+    const readsAction = [...vReads, ...mReads].some(n => inputSet.has(n)) || fReads.size > 0
+    if (stepLawMode === 'monitor' || (stepLawMode === 'auto' && readsAction)) monitoredStepLaws.push(sl)
+    else propStepLaws.push({sl, readsAction})
+  }
+  const needsActionPropRecord = propStepLaws.some(x => x.readsAction)
+  const recordInputs = !!opts.recordInputs || needsActionPropRecord
+  const stepToggle = !!opts.stepToggle || needsActionPropRecord
 
   const arities = mapArities(m, [...laws])
   const namer = makeNamer()
@@ -747,6 +1123,173 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
   const quantKeys = defaultKeys
   if (quantKeys < 1) throw new RangeError(`toTla(${m.name}): keys must be at least 1, not ${quantKeys}`)
 
+  // Input domains (explicit opts.inputs override assumed bounds, which override defaultBound).
+  const inferredBounds = assumedBounds(m.assume, params)
+  const inputBoundOf = (name: string): DomainBound => {
+    if (opts.inputs && Object.hasOwn(opts.inputs, name)) return opts.inputs[name]!
+    if (inferredBounds.has(name)) return inferredBounds.get(name)!
+    return defaultBound
+  }
+
+  // Action decomposition (computed early so enum analysis knows which input splits Next).
+  const split = detectActionSplit(m, rule, opts)
+
+  // Enum analysis: auto-detect `oneOf` kinds + explicit `opts.enums`; determine which variables can safely use TLA+ strings.
+  const enumStyle: TlaEnumStyle = opts.enumStyle ?? 'strings'
+  const candEnums = collectRuleEnums(rule, opts.enums)
+  const strEnums = new Map<string, readonly string[]>()
+  if (enumStyle === 'strings') {
+    for (const [k, vals] of candEnums) strEnums.set(k, vals)
+    // Drop any enum whose TLA+ name appears in raw user TLA+ snippets (extraDefs/extraInvariants/extraProperties/stateConstraint)
+    // unless `enumStyle: 'strings'` was explicitly requested.
+    if (opts.enumStyle === undefined) {
+      const rawSnippets = [opts.stateConstraint ?? '', ...(opts.extraDefs ?? []), ...(opts.extraInvariants ?? []), ...(opts.extraProperties ?? [])].join('\n')
+      if (rawSnippets.trim()) {
+        for (const k of [...strEnums.keys()]) {
+          const id = scalarNames[k] ?? inputNames[k] ?? paramNames[k]
+          if (id && new RegExp(`\\b${id}\\b\\s*(?:[+\\-*<>]|<=|>=|=\\s*\\d)`).test(rawSnippets)) strEnums.delete(k)
+        }
+      }
+    }
+    const baseOf = (name: string) => (name.endsWith("'") ? name.slice(0, -1) : name)
+    const forbidVarsIn = (t: E | C) => {
+      for (const v of collectVarReads(t)) strEnums.delete(baseOf(v))
+    }
+    const enumExprLabels = (e: E): readonly string[] | undefined => {
+      if (e.op === 'var') return strEnums.get(baseOf(e.name))
+      if (e.op === 'if') return enumExprLabels(e.then) ?? enumExprLabels(e.else)
+      return undefined
+    }
+    const checkEnumVal = (e: E, target: readonly string[]): boolean => {
+      if (e.op === 'const') return e.value >= 0 && e.value < target.length
+      if (e.op === 'var') {
+        const L = strEnums.get(baseOf(e.name))
+        return !!L && labelsPrefixCompatible(L, target)
+      }
+      if (e.op === 'if') return checkC(e.c) && checkEnumVal(e.then, target) && checkEnumVal(e.else, target)
+      forbidVarsIn(e)
+      return false
+    }
+    const checkNonEnumE = (e: E): void => {
+      switch (e.op) {
+        case 'var': strEnums.delete(baseOf(e.name)); break
+        case 'const': break
+        case 'mul': case 'proj': checkNonEnumE(e.a); break
+        case 'add': case 'sub': case 'min': case 'max': case 'prod': case 'tup': checkNonEnumE(e.a); checkNonEnumE(e.b); break
+        case 'if': checkC(e.c); checkNonEnumE(e.then); checkNonEnumE(e.else); break
+        case 'get': checkNonEnumE(e.key); break
+      }
+    }
+    const checkC = (c: C): boolean => {
+      switch (c.op) {
+        case '=': {
+          const la = enumExprLabels(c.a), lb = enumExprLabels(c.b)
+          if (la && lb) {
+            if (!labelsCompatible(la, lb) || !checkEnumVal(c.a, la.length >= lb.length ? la : lb) || !checkEnumVal(c.b, la.length >= lb.length ? la : lb)) {
+              forbidVarsIn(c.a); forbidVarsIn(c.b)
+            }
+            return true
+          }
+          if (la) {
+            if (!checkEnumVal(c.b, la) || !checkEnumVal(c.a, la)) { forbidVarsIn(c.a); forbidVarsIn(c.b) }
+            return true
+          }
+          if (lb) {
+            if (!checkEnumVal(c.a, lb) || !checkEnumVal(c.b, lb)) { forbidVarsIn(c.a); forbidVarsIn(c.b) }
+            return true
+          }
+          checkNonEnumE(c.a); checkNonEnumE(c.b)
+          return true
+        }
+        case '<': case '<=': {
+          if (c.a.op === 'var' && strEnums.has(baseOf(c.a.name)) && c.b.op === 'const') return true
+          if (c.b.op === 'var' && strEnums.has(baseOf(c.b.name)) && c.a.op === 'const') return true
+          checkNonEnumE(c.a); checkNonEnumE(c.b)
+          return true
+        }
+        case 'and': case 'or': for (const y of c.xs) checkC(y); return true
+        case 'not': checkC(c.x); return true
+        case 'flag': return true
+        case 'all': checkC(c.c); return true
+      }
+    }
+    // Check explicit input domains and param values fit inside the enum labels.
+    for (const p of m.params) {
+      const L = strEnums.get(p)
+      if (L && (params[p]! < 0 || params[p]! >= L.length)) strEnums.delete(p)
+    }
+    for (const i of m.inputs) {
+      const L = strEnums.get(i)
+      if (!L) continue
+      const vals = domainValues(inputBoundOf(i), `inputs.${i}`)
+      if (vals.some(v => v < 0 || v >= L.length)) strEnums.delete(i)
+    }
+    // Fixed-point check across all machine expressions and laws.
+    for (let prev = -1; prev !== strEnums.size;) {
+      prev = strEnums.size
+      if (m.pre) checkC(m.pre)
+      if (m.assume) checkC(m.assume)
+      for (const [, fc] of Object.entries(m.step.flags ?? {})) checkC(fc)
+      for (const [s, initE] of Object.entries(m.state)) {
+        const L = strEnums.get(s)
+        if (L) { if (!checkEnumVal(initE, L)) strEnums.delete(s) }
+        else checkNonEnumE(initE)
+      }
+      for (const [s, stepE] of Object.entries(m.step.state ?? {})) {
+        const L = strEnums.get(s)
+        if (L) { if (!checkEnumVal(stepE, L)) strEnums.delete(s) }
+        else checkNonEnumE(stepE)
+      }
+      for (const w of Object.values(m.step.maps ?? {})) {
+        if ('each' in w) checkNonEnumE(w.value)
+        else { checkNonEnumE(w.key); checkNonEnumE(w.value) }
+      }
+      for (const def of Object.values(m.counts ?? {})) { checkNonEnumE(def.below); checkNonEnumE(def.body) }
+      for (const law of laws) checkC(law.holds)
+      for (const sl of stepLaws) {
+        const ws = sl.when === undefined ? [] : Array.isArray(sl.when) ? sl.when : [sl.when]
+        for (const w of ws) checkC(w)
+        checkC(sl.then)
+      }
+      for (const lv of liveness) {
+        checkC(lv.from); checkC(lv.to)
+        for (const h of livenessHelpful(lv)) {
+          if (h.when) checkC(h.when)
+          for (const [inp, ex] of Object.entries(h.request ?? {})) {
+            const L = strEnums.get(inp)
+            if (L) { if (!checkEnumVal(ex, L)) strEnums.delete(inp) }
+            else checkNonEnumE(ex)
+          }
+        }
+      }
+    }
+  }
+
+  // Named integer constants for enum variables kept as integers (`enumStyle === 'constants'` or arithmetic fallback).
+  const constEnums = new Map<string, string[]>()
+  const enumConstDefs: string[] = []
+  if (enumStyle !== 'integers') {
+    for (const [varName, labels] of candEnums) {
+      if (strEnums.has(varName)) continue
+      if (split && varName === split.input && !recordInputs) continue
+      const prefix = `${varName[0]!.toUpperCase()}${varName.slice(1)}_`
+      const names = labels.map((lbl, idx) => {
+        const id = namer.fresh(lbl, `${prefix}${idx}`, prefix)
+        enumConstDefs.push(`${id} == ${idx}`)
+        return id
+      })
+      constEnums.set(varName, names)
+    }
+  }
+
+  const enumLitOf = (varName: string, idx: number): string | undefined => {
+    const sL = strEnums.get(varName)
+    if (sL && idx >= 0 && idx < sL.length) return tlaString(sL[idx]!)
+    const cL = constEnums.get(varName)
+    if (cL && idx >= 0 && idx < cL.length) return cL[idx]!
+    return undefined
+  }
+
   const varIdent = (name: string, bound: Record<string, string>, primed = false): string => {
     if (Object.hasOwn(bound, name)) return bound[name]!
     if (Object.hasOwn(paramNames, name)) return paramNames[name]!
@@ -756,7 +1299,8 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     throw new Error(`toTla(${m.name}): unknown variable ${name}`)
   }
 
-  const mapIdent = (name: string, primed = false): string => {
+  const mapIdent = (name: string, primed = false, mapRemap?: Record<string, string>): string => {
+    if (mapRemap && Object.hasOwn(mapRemap, name)) return mapRemap[name]!
     if (Object.hasOwn(mapNames, name)) return primed ? `${mapNames[name]!}'` : mapNames[name]!
     if (Object.hasOwn(inputMapNames, name)) return inputMapNames[name]!
     if (name.endsWith("'") && Object.hasOwn(mapNames, name.slice(0, -1))) return `${mapNames[name.slice(0, -1)]!}'`
@@ -840,12 +1384,10 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
       const envZero: Record<string, string> = Object.fromEntries(d.args.map((a, i) => [a, `_a${i}`]))
       const envNext: Record<string, string> = {...envZero, x: '(_x - 1)', prev: `${fnNames[name]!}(_x - 1${d.args.length ? `, ${d.args.map((_, i) => `_a${i}`).join(', ')}` : ''})`}
       const uses = Object.fromEntries(Object.entries(d.uses).map(([u, uf]) => {
-        // Resolve nested recurrence names as Machine stores them (`<fn>.<u>`).
         const full = Object.hasOwn(fnNames, `${name}.${u}`) ? `${name}.${u}` : u
         return [u, {...uf, _full: full} as Fn]
       }))
       const emitUses: Record<string, Fn> = Object.fromEntries(Object.entries(uses).map(([u, uf]) => [u, uf]))
-      // Map local helper names to their module-level TLA+ names when referenced inside recur.
       const prevFnNames = {...fnNames}
       for (const [u, uf] of Object.entries(uses)) {
         const full = (uf as Fn & {_full?: string})._full!
@@ -870,44 +1412,93 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     }
   }
 
-  const emitE = (e: E, bound: Record<string, string>, primed = false): string => {
+  const baseVarName = (name: string) => (name.endsWith("'") ? name.slice(0, -1) : name)
+  const enumOwnerOf = (e: E): string | undefined => {
+    if (e.op === 'var') {
+      const base = baseVarName(e.name)
+      return strEnums.has(base) || constEnums.has(base) ? base : undefined
+    }
+    if (e.op === 'if') return enumOwnerOf(e.then) ?? enumOwnerOf(e.else)
+    return undefined
+  }
+
+  const emitE = (e: E, bound: Record<string, string>, primed = false, enumFor?: string, mapRemap?: Record<string, string>): string => {
     switch (e.op) {
       case 'var': return varIdent(e.name, bound, primed)
-      case 'const': return String(e.value)
-      case 'add': return `(${emitE(e.a, bound, primed)} + ${emitE(e.b, bound, primed)})`
-      case 'sub': used.sub = true; return `GdpSub(${emitE(e.a, bound, primed)}, ${emitE(e.b, bound, primed)})`
-      case 'mul': return `(${e.k} * ${emitE(e.a, bound, primed)})`
-      case 'prod': return `(${emitE(e.a, bound, primed)} * ${emitE(e.b, bound, primed)})`
-      case 'min': used.min = true; return `GdpMin(${emitE(e.a, bound, primed)}, ${emitE(e.b, bound, primed)})`
-      case 'max': used.max = true; return `GdpMax(${emitE(e.a, bound, primed)}, ${emitE(e.b, bound, primed)})`
-      case 'if': return `(IF ${emitC(e.c, bound, primed)} THEN ${emitE(e.then, bound, primed)} ELSE ${emitE(e.else, bound, primed)})`
-      case 'tup': used.pair = true; return `GdpPair(${emitE(e.a, bound, primed)}, ${emitE(e.b, bound, primed)})`
-      case 'proj': used.unpair = true; return `GdpUnpair${e.k}(${emitE(e.a, bound, primed)})`
+      case 'const': {
+        if (enumFor) {
+          const lit = enumLitOf(enumFor, e.value)
+          if (lit !== undefined) return lit
+        }
+        return String(e.value)
+      }
+      case 'add': return `(${emitE(e.a, bound, primed, undefined, mapRemap)} + ${emitE(e.b, bound, primed, undefined, mapRemap)})`
+      case 'sub': used.sub = true; return `GdpSub(${emitE(e.a, bound, primed, undefined, mapRemap)}, ${emitE(e.b, bound, primed, undefined, mapRemap)})`
+      case 'mul': return `(${e.k} * ${emitE(e.a, bound, primed, undefined, mapRemap)})`
+      case 'prod': return `(${emitE(e.a, bound, primed, undefined, mapRemap)} * ${emitE(e.b, bound, primed, undefined, mapRemap)})`
+      case 'min': used.min = true; return `GdpMin(${emitE(e.a, bound, primed, undefined, mapRemap)}, ${emitE(e.b, bound, primed, undefined, mapRemap)})`
+      case 'max': used.max = true; return `GdpMax(${emitE(e.a, bound, primed, undefined, mapRemap)}, ${emitE(e.b, bound, primed, undefined, mapRemap)})`
+      case 'if': return `(IF ${stripOuterParens(emitC(e.c, bound, primed, mapRemap))} THEN ${emitE(e.then, bound, primed, enumFor, mapRemap)} ELSE ${emitE(e.else, bound, primed, enumFor, mapRemap)})`
+      case 'tup': used.pair = true; return `GdpPair(${emitE(e.a, bound, primed, undefined, mapRemap)}, ${emitE(e.b, bound, primed, undefined, mapRemap)})`
+      case 'proj': used.unpair = true; return `GdpUnpair${e.k}(${emitE(e.a, bound, primed, undefined, mapRemap)})`
       case 'get': {
-        if (m.fns && Object.hasOwn(m.fns, e.map)) return emitFnCall(e.map, m.fns[e.map]!, e.key, x => emitE(x, bound, primed))
-        if (m.counts && Object.hasOwn(m.counts, e.map)) return `${countNames[e.map]!}(${emitE(e.key, bound, primed)})`
+        if (m.fns && Object.hasOwn(m.fns, e.map)) return emitFnCall(e.map, m.fns[e.map]!, e.key, x => emitE(x, bound, primed, undefined, mapRemap))
+        if (m.counts && Object.hasOwn(m.counts, e.map)) return `${countNames[e.map]!}(${emitE(e.key, bound, primed, undefined, mapRemap)})`
         const rawMap = e.map.endsWith("'") ? e.map.slice(0, -1) : e.map
         const dflt = m.maps && Object.hasOwn(m.maps, rawMap) ? m.maps[rawMap]! : 0
         used.get = true
-        return `GdpGet(${mapIdent(e.map, primed)}, ${emitE(e.key, bound, primed)}, ${dflt})`
+        return `GdpGet(${mapIdent(e.map, primed, mapRemap)}, ${emitE(e.key, bound, primed, undefined, mapRemap)}, ${dflt})`
       }
     }
   }
 
-  const emitC = (c: C, bound: Record<string, string>, primed = false): string => {
+  const emitStringEnumRange = (vTla: string, labels: readonly string[], pred: (idx: number) => boolean): string => {
+    const matching = labels.map((lbl, idx) => [idx, lbl] as const).filter(([idx]) => pred(idx))
+    if (matching.length === 0) return 'FALSE'
+    if (matching.length === labels.length) return 'TRUE'
+    if (matching.length === 1) return `(${vTla} = ${tlaString(matching[0]![1])})`
+    return `(${vTla} \\in {${matching.map(([, lbl]) => tlaString(lbl)).join(', ')}})`
+  }
+
+  const emitC = (c: C, bound: Record<string, string>, primed = false, mapRemap?: Record<string, string>): string => {
     switch (c.op) {
-      case '<': return `(${emitE(c.a, bound, primed)} < ${emitE(c.b, bound, primed)})`
-      case '<=': return `(${emitE(c.a, bound, primed)} <= ${emitE(c.b, bound, primed)})`
-      case '=': return `(${emitE(c.a, bound, primed)} = ${emitE(c.b, bound, primed)})`
-      case 'and': return c.xs.length ? `(${c.xs.map(x => emitC(x, bound, primed)).join(' /\\ ')})` : 'TRUE'
-      case 'or': return c.xs.length ? `(${c.xs.map(x => emitC(x, bound, primed)).join(' \\/ ')})` : 'FALSE'
-      case 'not': return `(~(${emitC(c.x, bound, primed)}))`
+      case '<':
+      case '<=': {
+        if (c.a.op === 'var' && c.b.op === 'const') {
+          const base = baseVarName(c.a.name)
+          const sL = strEnums.get(base)
+          if (sL) {
+            const k = c.b.value
+            return emitStringEnumRange(varIdent(c.a.name, bound, primed), sL, idx => (c.op === '<' ? idx < k : idx <= k))
+          }
+          const cL = constEnums.get(base)
+          if (cL && c.b.value < cL.length) return `(${varIdent(c.a.name, bound, primed)} ${c.op} ${cL[c.b.value]!})`
+        }
+        if (c.b.op === 'var' && c.a.op === 'const') {
+          const base = baseVarName(c.b.name)
+          const sL = strEnums.get(base)
+          if (sL) {
+            const k = c.a.value
+            return emitStringEnumRange(varIdent(c.b.name, bound, primed), sL, idx => (c.op === '<' ? k < idx : k <= idx))
+          }
+          const cL = constEnums.get(base)
+          if (cL && c.a.value < cL.length) return `(${cL[c.a.value]!} ${c.op} ${varIdent(c.b.name, bound, primed)})`
+        }
+        return `(${emitE(c.a, bound, primed, undefined, mapRemap)} ${c.op} ${emitE(c.b, bound, primed, undefined, mapRemap)})`
+      }
+      case '=': {
+        const owner = enumOwnerOf(c.a) ?? enumOwnerOf(c.b)
+        return `(${emitE(c.a, bound, primed, owner, mapRemap)} = ${emitE(c.b, bound, primed, owner, mapRemap)})`
+      }
+      case 'and': return c.xs.length ? `(${c.xs.map(x => emitC(x, bound, primed, mapRemap)).join(' /\\ ')})` : 'TRUE'
+      case 'or': return c.xs.length ? `(${c.xs.map(x => emitC(x, bound, primed, mapRemap)).join(' \\/ ')})` : 'FALSE'
+      case 'not': return `(~${emitC(c.x, bound, primed, mapRemap)})`
       case 'flag': return flagNames[c.name]!
       case 'all': {
         const ks = boundOf(c)
         const nextBound = {...bound}
         const binders = ks.map(k => { const id = namer.fresh(k, 'k'); nextBound[k] = id; return id })
-        return `(\\A ${binders.join(', ')} \\in 0..${quantKeys - 1} : ${emitC(c.c, nextBound, primed)})`
+        return `(\\A ${binders.join(', ')} \\in 0..${quantKeys - 1} : ${stripOuterParens(emitC(c.c, nextBound, primed, mapRemap))})`
       }
     }
   }
@@ -931,78 +1522,405 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     return `${countNames[cn]!}(${jId}) == LET _n == ${belowTla} IN IF _n <= 0 THEN 0 ELSE GdpSum([${kId} \\in 0..(_n - 1) |-> ${bodyTla}], 0..(_n - 1))`
   }
 
-  // Emit state-level counts at module scope, and step-level counts inside Next's LET block.
-  const stateCountDefs: string[] = [], stepCountDefs: string[] = []
+  // Emit state-level counts at module scope, and prepare step-level counts on demand per action.
+  const stateCountDefs: string[] = []
+  const stepCountDefByName = new Map<string, string>()
   for (const [cn, def] of Object.entries(m.counts ?? {})) {
     const line = emitCountDef(cn, def)
-    if (stepCounts.has(cn)) stepCountDefs.push(line)
+    if (stepCounts.has(cn)) stepCountDefByName.set(cn, line)
     else stateCountDefs.push(line)
   }
 
-  // State variables & Init.
+  // State variables & auxiliary variables.
   const scalarKeys = Object.keys(m.state), mapKeys = Object.keys(m.maps ?? {})
   const stateVars = [...scalarKeys.map(s => scalarNames[s]!), ...mapKeys.map(mp => mapNames[mp]!)]
   if (!stateVars.length) throw new Error(`toTla(${m.name}): machine has no state variables or maps`)
 
-  const recordedInputs: Record<string, string> | undefined = opts.recordInputs ? {} : undefined
-  const recordedInputMaps: Record<string, string> | undefined = opts.recordInputs ? {} : undefined
+  // Monitor boolean variables for input/flag-reading (or monitor-mode) 1-step laws.
+  const monitorVars: string[] = []
+  const monitorInfo: {sl: StepLaw, okVar: string, invId: string}[] = []
+  const monitoredStepLawNames: Record<string, string> = {}
+  for (const sl of monitoredStepLaws) {
+    const okVar = namer.fresh(sl.name, 'gdp_sl', 'gdp_sl_')
+    const invId = namer.fresh(sl.name, 'Step', 'Step_')
+    monitorVars.push(okVar)
+    monitorInfo.push({sl, okVar, invId})
+    monitoredStepLawNames[sl.name] = invId
+  }
+
+  const recordedInputs: Record<string, string> | undefined = recordInputs ? {} : undefined
+  const recordedInputMaps: Record<string, string> | undefined = recordInputs ? {} : undefined
   const recVars: string[] = []
-  if (opts.recordInputs) {
+  if (recordInputs) {
     for (const i of m.inputs) { const v = namer.fresh(i, 'in', 'gdp_in_'); recordedInputs![i] = v; recVars.push(v) }
     for (const im of m.inputMaps ?? []) { const v = namer.fresh(im, 'im', 'gdp_im_'); recordedInputMaps![im] = v; recVars.push(v) }
   }
-  const tickVar = opts.stepToggle ? namer.fresh('gdp_tick', 'tick') : undefined
+  const tickVar = stepToggle ? namer.fresh('gdp_tick', 'tick') : undefined
   if (tickVar) recVars.push(tickVar)
-  const vars = [...stateVars, ...recVars]
+  const vars = [...stateVars, ...monitorVars, ...recVars]
 
   const initParts: string[] = [
-    ...scalarKeys.map(s => `${scalarNames[s]!} = ${emitE(m.state[s]!, {})}`),
+    ...scalarKeys.map(s => `${scalarNames[s]!} = ${stripOuterParens(emitE(peE(m.state[s]!, {vars: {}, flags: {}}), {}, false, s))}`),
     ...mapKeys.map(mp => {
       const arity = arities[mp] ?? 1, k = mapKeyCounts[mp]!
       if (arity > 1) used.pair = true
       return `${mapNames[mp]!} = [_k \\in ${tupleDomainTla(arity, k)} |-> ${m.maps![mp]!}]`
     }),
-    ...(opts.recordInputs ? m.inputs.map(i => `${recordedInputs![i]!} = 0`) : []),
-    ...(opts.recordInputs ? (m.inputMaps ?? []).map(im => `${recordedInputMaps![im]!} = [_k \\in 0..${mapKeyCounts[im]! - 1} |-> 0]`) : []),
+    ...monitorInfo.map(mi => `${mi.okVar} = TRUE`),
+    ...(recordInputs ? m.inputs.map(i => {
+      const dflt = enumLitOf(i, 0) ?? '0'
+      return `${recordedInputs![i]!} = ${dflt}`
+    }) : []),
+    ...(recordInputs ? (m.inputMaps ?? []).map(im => `${recordedInputMaps![im]!} = [_k \\in 0..${mapKeyCounts[im]! - 1} |-> 0]`) : []),
     ...(tickVar ? [`${tickVar} = 0`] : []),
   ]
 
-  // Input domains (explicit opts.inputs override assumed bounds, which override defaultBound).
-  const inferredBounds = assumedBounds(m.assume, params)
-  const inputBoundOf = (name: string): DomainBound => {
-    if (opts.inputs && Object.hasOwn(opts.inputs, name)) return opts.inputs[name]!
-    if (inferredBounds.has(name)) return inferredBounds.get(name)!
-    return defaultBound
+  const inputDomainTla = (name: string, vals: number[]): string => {
+    const sL = strEnums.get(name)
+    if (sL) return `{${vals.map(v => tlaString(sL[v]!)).join(', ')}}`
+    const cL = constEnums.get(name)
+    if (cL && vals.every(v => v >= 0 && v < cL.length)) return `{${vals.map(v => cL[v]!).join(', ')}}`
+    // Compact contiguous range `a..b` when 3+ consecutive values.
+    if (vals.length >= 2 && vals.every((v, idx) => idx === 0 || v === vals[idx - 1]! + 1)) {
+      return `${vals[0]!}..${vals.at(-1)!}`
+    }
+    return `{${vals.join(', ')}}`
   }
 
-  // Step body (flags, counts, assume, state/map updates) for a given fixed action binding (if split) or helpful pin.
+  // Helper to simplify a step law's `when => then` condition under a PeEnv.
+  const simplifyStepLawCond = (sl: StepLaw, env: PeEnv): C => {
+    const whens = sl.when === undefined ? [] : Array.isArray(sl.when) ? sl.when : [sl.when]
+    const keys = [...(sl.forall ? [sl.forall] : []), ...(sl.keys ?? [])]
+    const innerVars = {...env.vars}
+    for (const k of keys) delete innerVars[k]
+    const innerEnv: PeEnv = {...env, vars: innerVars}
+    const simWhens = whens.map(w => peC(w, innerEnv))
+    if (simWhens.some(isFalseC)) return TRUE_C
+    const simThen = peC(sl.then, innerEnv)
+    if (isTrueC(simThen)) return TRUE_C
+    const activeWhens = simWhens.filter(w => !isTrueC(w))
+    if (!activeWhens.length) return simThen
+    // Encode `when => then` as `or(not(and(whens)), then)` only for folding checks; caller emits `=>` directly.
+    return {op: 'or', xs: [{op: 'not', x: activeWhens.length === 1 ? activeWhens[0]! : {op: 'and', xs: activeWhens}}, simThen]}
+  }
+
+  const emitStepLawMonitorExpr = (sl: StepLaw, env: PeEnv, bound: Record<string, string>): string | undefined => {
+    const whens = sl.when === undefined ? [] : Array.isArray(sl.when) ? sl.when : [sl.when]
+    const keys = [...(sl.forall ? [sl.forall] : []), ...(sl.keys ?? [])]
+    const innerVars = {...env.vars}
+    for (const k of keys) delete innerVars[k]
+    const innerEnv: PeEnv = {...env, vars: innerVars}
+    const simWhens = whens.map(w => peC(w, innerEnv))
+    if (simWhens.some(isFalseC)) return undefined
+    const simThen = peC(sl.then, innerEnv)
+    if (isTrueC(simThen)) return undefined
+    const activeWhens = simWhens.filter(w => !isTrueC(w))
+    const slBound = {...bound}
+    const qAll = keys.map(k => { const kid = namer.fresh(k, 'k'); slBound[k] = kid; return kid })
+    const thenTla = emitC(simThen, slBound)
+    let body = activeWhens.length ? `((${activeWhens.map(w => stripOuterParens(emitC(w, slBound))).join(' /\\ ')}) => ${thenTla})` : thenTla
+    if (qAll.length) body = `(\\A ${qAll.join(', ')} \\in 0..${quantKeys - 1} : ${stripOuterParens(body)})`
+    return body
+  }
+
+  // Step body (partially evaluated per action: constant folding, dead-flag & dead-input pruning, UNCHANGED, guard separation).
   const buildActionBody = (fixed?: {input: string, value: number}, pin?: {when?: C, request?: Record<string, E>, extraBound?: Record<string, string>}): string => {
-    const bound: Record<string, string> = {...(pin?.extraBound ?? {}), ...(fixed ? {[fixed.input]: String(fixed.value)} : {})}
     const pinnedReq = pin?.request ?? {}
+    const peVars: Record<string, E> = {}
+    if (fixed) peVars[fixed.input] = {op: 'const', value: fixed.value}
+    for (const [inp, expr] of Object.entries(pinnedReq)) {
+      if (m.inputs.includes(inp)) peVars[inp] = expr
+    }
     const freeInputs = m.inputs.filter(i => (!fixed || i !== fixed.input) && !Object.hasOwn(pinnedReq, i))
     const freeInputMaps = m.inputMaps ?? []
-    for (const [inp, expr] of Object.entries(pinnedReq)) {
-      if (m.inputs.includes(inp)) bound[inp] = emitE(expr, pin?.extraBound ?? {})
+    const freeInputSet = new Set<string>(freeInputs)
+    const freeInputMapSet = new Set<string>(freeInputMaps)
+
+    // 1. Partially evaluate flags in order, propagating constants and inlining trivial / constant flags.
+    const peFlags: Record<string, C> = {}
+    const liveFlags = new Map<string, C>()
+    for (const [f, fc] of Object.entries(m.step.flags ?? {})) {
+      const sim = peC(fc, {vars: peVars, flags: peFlags})
+      if (isTrueC(sim) || isFalseC(sim)) {
+        peFlags[f] = sim
+      } else {
+        liveFlags.set(f, sim)
+      }
     }
-    const quantifiers: string[] = [
-      ...freeInputs.map(i => `${inputNames[i]!} \\in ${domainExpr(inputBoundOf(i), `inputs.${i}`)}`),
-      ...freeInputMaps.map(im => `${inputMapNames[im]!} \\in [0..${mapKeyCounts[im]! - 1} -> 0..${inputMapMaxOf(im)}]`),
-    ]
-    const letDefs: string[] = [
-      ...stepCountDefs,
-      ...Object.entries(m.step.flags ?? {}).map(([f, c]) => `${flagNames[f]!} == ${emitC(c, bound)}`),
-    ]
-    const conjuncts: string[] = []
-    if (pin?.when) conjuncts.push(emitC(pin.when, pin.extraBound ?? {}))
-    if (m.assume) conjuncts.push(emitC(m.assume, bound))
+    const baseEnv: PeEnv = {vars: peVars, flags: peFlags}
+
+    // 2. Simplify pin.when, m.assume, scalar updates, map updates, and step-law monitors.
+    const rawConjuncts: C[] = []
+    if (pin?.when) rawConjuncts.push(...flatAnd(peC(pin.when, {vars: {}, flags: peFlags})))
+    if (m.assume) rawConjuncts.push(...flatAnd(peC(m.assume, baseEnv)))
+    if (rawConjuncts.some(isFalseC)) return '  FALSE'
+
+    // Simplify scalar & map updates.
+    const scalarNext = new Map<string, E>()
     for (const s of scalarKeys) {
       const u = m.step.state?.[s]
-      conjuncts.push(u ? `${scalarNames[s]!}' = ${emitE(u, bound)}` : `${scalarNames[s]!}' = ${scalarNames[s]!}`)
+      scalarNext.set(s, u ? peE(u, baseEnv) : {op: 'var', name: s})
     }
+    const mapNext = new Map<string, MapUpdate | undefined>()
     for (const mp of mapKeys) {
-      const w: MapUpdate | undefined = m.step.maps?.[mp]
+      const w = m.step.maps?.[mp]
+      if (!w) { mapNext.set(mp, undefined); continue }
+      const simW = mapWritePe(w, baseEnv, arities[mp] ?? 1)
+      mapNext.set(mp, isMapUnchanged(mp, simW, arities[mp] ?? 1) ? undefined : simW)
+    }
+
+    // Inline small non-quantified flags that are referenced <= 1 time across the action (after folding),
+    // keeping multi-use or quantified flags in LET.
+    const countFlagUses = (conds: C[], exprs: E[], updates: (MapUpdate | undefined)[]): Map<string, number> => {
+      const counts = new Map<string, number>()
+      const addFrom = (t: E | C) => {
+        const fs = collectFlagReads(t)
+        for (const f of fs) counts.set(f, (counts.get(f) ?? 0) + 1)
+      }
+      for (const c of conds) addFrom(c)
+      for (const e of exprs) addFrom(e)
+      for (const w of updates) {
+        if (!w) continue
+        if ('each' in w) addFrom(w.value)
+        else { addFrom(w.key); addFrom(w.value) }
+      }
+      // Transitive flag-to-flag references.
+      for (const [f, fc] of liveFlags) {
+        if (counts.has(f)) addFrom(fc)
+      }
+      return counts
+    }
+    const initialMonitorConds = monitorInfo.map(mi => simplifyStepLawCond(mi.sl, baseEnv))
+    const flagUses = countFlagUses([...rawConjuncts, ...initialMonitorConds], [...scalarNext.values()], [...mapNext.values()])
+    let inlinedAny = false
+    for (const [f, fc] of [...liveFlags]) {
+      const uses = flagUses.get(f) ?? 0
+      if (uses === 0) { liveFlags.delete(f); continue }
+      if (uses === 1 && cNodeCount(fc) <= 12) {
+        peFlags[f] = fc
+        liveFlags.delete(f)
+        inlinedAny = true
+      }
+    }
+    if (inlinedAny) {
+      for (const [f, fc] of [...liveFlags]) {
+        const sim = peC(fc, {vars: peVars, flags: peFlags})
+        if (isTrueC(sim) || isFalseC(sim)) { peFlags[f] = sim; liveFlags.delete(f) }
+        else liveFlags.set(f, sim)
+      }
+      for (let idx = 0; idx < rawConjuncts.length; idx++) rawConjuncts[idx] = peC(rawConjuncts[idx]!, baseEnv)
+      if (rawConjuncts.some(isFalseC)) return '  FALSE'
+      for (const s of scalarKeys) scalarNext.set(s, peE(scalarNext.get(s)!, baseEnv))
+      for (const mp of mapKeys) {
+        const w = mapNext.get(mp)
+        if (!w) continue
+        const simW = mapWritePe(w, baseEnv, arities[mp] ?? 1)
+        mapNext.set(mp, isMapUnchanged(mp, simW, arities[mp] ?? 1) ? undefined : simW)
+      }
+    }
+
+    // 3. Domain-prune unary input conjuncts from `assume` and prune dead inputs / dead flags / dead step counts!
+    const inputDomains = new Map<string, number[]>(freeInputs.map(i => [i, domainValues(inputBoundOf(i), `inputs.${i}`)]))
+    const assumeConjuncts: C[] = []
+    const paramSet = new Set<string>(m.params)
+    for (const c0 of rawConjuncts) {
+      if (isTrueC(c0)) continue
+      const vr = collectVarReads(c0), mr = collectMapReads(c0), fr = collectFlagReads(c0)
+      if (mr.size === 0 && fr.size === 0 && vr.size === 1) {
+        const [only] = vr
+        if (only && freeInputSet.has(only)) {
+          const dom = inputDomains.get(only)!
+          const filtered = dom.filter(val => evalPureUnaryC(c0, only, val) === true)
+          if (filtered.length === 0) return '  FALSE'
+          inputDomains.set(only, filtered)
+          // Conjunct is now enforced exactly by `only \in <filtered>`.
+          continue
+        }
+      }
+      assumeConjuncts.push(c0)
+    }
+
+    // Collect reads from body (updates, monitors, non-unary assume) before checking param-bounded dead inputs.
+    const collectBodyReads = (extraConds: readonly C[]): {vars: Set<string>, maps: Set<string>, flags: Set<string>} => {
+      const vars = new Set<string>(), maps = new Set<string>(), flags = new Set<string>()
+      const add = (t: E | C) => { collectVarReads(t, vars); collectMapReads(t, maps); collectFlagReads(t, flags) }
+      for (const c of extraConds) add(c)
+      for (const s of scalarKeys) {
+        const u = scalarNext.get(s)!
+        if (!(u.op === 'var' && u.name === s)) add(u)
+      }
+      for (const mp of mapKeys) {
+        const w = mapNext.get(mp)
+        if (!w) continue
+        if ('each' in w) add(w.value)
+        else { add(w.key); add(w.value) }
+      }
+      for (const mi of monitorInfo) {
+        const mc = simplifyStepLawCond(mi.sl, baseEnv)
+        if (!isTrueC(mc)) add(mc)
+      }
+      // Transitive closure through live flags and step counts.
+      for (let grew = true; grew;) {
+        grew = false
+        for (const f of [...flags]) {
+          const fc = liveFlags.get(f)
+          if (!fc) continue
+          const prevV = vars.size, prevM = maps.size, prevF = flags.size
+          add(fc)
+          if (vars.size > prevV || maps.size > prevM || flags.size > prevF) grew = true
+        }
+        for (const mp of [...maps]) {
+          if (!stepCounts.has(mp)) continue
+          const def = m.counts![mp]!
+          const prevV = vars.size, prevM = maps.size
+          add(def.below); add(def.body)
+          if (vars.size > prevV || maps.size > prevM) grew = true
+        }
+      }
+      return {vars, maps, flags}
+    }
+
+    // Eliminate dead free inputs whose ONLY appearance in `assumeConjuncts` is a monotone lower-zero bound `i < paramExpr` or `i <= paramExpr`.
+    const finalAssume: C[] = []
+    const nonUnaryReads = collectBodyReads([])
+    const paramBoundedInput = (c: C): {inp: string, replaced: C} | undefined => {
+      if (c.op !== '<' && c.op !== '<=') return undefined
+      if (c.a.op !== 'var' || !freeInputSet.has(c.a.name)) return undefined
+      const inp = c.a.name
+      const rhsVars = collectVarReads(c.b), rhsMaps = collectMapReads(c.b), rhsFlags = collectFlagReads(c.b)
+      if (rhsMaps.size > 0 || rhsFlags.size > 0) return undefined
+      if (![...rhsVars].every(v => paramSet.has(v))) return undefined
+      const dom = inputDomains.get(inp)!
+      if (dom[0] !== 0) return undefined
+      // Over `0..hi`: `(\E i \in 0..hi : i < e)` <=> `0 < e`, and `(\E i \in 0..hi : i <= e)` <=> `TRUE` (since `e >= 0`).
+      return {inp, replaced: c.op === '<' ? {op: '<', a: {op: 'const', value: 0}, b: c.b} : TRUE_C}
+    }
+    const otherAssumeReads = (skipIdx: number): Set<string> => {
+      const s = new Set<string>()
+      assumeConjuncts.forEach((c, idx) => { if (idx !== skipIdx) collectVarReads(c, s) })
+      return s
+    }
+    assumeConjuncts.forEach((c, idx) => {
+      const pb = paramBoundedInput(c)
+      if (pb && !nonUnaryReads.vars.has(pb.inp) && !otherAssumeReads(idx).has(pb.inp)) {
+        if (!isTrueC(pb.replaced)) finalAssume.push(pb.replaced)
+      } else {
+        finalAssume.push(c)
+      }
+    })
+
+    const bodyReads = collectBodyReads(finalAssume)
+    const activeInputs = freeInputs.filter(i => bodyReads.vars.has(i))
+    const activeInputMaps = freeInputMaps.filter(im => bodyReads.maps.has(im))
+    const activeFlags = [...liveFlags.entries()].filter(([f]) => bodyReads.flags.has(f))
+    const activeStepCounts = [...stepCountDefByName.entries()].filter(([cn]) => bodyReads.maps.has(cn))
+
+    // 4. Separate state-only assume guards (hoisted outside \E) from input-dependent assume guards.
+    const activeInputSet = new Set<string>(activeInputs)
+    const activeInputMapSet = new Set<string>(activeInputMaps)
+    const flagReadsInput = (f: string, seen = new Set<string>()): boolean => {
+      if (seen.has(f)) return false
+      seen.add(f)
+      const fc = liveFlags.get(f)
+      if (!fc) return false
+      const vr = collectVarReads(fc), mr = collectMapReads(fc), fr = collectFlagReads(fc)
+      return [...vr].some(v => activeInputSet.has(v)) || [...mr].some(mp => activeInputMapSet.has(mp) || stepCounts.has(mp)) || [...fr].some(ff => flagReadsInput(ff, seen))
+    }
+    const condReadsInput = (c: C): boolean => {
+      const vr = collectVarReads(c), mr = collectMapReads(c), fr = collectFlagReads(c)
+      return [...vr].some(v => activeInputSet.has(v)) || [...mr].some(mp => activeInputMapSet.has(mp) || stepCounts.has(mp)) || [...fr].some(ff => flagReadsInput(ff))
+    }
+
+    const stateAssume: C[] = [], inputAssume: C[] = []
+    for (const c of finalAssume) {
+      if (condReadsInput(c)) inputAssume.push(c)
+      else stateAssume.push(c)
+    }
+
+    // 5. Try to extract a common action guard `G` where every changed scalar & map becomes UNCHANGED when `G` is FALSE.
+    const changedScalars = scalarKeys.filter(s => {
+      const u = scalarNext.get(s)!
+      return !(u.op === 'var' && u.name === s)
+    })
+    const changedMaps = mapKeys.filter(mp => mapNext.get(mp) !== undefined)
+
+    const extractCommonGuard = (): C | undefined => {
+      if (changedScalars.length + changedMaps.length === 0) return undefined
+      const cands: C[] = []
+      const pushCand = (c: C) => {
+        if (isTrueC(c) || isFalseC(c)) return
+        if (!cands.some(x => sameC(x, c))) cands.push(c)
+      }
+      for (const s of changedScalars) {
+        const u = scalarNext.get(s)!
+        if (u.op === 'if') { pushCand(u.c); for (const p of flatAnd(u.c)) pushCand(p) }
+      }
+      for (const mp of changedMaps) {
+        const w = mapNext.get(mp)!
+        const boundKeys = new Set<string>()
+        if ('each' in w) {
+          boundKeys.add(w.each)
+          const arity = arities[mp] ?? 1
+          if (arity > 1) for (const n of eachParts(w, arity).names) boundKeys.add(n)
+        }
+        const safeCand = (c: C) => boundKeys.size === 0 || ![...collectVarReads(c)].some(v => boundKeys.has(v))
+        if (w.value.op === 'if') {
+          if (safeCand(w.value.c)) pushCand(w.value.c)
+          for (const p of flatAnd(w.value.c)) if (safeCand(p)) pushCand(p)
+        }
+      }
+      const makesAllUnchanged = (g: C): boolean => {
+        const falseEnv: PeEnv = {vars: peVars, flags: peFlags, assumeFalse: [g]}
+        for (const s of changedScalars) {
+          const u = peE(scalarNext.get(s)!, falseEnv)
+          if (!(u.op === 'var' && u.name === s)) return false
+        }
+        for (const mp of changedMaps) {
+          const w = mapWritePe(mapNext.get(mp)!, falseEnv, arities[mp] ?? 1)
+          if (!isMapUnchanged(mp, w, arities[mp] ?? 1)) return false
+        }
+        return true
+      }
+      // Prefer the tightest candidate guard (longest conjunction first so `IF G` fully peels).
+      const valid = cands.filter(makesAllUnchanged)
+      if (!valid.length) return undefined
+      valid.sort((a, b) => cNodeCount(b) - cNodeCount(a))
+      return valid[0]
+    }
+
+    const commonGuard = extractCommonGuard()
+    const bound: Record<string, string> = {...(pin?.extraBound ?? {})}
+    const collapseIdentityEnumMatch = (targetScalar: string, e: E): E => {
+      if (e.op !== 'if') return e
+      let cur: E = e, varName: string | undefined
+      const seen = new Set<number>()
+      while (cur.op === 'if') {
+        if (cur.c.op !== '=') return e
+        const [vNode, kNode] = cur.c.a.op === 'var' && cur.c.b.op === 'const' ? [cur.c.a, cur.c.b]
+          : cur.c.b.op === 'var' && cur.c.a.op === 'const' ? [cur.c.b, cur.c.a] : [undefined, undefined]
+        if (!vNode || !kNode || cur.then.op !== 'const' || cur.then.value !== kNode.value) return e
+        if (varName === undefined) varName = vNode.name
+        else if (varName !== vNode.name) return e
+        seen.add(kNode.value)
+        cur = cur.else
+      }
+      if (!varName || cur.op !== 'const') return e
+      const srcBase = baseVarName(varName)
+      const labels = candEnums.get(srcBase)
+      if (!labels || seen.size !== labels.length - 1) return e
+      seen.add(cur.value)
+      if (seen.size !== labels.length) return e
+      for (let i = 0; i < labels.length; i++) if (!seen.has(i)) return e
+      // Ensure value representation matches between source var and target scalar (both ints or prefix-compatible string enums).
+      const srcStr = strEnums.get(srcBase), dstStr = strEnums.get(targetScalar)
+      if (!!srcStr !== !!dstStr) return e
+      if (srcStr && dstStr && !labelsPrefixCompatible(srcStr, dstStr)) return e
+      return {op: 'var', name: varName}
+    }
+    const formatScalarUpdate = (s: string, u: E, b: Record<string, string>): string =>
+      `${scalarNames[s]!}' = ${stripOuterParens(emitE(collapseIdentityEnumMatch(s, u), b, false, s))}`
+    const formatMapUpdate = (mp: string, w: MapUpdate, b: Record<string, string>): string[] => {
       const M = mapNames[mp]!
-      if (!w) { conjuncts.push(`${M}' = ${M}`); continue }
       if ('each' in w) {
         const arity = arities[mp] ?? 1
         if (arity > 1) {
@@ -1020,35 +1938,208 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
               cur = tail
             }
           }
-          const b = {...bound, ...Object.fromEntries(t.names.map((n, i) => [n, partIds[i]!]))}
-          conjuncts.push(`${M}' = [${kId} \\in DOMAIN ${M} |-> LET ${partBinds.join(' ')} IN ${emitE(t.value, b)}]`)
-        } else {
-          const kId = namer.fresh(w.each, 'k')
-          conjuncts.push(`${M}' = [${kId} \\in DOMAIN ${M} |-> ${emitE(w.value, {...bound, [w.each]: kId})}]`)
+          const eb = {...b, ...Object.fromEntries(t.names.map((n, i) => [n, partIds[i]!]))}
+          return [`${M}' = [${kId} \\in DOMAIN ${M} |-> LET ${partBinds.join(' ')} IN ${stripOuterParens(emitE(t.value, eb))}]`]
         }
+        const kId = namer.fresh(w.each, 'k')
+        return [`${M}' = [${kId} \\in DOMAIN ${M} |-> ${stripOuterParens(emitE(w.value, {...b, [w.each]: kId}))}]`]
+      }
+      const kExpr = emitE(w.key, b), vExpr = emitE(w.value, b), dflt = m.maps![mp]!
+      used.get = true
+      return [
+        `(${kExpr} \\in DOMAIN ${M}) \\/ (${vExpr} = GdpGet(${M}, ${kExpr}, ${dflt}))`,
+        `${M}' = IF ${kExpr} \\in DOMAIN ${M} THEN [${M} EXCEPT ![${kExpr}] = ${vExpr}] ELSE ${M}`,
+      ]
+    }
+    const formatAuxConjuncts = (b: Record<string, string>): string[] => {
+      const lines: string[] = []
+      if (recordInputs) {
+        for (const i of m.inputs) {
+          let rhs: string
+          if (fixed && i === fixed.input) rhs = enumLitOf(i, fixed.value) ?? String(fixed.value)
+          else if (Object.hasOwn(pinnedReq, i)) rhs = stripOuterParens(emitE(pinnedReq[i]!, pin?.extraBound ?? {}, false, i))
+          else if (activeInputSet.has(i)) rhs = inputNames[i]!
+          else {
+            const firstVal = inputDomains.get(i)?.[0] ?? 0
+            rhs = enumLitOf(i, firstVal) ?? String(firstVal)
+          }
+          lines.push(`${recordedInputs![i]!}' = ${rhs}`)
+        }
+        for (const im of m.inputMaps ?? []) {
+          const rhs = activeInputMapSet.has(im) ? inputMapNames[im]! : `[_k \\in 0..${mapKeyCounts[im]! - 1} |-> 0]`
+          lines.push(`${recordedInputMaps![im]!}' = ${rhs}`)
+        }
+      }
+      if (tickVar) lines.push(`${tickVar}' = 1 - ${tickVar}`)
+      return lines
+    }
+
+    const quantifiers: string[] = [
+      ...activeInputs.map(i => `${inputNames[i]!} \\in ${inputDomainTla(i, inputDomains.get(i)!)}`),
+      ...activeInputMaps.map(im => `${inputMapNames[im]!} \\in [0..${mapKeyCounts[im]! - 1} -> 0..${inputMapMaxOf(im)}]`),
+    ]
+
+    const emitUpdatesAndMonitors = (env: PeEnv, b: Record<string, string>, forceUnchangedState: boolean): {lines: string[], usedFlags: Set<string>} => {
+      const lines: string[] = []
+      const untouched: string[] = []
+      const usedF = new Set<string>()
+      const noteF = (t: E | C) => { for (const f of collectFlagReads(t)) usedF.add(f) }
+      if (forceUnchangedState) {
+        untouched.push(...stateVars)
       } else {
-        const kExpr = emitE(w.key, bound), vExpr = emitE(w.value, bound), dflt = m.maps![mp]!
-        used.get = true
-        // Guard against silently dropping a write whose key exceeds the finite map domain.
-        conjuncts.push(`((${kExpr} \\in DOMAIN ${M}) \\/ (${vExpr} = GdpGet(${M}, ${kExpr}, ${dflt})))`)
-        conjuncts.push(`${M}' = IF ${kExpr} \\in DOMAIN ${M} THEN [${M} EXCEPT ![${kExpr}] = ${vExpr}] ELSE ${M}`)
+        for (const s of scalarKeys) {
+          const u = peE(scalarNext.get(s)!, env)
+          if (u.op === 'var' && u.name === s) untouched.push(scalarNames[s]!)
+          else { noteF(u); lines.push(formatScalarUpdate(s, u, b)) }
+        }
+        for (const mp of mapKeys) {
+          const w0 = mapNext.get(mp)
+          const w = w0 ? mapWritePe(w0, env, arities[mp] ?? 1) : undefined
+          if (!w || isMapUnchanged(mp, w, arities[mp] ?? 1)) untouched.push(mapNames[mp]!)
+          else {
+            if ('each' in w) noteF(w.value)
+            else { noteF(w.key); noteF(w.value) }
+            lines.push(...formatMapUpdate(mp, w, b))
+          }
+        }
       }
-    }
-    if (opts.recordInputs) {
-      for (const i of m.inputs) {
-        const rhs = Object.hasOwn(bound, i) ? bound[i]! : inputNames[i]!
-        conjuncts.push(`${recordedInputs![i]!}' = ${rhs}`)
+      const unchangedMonitors: string[] = []
+      const monitorUpdates: string[] = []
+      for (const mi of monitorInfo) {
+        const monEnv: PeEnv = forceUnchangedState ? {...env, unprime: true} : env
+        const expr = emitStepLawMonitorExpr(mi.sl, monEnv, b)
+        if (!expr) {
+          unchangedMonitors.push(mi.okVar)
+        } else {
+          const mc = simplifyStepLawCond(mi.sl, monEnv)
+          noteF(mc)
+          monitorUpdates.push(`${mi.okVar}' = (${mi.okVar} /\\ ${expr})`)
+        }
       }
-      for (const im of m.inputMaps ?? []) conjuncts.push(`${recordedInputMaps![im]!}' = ${inputMapNames[im]!}`)
+      const allUntouched = [...untouched, ...unchangedMonitors]
+      if (allUntouched.length) lines.push(unchangedExpr(allUntouched))
+      lines.push(...monitorUpdates)
+      lines.push(...formatAuxConjuncts(b))
+      return {lines, usedFlags: usedF}
     }
-    if (tickVar) conjuncts.push(`${tickVar}' = 1 - ${tickVar}`)
-    const core = conjuncts.map(x => `  /\\ ${x}`).join('\n')
-    const withLet = letDefs.length ? `LET\n${letDefs.map(d => `  ${d}`).join('\n')}\nIN\n${core}` : core
-    return quantifiers.length ? `\\E ${quantifiers.join(', ')} :\n${withLet}` : withLet
+
+    const indent = (s: string, spaces: number) => s.split('\n').map(l => `${' '.repeat(spaces)}${l}`).join('\n')
+    // Format a vertical TLA+ bullet list aligned at `col` spaces: each item's continuation lines indent to `col + 3`.
+    const bulletList = (op: '/\\' | '\\/', items: string[], col: number): string =>
+      items.map(item => {
+        const parts = item.split('\n')
+        return [`${' '.repeat(col)}${op} ${parts[0]!}`, ...parts.slice(1).map(l => `${' '.repeat(col + 3)}${l}`)].join('\n')
+      }).join('\n')
+
+    // Build the action body cleanly, separating guard from update when a common guard was found.
+    if (commonGuard) {
+      // Inline single-flag commonGuard into its expanded condition if it won't be needed elsewhere, for readability.
+      let guardC = commonGuard
+      const guardIsFlag = commonGuard.op === 'flag' ? commonGuard.name : undefined
+      const trueEnv: PeEnv = {vars: peVars, flags: peFlags, assumeTrue: [commonGuard, ...flatAnd(commonGuard)]}
+      const falseEnv: PeEnv = {vars: peVars, flags: peFlags, assumeFalse: [commonGuard]}
+      const taken = emitUpdatesAndMonitors(trueEnv, bound, false)
+      const guardNeededElsewhere = guardIsFlag !== undefined && (
+        taken.usedFlags.has(guardIsFlag) ||
+        inputAssume.some(c => collectFlagReads(c).has(guardIsFlag)) ||
+        stateAssume.some(c => collectFlagReads(c).has(guardIsFlag))
+      )
+      if (guardIsFlag && !guardNeededElsewhere && liveFlags.has(guardIsFlag)) {
+        const expanded = liveFlags.get(guardIsFlag)!
+        if (cNodeCount(expanded) <= 24) guardC = expanded
+      }
+
+      const guardLines = flatAnd(guardC).map(c => stripOuterParens(emitC(c, bound)))
+      const guardReadsIn = condReadsInput(guardC)
+      const guardFlags = collectFlagReads(guardC)
+
+      // Determine surviving LET definitions actually referenced.
+      const noop = opts.guardActions ? undefined : emitUpdatesAndMonitors(falseEnv, bound, true)
+      const neededFlags = new Set<string>([...guardFlags, ...taken.usedFlags, ...(noop?.usedFlags ?? [])])
+      for (const c of [...stateAssume, ...inputAssume]) for (const f of collectFlagReads(c)) neededFlags.add(f)
+      for (let grew = true; grew;) {
+        grew = false
+        for (const f of [...neededFlags]) {
+          const fc = liveFlags.get(f)
+          if (!fc) continue
+          const before = neededFlags.size
+          for (const ff of collectFlagReads(fc)) neededFlags.add(ff)
+          if (neededFlags.size > before) grew = true
+        }
+      }
+      const outerLetDefs: string[] = []
+      const innerLetDefs: string[] = []
+      for (const [cn, def] of activeStepCounts) innerLetDefs.push(def)
+      for (const [f, fc] of activeFlags) {
+        if (!neededFlags.has(f)) continue
+        const def = `${flagNames[f]!} == ${stripOuterParens(emitC(fc, bound))}`
+        if (flagReadsInput(f)) innerLetDefs.push(def)
+        else outerLetDefs.push(def)
+      }
+      const wrapLet = (defs: string[], body: string) =>
+        defs.length ? `LET\n${defs.map(d => `  ${d}`).join('\n')}\nIN\n${indent(body, 2)}` : body
+
+      // Case A: `guardActions: true` — idiomatic guarded TLA+ action (no disabled no-op disjunct).
+      if (opts.guardActions) {
+        if (!guardReadsIn && innerLetDefs.length === 0 && quantifiers.length > 0) {
+          const outer = [...stateAssume.map(c => stripOuterParens(emitC(c, bound))), ...guardLines]
+          const inner = [...inputAssume.map(c => stripOuterParens(emitC(c, bound))), ...taken.lines]
+          const quantBlock = `\\E ${quantifiers.join(', ')} :\n${bulletList('/\\', inner, 2)}`
+          return indent(wrapLet(outerLetDefs, bulletList('/\\', [...outer, quantBlock], 0)), 2)
+        }
+        const outer = stateAssume.map(c => stripOuterParens(emitC(c, bound)))
+        const inner = [...inputAssume.map(c => stripOuterParens(emitC(c, bound))), ...guardLines, ...taken.lines]
+        let core = wrapLet(innerLetDefs, bulletList('/\\', inner, 0))
+        if (quantifiers.length) core = `\\E ${quantifiers.join(', ')} :\n${indent(core, 2)}`
+        const full = outer.length ? bulletList('/\\', [...outer, core], 0) : core
+        return indent(wrapLet(outerLetDefs, full), 2)
+      }
+
+      // Case B: default total-step semantics — separated guard/update disjuncts.
+      // When the guard is state-only, no inputs need to be enumerated on the disabled `~G` branch unless recording inputs or input-dependent assume!
+      const canLiftQuantIntoTaken = !guardReadsIn && innerLetDefs.length === 0 && !recordInputs && inputAssume.length === 0 && quantifiers.length > 0 && monitorInfo.length === 0
+      const negGuard = `~(${stripOuterParens(emitC(guardC, bound))})`
+      if (canLiftQuantIntoTaken) {
+        const outer = stateAssume.map(c => stripOuterParens(emitC(c, bound)))
+        const quantTaken = `\\E ${quantifiers.join(', ')} :\n${bulletList('/\\', taken.lines, 2)}`
+        const takenBranch = bulletList('/\\', [...guardLines, quantTaken], 0)
+        const noopBranch = bulletList('/\\', [negGuard, ...noop!.lines], 0)
+        const disj = bulletList('\\/', [takenBranch, noopBranch], 0)
+        const full = outer.length ? bulletList('/\\', [...outer, disj], 0) : disj
+        return indent(wrapLet(outerLetDefs, full), 2)
+      }
+      const takenBranch = bulletList('/\\', [...guardLines, ...taken.lines], 0)
+      const noopBranch = bulletList('/\\', [negGuard, ...noop!.lines], 0)
+      const disj = bulletList('\\/', [takenBranch, noopBranch], 0)
+      let core = inputAssume.length ? bulletList('/\\', [...inputAssume.map(c => stripOuterParens(emitC(c, bound))), disj], 0) : disj
+      core = wrapLet(innerLetDefs, core)
+      if (quantifiers.length) core = `\\E ${quantifiers.join(', ')} :\n${indent(core, 2)}`
+      const outer = stateAssume.map(c => stripOuterParens(emitC(c, bound)))
+      const full = outer.length ? bulletList('/\\', [...outer, core], 0) : core
+      return indent(wrapLet(outerLetDefs, full), 2)
+    }
+
+    // No single common guard: emit simplified updates + UNCHANGED + hoisted stateAssume + pruned LET & \E.
+    const emitted = emitUpdatesAndMonitors(baseEnv, bound, false)
+    const outerLetDefs: string[] = []
+    const innerLetDefs: string[] = []
+    for (const [, def] of activeStepCounts) innerLetDefs.push(def)
+    for (const [f, fc] of activeFlags) {
+      const def = `${flagNames[f]!} == ${stripOuterParens(emitC(fc, bound))}`
+      if (flagReadsInput(f)) innerLetDefs.push(def)
+      else outerLetDefs.push(def)
+    }
+    const wrapLet = (defs: string[], body: string) =>
+      defs.length ? `LET\n${defs.map(d => `  ${d}`).join('\n')}\nIN\n${indent(body, 2)}` : body
+    const outer = stateAssume.map(c => stripOuterParens(emitC(c, bound)))
+    const inner = [...inputAssume.map(c => stripOuterParens(emitC(c, bound))), ...emitted.lines]
+    let block = wrapLet(innerLetDefs, bulletList('/\\', inner, 0))
+    if (quantifiers.length) block = `\\E ${quantifiers.join(', ')} :\n${indent(block, 2)}`
+    const full = outer.length ? bulletList('/\\', [...outer, block], 0) : block
+    return indent(wrapLet(outerLetDefs, full), 2)
   }
 
-  // Action decomposition.
-  const split = detectActionSplit(m, rule, opts)
+  // Action emission.
   const actionDefs: string[] = []
   const actions: string[] = []
   let actionSplit: {input: string, names: string[]} | undefined
@@ -1067,7 +2158,7 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     actionDefs.push(`${stepAct} ==\n${buildActionBody()}`)
   }
 
-  // Laws (invariants).
+  // Laws (invariants) + monitor invariants for input/flag-reading step laws.
   const invNames: Record<string, string> = {}
   const invDefs: string[] = []
   for (const law of laws) {
@@ -1078,45 +2169,57 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     const bound: Record<string, string> = {}
     const qAll = keys.map(k => { const kid = namer.fresh(k, 'k'); bound[k] = kid; return kid })
     const qEx = some.map(s => { const sid = namer.fresh(s, 'w'); bound[s] = sid; return sid })
-    let body = emitC(law.holds, bound)
-    if (qEx.length) body = `(\\E ${qEx.join(', ')} \\in 0..${existsBound} : ${body})`
-    if (qAll.length) body = `(\\A ${qAll.join(', ')} \\in 0..${quantKeys - 1} : ${body})`
+    const simHolds = peC(law.holds, {vars: {}, flags: {}})
+    let body = stripOuterParens(emitC(simHolds, bound))
+    if (qEx.length) body = `\\E ${qEx.join(', ')} \\in 0..${existsBound} : ${body}`
+    if (qAll.length) body = `\\A ${qAll.join(', ')} \\in 0..${quantKeys - 1} : ${body}`
     invDefs.push(`\\* ${law.name}\n${id} == ${body}`)
   }
+  for (const mi of monitorInfo) {
+    invNames[mi.sl.name] = mi.invId
+    invDefs.push(`\\* ${mi.sl.name} (step law monitor)\n${mi.invId} == ${mi.okVar}`)
+  }
 
-  // Step laws (`[][when => then]_vars`) and Liveness (`from ~> to`).
+  // Action properties (`[][when => then]_vars`) and Liveness (`from ~> to`).
   const propNames: Record<string, string> = {}
   const propDefs: string[] = []
-  const inputSet = new Set<string>([...m.inputs, ...(m.inputMaps ?? [])])
-  for (const sl of stepLaws) {
-    if ((sl.steps ?? 1) !== 1) throw new Error(`toTla(${m.name}): step law "${sl.name}" spans ${sl.steps} steps; TLA+ action properties only support 1-step laws`)
-    const whens = sl.when === undefined ? [] : Array.isArray(sl.when) ? sl.when : [sl.when]
-    const allConds = [...whens, sl.then]
-    const vReads = new Set<string>(), mReads = new Set<string>(), fReads = new Set<string>()
-    for (const c of allConds) { collectVarReads(c, vReads); collectMapReads(c, mReads); collectFlagReads(c, fReads) }
-    const badInput = [...vReads, ...mReads].find(n => inputSet.has(n))
-    if (badInput) throw new Error(`toTla(${m.name}): step law "${sl.name}" reads request input ${badInput}, which TLA+ action properties [][P]_vars cannot reference`)
-    if (fReads.size) throw new Error(`toTla(${m.name}): step law "${sl.name}" reads step flag ${[...fReads][0]!}, which TLA+ action properties [][P]_vars cannot reference`)
+  // Inline step flags into an action property when `stepLawMode === 'action-property'` and flags are read.
+  const inlinedFlagsEnv: Record<string, C> = {}
+  for (const [f, fc] of Object.entries(m.step.flags ?? {})) {
+    inlinedFlagsEnv[f] = peC(fc, {vars: {}, flags: inlinedFlagsEnv})
+  }
+  for (const {sl, readsAction} of propStepLaws) {
     const id = namer.fresh(sl.name, 'Step', 'Step_')
     propNames[sl.name] = id
+    const whens = sl.when === undefined ? [] : Array.isArray(sl.when) ? sl.when : [sl.when]
     const keys = [...(sl.forall ? [sl.forall] : []), ...(sl.keys ?? [])]
     const bound: Record<string, string> = {}
+    const mapRemap: Record<string, string> | undefined = readsAction ? {} : undefined
+    if (readsAction) {
+      for (const i of m.inputs) bound[i] = `${recordedInputs![i]!}'`
+      for (const im of m.inputMaps ?? []) mapRemap![im] = `${recordedInputMaps![im]!}'`
+    }
     const qAll = keys.map(k => { const kid = namer.fresh(k, 'k'); bound[k] = kid; return kid })
-    const thenTla = emitC(sl.then, bound)
-    let body = whens.length ? `((${whens.map(w => emitC(w, bound)).join(' /\\ ')}) => ${thenTla})` : thenTla
-    if (qAll.length) body = `(\\A ${qAll.join(', ')} \\in 0..${quantKeys - 1} : ${body})`
+    const peEnv: PeEnv = {vars: {}, flags: readsAction ? inlinedFlagsEnv : {}}
+    const simWhens = whens.map(w => peC(w, peEnv))
+    const simThen = peC(sl.then, peEnv)
+    const thenTla = emitC(simThen, bound, false, mapRemap)
+    let body = simWhens.length ? `((${simWhens.map(w => stripOuterParens(emitC(w, bound, false, mapRemap))).join(' /\\ ')}) => ${thenTla})` : stripOuterParens(thenTla)
+    if (qAll.length) body = `\\A ${qAll.join(', ')} \\in 0..${quantKeys - 1} : ${stripOuterParens(body)}`
     propDefs.push(`\\* ${sl.name}\n${id} == [][${body}]_vars`)
   }
 
   for (const lv of liveness) {
     const id = namer.fresh(lv.name, 'Live', 'Live_')
     propNames[lv.name] = id
+    const simFrom = peC(lv.from, {vars: {}, flags: {}})
+    const simTo = peC(lv.to, {vars: {}, flags: {}})
     if (lv.forall && !Object.hasOwn(paramNames, lv.forall)) {
       const kid = namer.fresh(lv.forall, 'k')
       const b = {[lv.forall]: kid}
-      propDefs.push(`\\* ${lv.name}\n${id} == \\A ${kid} \\in 0..${quantKeys - 1} : ((${emitC(lv.from, b)}) ~> (${emitC(lv.to, b)}))`)
+      propDefs.push(`\\* ${lv.name}\n${id} == \\A ${kid} \\in 0..${quantKeys - 1} : ((${stripOuterParens(emitC(simFrom, b))}) ~> (${stripOuterParens(emitC(simTo, b))}))`)
     } else {
-      propDefs.push(`\\* ${lv.name}\n${id} == (${emitC(lv.from, {})}) ~> (${emitC(lv.to, {})})`)
+      propDefs.push(`\\* ${lv.name}\n${id} == (${stripOuterParens(emitC(simFrom, {}))}) ~> (${stripOuterParens(emitC(simTo, {}))})`)
     }
   }
 
@@ -1173,7 +2276,7 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
       list.push(mapNames[mp]!)
       byK.set(k, list)
     }
-    const parts: string[] = scalarKeys.map(s => scalarNames[s]!)
+    const parts: string[] = [...scalarKeys.map(s => scalarNames[s]!), ...monitorVars]
     for (const [k, mps] of byK) {
       const profName = namer.fresh(`GdpProf_${k}`, 'GdpProf')
       const bagName = namer.fresh(`GdpBag_${k}`, 'GdpBag')
@@ -1186,7 +2289,7 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     }
     symViewDefs.push(`GdpSymView == <<${parts.join(', ')}>>`)
   }
-  const useView = !canSymView && !!opts.recordInputs && recVars.length > 0 && !hasTemporal && !hasCustomView
+  const useView = !canSymView && recordInputs && recVars.length > 0 && !hasTemporal && !hasCustomView
 
   // Assemble helper definitions (only the ones actually used).
   const helperDefs: string[] = []
@@ -1209,6 +2312,7 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
   }
 
   const extendsMods = ['Naturals', ...(used.finiteSets ? ['FiniteSets'] : []), ...(opts.printState ? ['TLC'] : [])]
+  const viewVars = [...stateVars, ...monitorVars]
   const lines: string[] = [
     `---- MODULE ${modName} ----`,
     `\\* Emitted by gdp-wired/tla from "${m.name}" (finite model bounds: keys=${defaultKeys}, bound=${defaultBound})`,
@@ -1217,16 +2321,17 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     `VARIABLES ${vars.join(', ')}`,
     '',
     `vars == <<${vars.join(', ')}>>`,
-    ...(useView ? [`GdpView == <<${stateVars.join(', ')}>>`] : []),
+    ...(useView ? [`GdpView == <<${viewVars.join(', ')}>>`] : []),
   ]
+  if (enumConstDefs.length) lines.push('', ...enumConstDefs)
   if (symViewDefs.length) lines.push('', ...symViewDefs)
   if (helperDefs.length) lines.push('', ...helperDefs)
   if (fnDefs.length) lines.push('', ...fnDefs)
   if (stateCountDefs.length) lines.push('', ...stateCountDefs)
-  if (m.pre) lines.push('', `Pre == ${emitC(m.pre, {})}`, 'ASSUME Pre')
+  if (m.pre) lines.push('', `Pre == ${stripOuterParens(emitC(peC(m.pre, {vars: {}, flags: {}}), {}))}`, 'ASSUME Pre')
   lines.push('', `Init ==\n${initParts.map(p => `  /\\ ${p}`).join('\n')}`)
-  lines.push('', ...actionDefs)
-  if (helpfulActionDefs.length) lines.push('', ...helpfulActionDefs)
+  lines.push('', actionDefs.join('\n\n'))
+  if (helpfulActionDefs.length) lines.push('', helpfulActionDefs.join('\n\n'))
   lines.push('', `Next == ${actions.join(' \\/ ')}`)
   if (hasTemporal) lines.push('', `Spec == Init /\\ [][Next]_vars${fairClause}`)
   if (opts.printState) lines.push('', `GdpSample == PrintT(<<${stateVars.join(', ')}>>)`)
@@ -1241,7 +2346,11 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
   const cfgLines: string[] = hasTemporal ? ['SPECIFICATION Spec'] : ['INIT Init', 'NEXT Next']
   if (m.params.length) {
     cfgLines.push('CONSTANTS')
-    for (const p of m.params) cfgLines.push(`  ${paramNames[p]!} = ${params[p]!}`)
+    for (const p of m.params) {
+      const sL = strEnums.get(p)
+      const val = sL ? tlaString(sL[params[p]!]!) : String(params[p]!)
+      cfgLines.push(`  ${paramNames[p]!} = ${val}`)
+    }
   }
   if (opts.printState) cfgLines.push('INVARIANT GdpSample')
   for (const id of Object.values(invNames)) cfgLines.push(`INVARIANT ${id}`)
@@ -1259,9 +2368,17 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
   const mapDomains: Record<string, number[]> = {}
   for (const mp of mapKeys) mapDomains[mp] = tupleDomainKeys(arities[mp] ?? 1, mapKeyCounts[mp]!)
 
+  const stringEnumsObj: Record<string, readonly string[]> | undefined = strEnums.size
+    ? Object.fromEntries(strEnums)
+    : undefined
+
   const project = (st: State): Record<string, unknown> => {
     const out: Record<string, unknown> = {}
-    for (const s of scalarKeys) out[scalarNames[s]!] = st.scalars[s]!
+    for (const s of scalarKeys) {
+      const raw = st.scalars[s]!
+      const sL = strEnums.get(s)
+      out[scalarNames[s]!] = sL && raw >= 0 && raw < sL.length ? sL[raw]! : raw
+    }
     for (const mp of mapKeys) {
       const cells = st.maps[mp]
       const dflt = (st.defaults && Object.hasOwn(st.defaults, mp) ? st.defaults[mp]! : undefined) ?? m.maps![mp]!
@@ -1293,7 +2410,9 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
       params: paramNames, scalars: scalarNames, maps: mapNames, inputs: inputNames, inputMaps: inputMapNames, invariants: invNames, properties: propNames,
       ...(recordedInputs ? {recordedInputs} : {}),
       ...(recordedInputMaps ? {recordedInputMaps} : {}),
+      ...(Object.keys(monitoredStepLawNames).length ? {monitoredStepLaws: monitoredStepLawNames} : {}),
     },
+    ...(stringEnumsObj ? {stringEnums: stringEnumsObj} : {}),
     vars,
     stateVars,
     actions,
@@ -1391,23 +2510,33 @@ function formatConformFailure(result: EverystateConformResult, prefix = ''): str
 export function encodePartialObservation(target: TlaTarget, emitted: TlaEmission, obs: EverystateObservation): EverystateObservation {
   const {rule} = unwrap(target)
   const kinded = new Map<string, Kind<unknown>>(rule ? rule.kindsOfState() : [])
+  const strEnums = emitted.stringEnums ?? {}
+  const encodeScalarVal = (part: string, num: number): unknown => {
+    const labels = strEnums[part]
+    return labels && num >= 0 && num < labels.length ? labels[num]! : num
+  }
   const out: EverystateObservation = {...obs}
   if (obs.state !== undefined) {
     const encodedState: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(obs.state)) {
       if (v === undefined) continue
       const kd = kinded.get(k)
+      const labels = strEnums[k]
       if (kd) {
         if (typeof v === 'number' && kd.vars(k).length === 1 && Object.hasOwn(emitted.names.scalars, k)) {
-          encodedState[emitted.names.scalars[k]!] = v
+          encodedState[emitted.names.scalars[k]!] = encodeScalarVal(k, v)
         } else {
           const enc = kd.encode(k, v as never)
           for (const [part, num] of Object.entries(enc)) {
-            encodedState[emitted.names.scalars[part] ?? part] = num
+            encodedState[emitted.names.scalars[part] ?? part] = encodeScalarVal(part, num)
           }
         }
       } else if (Object.hasOwn(emitted.names.scalars, k)) {
-        encodedState[emitted.names.scalars[k]!] = v
+        if (labels && typeof v === 'number' && v >= 0 && v < labels.length) {
+          encodedState[emitted.names.scalars[k]!] = labels[v]!
+        } else {
+          encodedState[emitted.names.scalars[k]!] = v
+        }
       } else if (Object.hasOwn(emitted.names.maps, k)) {
         const tlaMap = emitted.names.maps[k]!
         if (v instanceof Map) {
@@ -1605,6 +2734,35 @@ function parseTlaNat(text: string, what: string): number {
   return n
 }
 
+function parseTlaString(text: string, what: string): string {
+  const s = text.trim()
+  if (!s.startsWith('"') || !s.endsWith('"')) throw new Error(`replayEverystateTrace: expected TLA+ string for ${what}, got ${JSON.stringify(text)}`)
+  let out = ''
+  for (let i = 1; i < s.length - 1; i++) {
+    const ch = s[i]!
+    if (ch === '\\' && i + 1 < s.length - 1) {
+      const next = s[++i]!
+      out += next === 'n' ? '\n' : next === 't' ? '\t' : next === 'r' ? '\r' : next
+    } else {
+      out += ch
+    }
+  }
+  return out
+}
+
+function parseTlaValue(text: string, what: string, enumLabels?: readonly string[]): number {
+  if (enumLabels) {
+    const s = text.trim()
+    if (s.startsWith('"') && s.endsWith('"')) {
+      const label = parseTlaString(s, what)
+      const idx = enumLabels.indexOf(label)
+      if (idx < 0) throw new Error(`replayEverystateTrace: unknown enum value ${JSON.stringify(label)} for ${what}`)
+      return idx
+    }
+  }
+  return parseTlaNat(text, what)
+}
+
 function parseTlaIntMap(text: string, what: string): Map<number, number> {
   let s = text.trim()
   const out = new Map<number, number>()
@@ -1626,9 +2784,15 @@ function splitTlaTuple(line: string): string[] | undefined {
   const inner = s.slice(2, -2).trim()
   if (!inner) return []
   const parts: string[] = []
-  let depth = 0, start = 0
+  let depth = 0, start = 0, inStr = false
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i]!
+    if (inStr) {
+      if (ch === '\\') i++
+      else if (ch === '"') inStr = false
+      continue
+    }
+    if (ch === '"') { inStr = true; continue }
     if (ch === '(' || ch === '[' || ch === '{') depth++
     else if (ch === ')' || ch === ']' || ch === '}') depth--
     else if (ch === '<' && inner[i + 1] === '<') { depth++; i++ }
@@ -1670,9 +2834,10 @@ export function replayEverystateTrace(target: TlaTarget, emitted: TlaEmission, o
     return {verified: false, params: emitted.params, requests: [], states: [], mismatch: 'params violate precondition'}
   }
 
+  const strEnums = emitted.stringEnums ?? {}
   const checkStateMatches = (st: State, step: EverystateTraceStep, stepIdx: number): string | undefined => {
     for (const [s, tlaVar] of Object.entries(emitted.names.scalars)) {
-      const want = parseTlaNat(cellOf(step, tlaVar), tlaVar)
+      const want = parseTlaValue(cellOf(step, tlaVar), tlaVar, strEnums[s])
       const got = st.scalars[s]!
       if (got !== want) return `state ${stepIdx}: scalar ${s} is ${got} in interpret(m), ${want} in everystate`
     }
@@ -1696,7 +2861,7 @@ export function replayEverystateTrace(target: TlaTarget, emitted: TlaEmission, o
   for (let i = 1; i < trace.length; i++) {
     const step = trace[i]!
     const req: Request = {}
-    for (const inp of m.inputs) req[inp] = parseTlaNat(cellOf(step, recIn![inp]!), recIn![inp]!)
+    for (const inp of m.inputs) req[inp] = parseTlaValue(cellOf(step, recIn![inp]!), recIn![inp]!, strEnums[inp])
     for (const im of m.inputMaps ?? []) {
       const parsed = parseTlaIntMap(cellOf(step, recIm![im]!), recIm![im]!)
       const sparse = new Map<number, number>()
@@ -1745,7 +2910,31 @@ export function falsifyWithEverystate(target: TlaTarget, everystateCheck: Everys
   const run = interpret(m)
   const watchBound = Math.max(opts.bound ?? 3, ...Object.values(emitted.keys), 3)
 
+  const checkStepLawViolation = (violated: StepLaw): FalsifyWithEverystateResult => {
+    const w = watch(m, run, violated, emitted.params, watchBound)
+    let broken = false
+    for (let i = 0; i < replay.requests.length; i++) {
+      if (!w.step(replay.states[i]!, replay.requests[i]!, replay.states[i + 1]!)) { broken = true; break }
+    }
+    return {
+      refuted: broken,
+      verified: true,
+      ...(broken ? {law: violated.name} : {mismatch: `step law "${violated.name}" still holds under watch() on the replayed trace`}),
+      params: emitted.params,
+      requests: replay.requests,
+      states: replay.states,
+      result,
+      model,
+      emitted,
+    }
+  }
+
   if (result.status === 'invariant' || result.status === 'invariant-init') {
+    const monitored = emitted.names.monitoredStepLaws
+    if (monitored) {
+      const violatedStep = (opts.stepLaws ?? []).find(sl => monitored[sl.name] === result.name)
+      if (violatedStep) return checkStepLawViolation(violatedStep)
+    }
     const laws = opts.laws ?? []
     const violated = laws.find(l => emitted.names.invariants[l.name] === result.name)
     if (!violated) {
@@ -1774,22 +2963,7 @@ export function falsifyWithEverystate(target: TlaTarget, everystateCheck: Everys
       return {refuted: false, verified: true, params: emitted.params, requests: replay.requests, states: replay.states, result, model, emitted,
         mismatch: `violated action property ${String(result.name)} is not among opts.stepLaws`}
     }
-    const w = watch(m, run, violated, emitted.params, watchBound)
-    let broken = false
-    for (let i = 0; i < replay.requests.length; i++) {
-      if (!w.step(replay.states[i]!, replay.requests[i]!, replay.states[i + 1]!)) { broken = true; break }
-    }
-    return {
-      refuted: broken,
-      verified: true,
-      ...(broken ? {law: violated.name} : {mismatch: `step law "${violated.name}" still holds under watch() on the replayed trace`}),
-      params: emitted.params,
-      requests: replay.requests,
-      states: replay.states,
-      result,
-      model,
-      emitted,
-    }
+    return checkStepLawViolation(violated)
   }
 
   return {
@@ -1867,6 +3041,10 @@ function hookToTlaOpts(hook: EverystateHookOptions): Omit<CheckWithEverystateOpt
     ...(hook.stateConstraint !== undefined ? {stateConstraint: hook.stateConstraint} : {}),
     ...(hook.symmetry !== undefined ? {symmetry: hook.symmetry} : {}),
     ...(hook.symmetryView !== undefined ? {symmetryView: hook.symmetryView} : {}),
+    ...(hook.enums !== undefined ? {enums: hook.enums} : {}),
+    ...(hook.enumStyle !== undefined ? {enumStyle: hook.enumStyle} : {}),
+    ...(hook.guardActions !== undefined ? {guardActions: hook.guardActions} : {}),
+    ...(hook.stepLawMode !== undefined ? {stepLawMode: hook.stepLawMode} : {}),
     ...(hook.extraDefs !== undefined ? {extraDefs: hook.extraDefs} : {}),
     ...(hook.extraConfig !== undefined ? {extraConfig: hook.extraConfig} : {}),
   }
@@ -1913,18 +3091,11 @@ export function falsifyMachineWithEverystate(
     }
   }
 
-  const inputSet = new Set<string>([...rawMachine.inputs, ...(rawMachine.inputMaps ?? [])])
-  const compatStepLaws = (opts.stepLaws ?? []).filter(sl => {
-    if ((sl.steps ?? 1) !== 1) return false
-    const whens = sl.when === undefined ? [] : Array.isArray(sl.when) ? sl.when : [sl.when]
-    const vr = new Set<string>(), mr = new Set<string>(), fr = new Set<string>()
-    for (const c of [...whens, sl.then]) { collectVarReads(c, vr); collectMapReads(c, mr); collectFlagReads(c, fr) }
-    return fr.size === 0 && ![...vr, ...mr].some(n => inputSet.has(n))
-  })
+  const compatStepLaws = (opts.stepLaws ?? []).filter(sl => (sl.steps ?? 1) === 1)
   if (compatStepLaws.length) {
     for (const {params} of instances) {
       try {
-        const res = falsifyWithEverystate(target, h.check, {...baseOpts, params, rawParams: true, stepLaws: compatStepLaws, fairness: 'none'})
+        const res = falsifyWithEverystate(target, h.check, {...baseOpts, params, rawParams: true, stepLaws: compatStepLaws, stepLawMode: baseOpts.stepLawMode ?? 'monitor'})
         const found = toRun(res)
         if (found) return found
       } catch { /* degrade cleanly */ }
@@ -2033,9 +3204,10 @@ export function findLoopLassoWithEverystate(loop: Loop, hook: EverystateHook): S
 
   for (const {params} of instances) {
     try {
-      // Bound scalar state variables unless the caller supplied a custom stateConstraint so diverging loops terminate BFS.
+      // Bound numeric scalar state variables unless the caller supplied a custom stateConstraint so diverging loops terminate BFS.
       const baseEmission = toTla(active, {...hookToTlaOpts(h), bound, params, rawParams: true, deadlock: false})
-      const autoConstraint = h.stateConstraint ?? Object.values(baseEmission.names.scalars).map(sv => `${sv} <= ${stateCap}`).join(' /\\ ')
+      const numScalars = Object.entries(baseEmission.names.scalars).filter(([k]) => !baseEmission.stringEnums?.[k]).map(([, sv]) => sv)
+      const autoConstraint = h.stateConstraint ?? (numScalars.length ? numScalars.map(sv => `${sv} <= ${stateCap}`).join(' /\\ ') : undefined)
       const res = falsifyWithEverystate(active, h.check, {
         ...hookToTlaOpts(h),
         bound,
@@ -2045,7 +3217,7 @@ export function findLoopLassoWithEverystate(loop: Loop, hook: EverystateHook): S
         fairness: 'weak',
         stepToggle: true,
         deadlock: false,
-        stateConstraint: autoConstraint,
+        ...(autoConstraint ? {stateConstraint: autoConstraint} : {}),
       })
       if (!res.verified || !res.lasso || res.lasso.stuttering || !res.lasso.cycle.length || !res.states || !res.requests) continue
       const stateNames = Object.keys(loop.state)
@@ -2110,14 +3282,14 @@ export function sampleStatesWithEverystate(
   const seen = new Set<string>()
   const baseOpts = hookToTlaOpts(h)
 
-  const parsePrintedState = (line: string): State | undefined => {
+  const parsePrintedState = (line: string, strEnums?: Record<string, readonly string[]>): State | undefined => {
     const cells = splitTlaTuple(line)
     if (!cells || cells.length !== scalarKeys.length + mapKeys.length) return undefined
     const scalars: Record<string, number> = {}
     const maps: Record<string, Map<number, number>> = {}
     let idx = 0
     try {
-      for (const s of scalarKeys) scalars[s] = parseTlaNat(cells[idx++]!, s)
+      for (const s of scalarKeys) scalars[s] = parseTlaValue(cells[idx++]!, s, strEnums?.[s])
       for (const mp of mapKeys) {
         const parsed = parseTlaIntMap(cells[idx++]!, mp)
         const dflt = m.maps![mp]!
@@ -2133,9 +3305,10 @@ export function sampleStatesWithEverystate(
 
   for (const {params} of instances) {
     if (out.length >= maxStates) break
+    let currentStrEnums: Record<string, readonly string[]> | undefined
     const collect = (line: string) => {
       if (out.length >= maxStates) return
-      const st = parsePrintedState(line)
+      const st = parsePrintedState(line, currentStrEnums)
       if (!st) return
       const key = `${JSON.stringify(params)}|${stateKeyOf(st)}`
       if (seen.has(key)) return
@@ -2143,11 +3316,13 @@ export function sampleStatesWithEverystate(
       out.push({params, st})
     }
     try {
+      const preEmit = toTla(target, {...baseOpts, params, rawParams: true, deadlock: false})
+      currentStrEnums = preEmit.stringEnums
       if (useSymBfs) {
         const cap = Math.max(h.bound ?? 3, 6)
-        const preEmit = toTla(target, {...baseOpts, params, rawParams: true, deadlock: false})
+        const numScalars = Object.entries(preEmit.names.scalars).filter(([k]) => !preEmit.stringEnums?.[k]).map(([, sv]) => sv)
         const constraint = opts.stateConstraint ?? h.stateConstraint ?? (
-          scalarKeys.length ? Object.values(preEmit.names.scalars).map(sv => `${sv} <= ${cap}`).join(' /\\ ') : undefined
+          numScalars.length ? numScalars.map(sv => `${sv} <= ${cap}`).join(' /\\ ') : undefined
         )
         checkWithEverystate(target, h.check, {
           ...baseOpts,

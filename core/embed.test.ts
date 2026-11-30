@@ -181,10 +181,10 @@ test('off-thread Web Worker composes browser core bundle with everystate WASM (p
     // 4. Raw partial JSONL log conformance off-thread against emitted statechart spec.
     const o = order()
     const rawLog = [
-      JSON.stringify({state: {state: 0}}),
-      JSON.stringify({state: {state: 0}}),
-      JSON.stringify({action: 'ship', state: {state: 2}}),
-      JSON.stringify({action: 'deliver', state: {state: 5}}),
+      JSON.stringify({state: {state: 'new'}}),
+      JSON.stringify({state: {state: 'new'}}),
+      JSON.stringify({action: 'ship', state: {state: 'active.shipped'}}),
+      JSON.stringify({action: 'deliver', state: {state: 'delivered'}}),
     ].join('\n')
     const conf = await client.conformWithEverystate(o, {
       params: {tries: 2},

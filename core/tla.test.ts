@@ -390,19 +390,10 @@ test('unsupported constructs and invalid options are refused loudly', () => {
   const paramed = rule('paramed').params({b: nat}).state({s: 0}).step(({s}) => ({s}))
   expect(() => toTla(paramed)).toThrow(/provide concrete values for params \(b\)/)
 
-  // Multi-step step law
+  // Multi-step step law is still refused loudly (TLA+ only supports 1-step laws).
   const simple = rule('simple').inputs({x: nat}).state({s: 0}).step(({s, x}) => ({s: s.plus(x)}))
   const twoStep = simple.stepsLaw('two steps', 2, (before, after) => before.s.atMost(after.s))
   expect(() => toTla(simple, {stepLaws: [twoStep]})).toThrow(/spans 2 steps/)
-
-  // Step law reading request input
-  const inputStep = simple.stepLaw('adds x', (before, after) => after.s.eq(before.s.plus(before.x)))
-  expect(() => toTla(simple, {stepLaws: [inputStep]})).toThrow(/reads request input x/)
-
-  // Step law reading flag
-  const flagged = rule('flagged').inputs({x: nat}).state({s: 0}).flags(({x}) => ({pos: x.gt(0)})).step(({s, pos}) => ({s: when(pos, s.plus(1), s)}))
-  const flagStep = flagged.stepLaw('bumps when pos', (before, after) => before.pos.implies(after.s.eq(before.s.plus(1))))
-  expect(() => toTla(flagged, {stepLaws: [flagStep]})).toThrow(/reads step flag pos/)
 
   // Disallowed request throws by default, skipped when onDisallowed='skip'
   const guarded = rule('guarded').inputs({x: nat}).assume(({x}) => x.lt(2)).state({s: 0}).step(({s, x}) => ({s: s.plus(x)}))
@@ -641,13 +632,13 @@ test('Phase 1.2: lasso seeding into core/live.ts (proveLeadsTo / refuteLeadsTo) 
 })
 
 test('Phase 1.3: raw external/production JSONL & Observation[] log conformance (partial state, hidden, stutter, behavior, recorder)', () => {
-  // 1. Raw JSONL with partial state + hidden transitions + stuttering + behavior reconstruction on a chart.
+  // 1. Raw JSONL with readable string-enum states + partial state + hidden transitions + stuttering + behavior reconstruction.
   const o = order()
   const rawPartialJsonl = [
-    JSON.stringify({state: {state: 0}}), // new (omits retries and history variables!)
-    JSON.stringify({state: {state: 0}}), // stuttered snapshot
-    JSON.stringify({action: 'ship', state: {state: 2}}), // skipped hidden `pay` transition (`hidden: 1`)
-    JSON.stringify({action: 'deliver', state: {state: 5}}), // delivered
+    JSON.stringify({state: {state: 'new'}}), // omits retries and history variables!
+    JSON.stringify({state: {state: 'new'}}), // stuttered snapshot
+    JSON.stringify({action: 'ship', state: {state: 'active.shipped'}}), // skipped hidden `pay` transition (`hidden: 1`)
+    JSON.stringify({action: 'deliver', state: {state: 'delivered'}}), // delivered
   ].join('\n')
 
   const okLog = conformLogWithEverystate(o, conform, rawPartialJsonl, {
@@ -659,6 +650,18 @@ test('Phase 1.3: raw external/production JSONL & Observation[] log conformance (
   expect(okLog.ok).toBe(true)
   expect(okLog.checked).toBe(4)
   expect(okLog.result.behavior?.length).toBeGreaterThanOrEqual(4)
+
+  // Legacy integer JSONL still conforms cleanly when `enumStyle: 'constants'` or `'integers'` is requested.
+  const rawIntJsonl = [
+    JSON.stringify({state: {state: 0}}),
+    JSON.stringify({action: 'ship', state: {state: 2}}),
+    JSON.stringify({action: 'deliver', state: {state: 5}}),
+  ].join('\n')
+  expect(conformLogWithEverystate(o, conform, rawIntJsonl, {
+    params: {tries: 2},
+    tla: {enumStyle: 'constants'},
+    hidden: 1,
+  }).ok).toBe(true)
 
   // 2. Partial map observation using `"...": true` rest marker directly against an emitted map rule.
   const ledger = rule('partial map log')
@@ -689,9 +692,11 @@ test('Phase 1.3: raw external/production JSONL & Observation[] log conformance (
   expect(recOk.ok).toBe(true)
   expect(recOk.checked).toBe(4)
 
-  // Encoded observation helper directly maps decoded `oneOf` strings while omitting unmentioned fields.
+  // Encoded observation helper emits string enum values under default `enumStyle: 'strings'`, and integer indices under `'integers'`.
   const encodedObs = encodePartialObservation(o, recorder.emitted!, {action: 'pay', state: {state: 'active.paid'}})
-  expect(encodedObs.state).toEqual({state: 1})
+  expect(encodedObs.state).toEqual({state: 'active.paid'})
+  const intEmitted = toTla(o, {params: {tries: 2}, enumStyle: 'integers'})
+  expect(encodePartialObservation(o, intEmitted, {action: 'pay', state: {state: 'active.paid'}}).state).toEqual({state: 1})
 
   // 4. Drift in production log produces structured `nearest`/`enabled`/`failed` diagnostics.
   const drifted = createTraceRecorder(o, {tla: {params: {tries: 2}}})
@@ -815,4 +820,162 @@ test('Phase 1.5: targeted deep / symmetry-reduced finite sampling and candidate 
   const okInf = inferLaws(counter, [counter.law('x <= 3', ({x}) => x.atMost(3))], [], {everystate: check, ms: 3000})
   expect(okInf.proven).toBe(true)
   expect(okInf.checked).toBe(true)
+})
+
+test('TLA+ emitter quality: constant folding, dead-input pruning, UNCHANGED, guard separation, and readable enums', () => {
+  // Multi-action lifecycle modeled after a real workflow (pick -> claim -> decide -> dm / reply),
+  // where `why` (7 enum values) is only read by `decide` and unused by every other action.
+  const clean = rule('intent workflow')
+    .inputs({
+      op: oneOf('pick', 'claim', 'decide', 'dm', 'reply'),
+      why: oneOf('allows', 'declines', 'cta', 'keyword', 'spam', 'muted', 'dup'),
+    })
+    .state({
+      pc: oneOf('idle', 'picked', 'claimed', 'decided', 'sent').from('idle'),
+      reason: oneOf('allows', 'declines', 'cta', 'keyword', 'spam', 'muted', 'dup', 'unset').from('unset'),
+      dms: 0,
+      replies: 0,
+    })
+    .flags(({op, pc, dms, replies}) => ({
+      picks: op.is('pick').and(pc.is('idle')),
+      claims: op.is('claim').and(pc.is('picked')),
+      decides: op.is('decide').and(pc.is('claimed')),
+      dmsOk: op.is('dm').and(pc.is('decided')).and(dms.eq(0)),
+      repliesOk: op.is('reply').and(pc.is('decided')).and(replies.eq(0)),
+    }))
+    .step(({picks, claims, decides, dmsOk, repliesOk, pc, reason, why, dms, replies}) => ({
+      pc: when(picks, pc.of('picked'),
+        when(claims, pc.of('claimed'),
+          when(decides, pc.of('decided'),
+            when(dmsOk.or(repliesOk), pc.of('sent'), pc)))),
+      reason: when(decides, why.match({
+        allows: () => reason.of('allows'),
+        declines: () => reason.of('declines'),
+        cta: () => reason.of('cta'),
+        keyword: () => reason.of('keyword'),
+        spam: () => reason.of('spam'),
+        muted: () => reason.of('muted'),
+        dup: () => reason.of('dup'),
+      }) as never, reason),
+      dms: when(dmsOk, dms.plus(1), dms),
+      replies: when(repliesOk, replies.plus(1), replies),
+    }))
+
+  const atMostOneDm = clean.law('at most one DM', ({dms}) => dms.atMost(1))
+  const atMostOneReply = clean.law('at most one public reply', ({replies}) => replies.atMost(1))
+
+  // 1. Default emission: folded constants (no `0 = 0` or `0 < 0`), string enums, UNCHANGED, dead inputs pruned.
+  const emitted = toTla(clean, {laws: [atMostOneDm, atMostOneReply], deadlock: false})
+  expect(emitted.tla).not.toMatch(/0\s*=\s*0|0\s*<\s*0/)
+  expect(emitted.tla).toContain('pc = "idle"')
+  expect(emitted.tla).toContain('reason = "unset"')
+  expect(emitted.tla).toContain('UNCHANGED')
+  // `claim` does NOT read `why`, so `\E why` must be pruned from `claim`!
+  const claimBlock = emitted.tla.slice(emitted.tla.indexOf('claim =='), emitted.tla.indexOf('decide =='))
+  expect(claimBlock).not.toContain('\\E why')
+  expect(claimBlock).not.toContain('f_picks')
+  expect(claimBlock).not.toContain('f_dmsOk')
+  // `decide` DOES read `why` with string enum domain.
+  const decideBlock = emitted.tla.slice(emitted.tla.indexOf('decide =='), emitted.tla.indexOf('dm =='))
+  expect(decideBlock).toContain('\\E why \\in {"allows", "declines", "cta", "keyword", "spam", "muted", "dup"}')
+
+  // Exhaustive model check passes with minimal generated states (1 idle + 1 picked + 1 claimed + 7 decided + 7 dm + 7 reply = 24).
+  const res = checkWithEverystate(clean, check, {laws: [atMostOneDm, atMostOneReply], deadlock: false})
+  expect(res.ok).toBe(true)
+  expect(res.result.distinct).toBe(24)
+  // Differential conformance passes on the string-enum spec.
+  expect(conformWithEverystate(clean, conform, {runs: 20, depth: 8, seed: 5}).ok).toBe(true)
+
+  // 2. `guardActions: true`: idiomatic guarded actions with no disabled no-op disjunct.
+  const guarded = toTla(clean, {laws: [atMostOneDm, atMostOneReply], guardActions: true, deadlock: false})
+  const guardedClaim = guarded.tla.slice(guarded.tla.indexOf('claim =='), guarded.tla.indexOf('decide =='))
+  expect(guardedClaim).not.toContain('\\/')
+  expect(guardedClaim).toContain('pc = "picked"')
+  expect(guardedClaim).toContain('pc\' = "claimed"')
+  expect(guardedClaim).toContain('UNCHANGED <<reason, dms, replies>>')
+  const guardedRes = checkWithEverystate(clean, check, {laws: [atMostOneDm, atMostOneReply], guardActions: true, deadlock: false})
+  expect(guardedRes.ok).toBe(true)
+  expect(guardedRes.result.distinct).toBe(res.result.distinct)
+  // Guarded actions skip disabled branches completely, generating fewer transitions than total-step mode.
+  expect(guardedRes.result.generated).toBeLessThan(res.result.generated)
+
+  // 3. `enumStyle: 'constants'` keeps integer TLC traces while emitting named constants in `.tla`.
+  const constEmitted = toTla(clean, {laws: [atMostOneDm], enumStyle: 'constants', deadlock: false})
+  expect(constEmitted.tla).toContain('Pc_idle == 0')
+  expect(constEmitted.tla).toContain('Reason_unset == 7')
+  expect(checkWithEverystate(clean, check, {laws: [atMostOneDm], enumStyle: 'constants', deadlock: false}).ok).toBe(true)
+
+  // 4. Arithmetic enum fallback: a variable with `enums` that is incremented (`pc + 1`) automatically falls back to named integer constants.
+  const stepper = rule('pc stepper')
+    .state({pc: 0})
+    .step(({pc}) => ({pc: when(pc.lt(2), pc.plus(1), pc)}))
+  const stepEmitted = toTla(stepper, {enums: {pc: ['init', 'mid', 'done']}, deadlock: false})
+  expect(stepEmitted.stringEnums).toBeUndefined()
+  expect(stepEmitted.tla).toContain('Pc_init == 0')
+  expect(checkWithEverystate(stepper, check, {enums: {pc: ['init', 'mid', 'done']}, deadlock: false}).ok).toBe(true)
+})
+
+test('input-reading and flag-reading stepLaws: monitor invariant (default, 0 state overhead) and action-property mode', () => {
+  const simple = rule('simple')
+    .inputs({x: nat})
+    .state({s: 0})
+    .step(({s, x}) => ({s: when(s.lt(4), s.plus(x), s)}))
+  const addsX = simple.stepLaw('adds x when under 4', (before, after) =>
+    before.s.lt(4).implies(after.s.eq(before.s.plus(before.x))),
+  )
+  const wrongStep = simple.stepLaw('always adds x', (before, after) => after.s.eq(before.s.plus(before.x)))
+
+  // 1. Default (`stepLawMode: 'auto'`): compiles input-reading step law to zero-overhead monitor invariant.
+  const plain = checkWithEverystate(simple, check, {inputs: {x: 2}, deadlock: false})
+  const okMon = checkWithEverystate(simple, check, {inputs: {x: 2}, stepLaws: [addsX], deadlock: false})
+  expect(okMon.ok).toBe(true)
+  expect(okMon.emitted.names.monitoredStepLaws?.[addsX.name]).toBeDefined()
+  // Zero extra distinct states when valid!
+  expect(okMon.result.distinct).toBe(plain.result.distinct)
+
+  // Broken input-reading step law is caught and replay-verified by falsifyWithEverystate & proveSteps!
+  const badMon = falsifyWithEverystate(simple, check, {inputs: {x: 2}, stepLaws: [wrongStep], deadlock: false})
+  expect(badMon.refuted).toBe(true)
+  expect(badMon.verified).toBe(true)
+  expect(badMon.law).toBe(wrongStep.name)
+
+  // 2. Explicit `stepLawMode: 'action-property'`: emits genuine `[][P]_vars` referencing recorded inputs `gdp_in_x'`.
+  const okProp = checkWithEverystate(simple, check, {inputs: {x: 2}, stepLaws: [addsX], stepLawMode: 'action-property', deadlock: false})
+  expect(okProp.ok).toBe(true)
+  expect(okProp.emitted.tla).toContain('[][')
+  expect(okProp.emitted.tla).toContain("gdp_in_x'")
+  expect(okProp.emitted.cfg).toContain('PROPERTY ')
+
+  const badProp = falsifyWithEverystate(simple, check, {inputs: {x: 2}, stepLaws: [wrongStep], stepLawMode: 'action-property', deadlock: false})
+  expect(badProp.refuted).toBe(true)
+  expect(badProp.verified).toBe(true)
+  expect(badProp.result.status).toBe('action-property')
+  expect(badProp.law).toBe(wrongStep.name)
+
+  // 3. Step law reading a step flag works in both monitor and action-property modes (and catches broken rules!).
+  const flagged = rule('flagged')
+    .inputs({x: nat})
+    .state({s: 0})
+    .flags(({x, s}) => ({pos: x.gt(0).and(s.lt(3))}))
+    .step(({s, pos}) => ({s: when(pos, s.plus(1), s)}))
+  const flagLaw = flagged.stepLaw('bumps when pos', (before, after) => before.pos.implies(after.s.eq(before.s.plus(1))))
+  expect(checkWithEverystate(flagged, check, {inputs: {x: 2}, stepLaws: [flagLaw], deadlock: false}).ok).toBe(true)
+  expect(checkWithEverystate(flagged, check, {inputs: {x: 2}, stepLaws: [flagLaw], stepLawMode: 'action-property', deadlock: false}).ok).toBe(true)
+
+  const brokenFlagged = flagged.step(({s, pos}) => ({s: when(pos, s.plus(2), s)}))
+  const brokenFlagLaw = brokenFlagged.stepLaw('bumps by 1 when pos', (before, after) => before.pos.implies(after.s.eq(before.s.plus(1))))
+  const badFlag = falsifyWithEverystate(brokenFlagged, check, {inputs: {x: 2}, stepLaws: [brokenFlagLaw], deadlock: false})
+  expect(badFlag.refuted).toBe(true)
+  expect(badFlag.verified).toBe(true)
+
+  // 4. `proveSteps` with `{everystate}` now refutes broken input-reading step laws on map rules (outside core/bmc.ts).
+  const mapAdd = rule('map add')
+    .inputs({k: nat, v: nat})
+    .assume(({k, v}) => k.lt(2).and(v.atMost(2)))
+    .maps({M: 0})
+    .step(({k, v, M}) => ({M: M.set(k, when(M.at(k).lt(2), M.at(k).plus(v), M.at(k)))}))
+  const badMapStep = mapAdd.stepLaw('always adds v to M[k]', (before, after) => after.M.at(before.k).eq(before.M.at(before.k).plus(before.v)))
+  const ps = proveSteps(mapAdd, [], [badMapStep], {everystate: {check, keys: 2, bound: 2}, search: false})
+  expect(ps.proven).toBe(false)
+  expect(ps.run).toBeDefined()
 })

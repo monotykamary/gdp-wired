@@ -33,6 +33,7 @@ import {
   type ToTlaOptions,
   checkWithEverystate,
   conformWithEverystate,
+  encodePartialObservation,
   falsifyMachineWithEverystate,
   falsifyWithEverystate,
   toTla,
@@ -395,16 +396,34 @@ function detectRuleActionNames(target: TlaTarget, opts?: ToTlaOptions): {input: 
   return undefined
 }
 
+function detectRuleEnums(target: TlaTarget, existing?: Record<string, readonly string[]>): Record<string, readonly string[]> | undefined {
+  const r = isChart(target) ? target.rule : isRule(target) ? target : undefined
+  if (!r) return existing
+  const out: Record<string, readonly string[]> = {}
+  const add = (name: string, kind: unknown) => {
+    const k = kind as {values?: readonly string[], vars: (n: string) => string[]}
+    if (Array.isArray(k.values) && k.values.length > 0 && k.values.every(v => typeof v === 'string') && k.vars(name).length === 1) {
+      out[name] = [...k.values]
+    }
+  }
+  for (const [n, k] of r.parts.params) add(n, k)
+  for (const [n, k] of r.parts.inputs) add(n, k)
+  for (const [n, k] of r.kindsOfState()) add(n, k)
+  if (existing) Object.assign(out, existing)
+  return Object.keys(out).length ? out : undefined
+}
+
 function encodeTargetTlaOpts(target: TlaTarget, opts?: ToTlaOptions): {machine: Machine, opts?: ToTlaOptions} {
   const {machine} = extractTarget(target, opts?.laws ?? [], opts?.stepLaws ?? [])
   const actionNames = detectRuleActionNames(target, opts)
-  const withActions = actionNames ? {...opts, actionNames} : opts
-  if (!withActions) return {machine}
-  if (withActions.params && !withActions.rawParams && (isRule(target) || isChart(target))) {
+  const enums = detectRuleEnums(target, opts?.enums)
+  const withMeta = actionNames || enums ? {...opts, ...(actionNames ? {actionNames} : {}), ...(enums ? {enums} : {})} : opts
+  if (!withMeta) return {machine}
+  if (withMeta.params && !withMeta.rawParams && (isRule(target) || isChart(target))) {
     const r = isChart(target) ? target.rule : target
-    return {machine, opts: {...withActions, params: r.encodeParams(withActions.params as never), rawParams: true}}
+    return {machine, opts: {...withMeta, params: r.encodeParams(withMeta.params as never), rawParams: true}}
   }
-  return {machine, opts: withActions}
+  return {machine, opts: withMeta}
 }
 
 function buildClient(send: <T>(payload: GdpWorkerPayload) => Promise<T>, terminate: () => void): GdpWorkerClient {
@@ -454,7 +473,8 @@ function buildClient(send: <T>(payload: GdpWorkerPayload) => Promise<T>, termina
       if (opts && r) {
         const next: WorkerConformOptions = {...opts}
         const actionNames = detectRuleActionNames(target, opts.tla)
-        if (actionNames) next.tla = {...opts.tla, actionNames}
+        const enums = detectRuleEnums(target, opts.tla?.enums)
+        if (actionNames || enums) next.tla = {...opts.tla, ...(actionNames ? {actionNames} : {}), ...(enums ? {enums} : {})}
         if (opts.params && !opts.raw) { next.params = r.encodeParams(opts.params as never); next.raw = true }
         if (next.tla?.params && !next.tla.rawParams) next.tla = {...next.tla, params: r.encodeParams(next.tla.params as never), rawParams: true}
         if (opts.requests && !opts.raw) {
@@ -464,20 +484,7 @@ function buildClient(send: <T>(payload: GdpWorkerPayload) => Promise<T>, termina
         }
         if (opts.encodeObservations && Array.isArray(opts.trace)) {
           const emitted = toTla(target, {...next.tla, ...(next.params ? {params: next.params, rawParams: true} : {})})
-          next.trace = (opts.trace as readonly EverystateObservation[]).map(obs => {
-            if (!obs.state) return obs
-            const kinded = new Map(r.kindsOfState())
-            const st: Record<string, unknown> = {}
-            for (const [k, v] of Object.entries(obs.state)) {
-              const kd = kinded.get(k)
-              if (kd && !(typeof v === 'number' && kd.vars(k).length === 1)) {
-                for (const [part, num] of Object.entries(kd.encode(k, v as never))) st[emitted.names.scalars[part] ?? part] = num
-              } else {
-                st[emitted.names.scalars[k] ?? emitted.names.maps[k] ?? k] = v
-              }
-            }
-            return {...obs, state: st}
-          })
+          next.trace = (opts.trace as readonly EverystateObservation[]).map(obs => encodePartialObservation(target, emitted, obs))
           next.encodeObservations = false
         }
         encOpts = next
