@@ -44,6 +44,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - name: Types and lint
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         run: bun run check
 
   test:

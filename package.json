@@ -242,9 +242,9 @@
     }
   },
   "scripts": {
-    "typecheck": "tsc -p .",
+    "typecheck": "NODE_OPTIONS=--max-old-space-size=8192 tsc -p .",
     "lint": "oxlint --type-aware --deny-warnings --disable-nested-config",
-    "check": "tsc -p . && oxlint --type-aware --deny-warnings --disable-nested-config",
+    "check": "NODE_OPTIONS=--max-old-space-size=8192 tsc -p . && oxlint --type-aware --deny-warnings --disable-nested-config",
     "build": "bun scripts/build.ts",
     "build:browser": "bun scripts/build-browser.ts",
     "build:cli": "bun scripts/build-cli.ts",
