@@ -17,12 +17,12 @@
 // Two kinds of assumption: `pre`, about the params alone, is a precondition (the law is claimed only for params that
 // meet it), so it holds at the start and at every step; `assume`, about each request, holds only at a step, since no
 // request has come at the start.
-import {checkRefutation} from '../core/check.ts'
+import {checkRefutation, checkRefutationBig} from '../core/check.ts'
 import {observeCheckStep, observeTableCells} from '../core/meter.ts'
 import {admittedLinearSub as rowSub, admittedLinearAdd as rowAdd, admittedLinearScale as rowScale, admittedLinearCopy as rowCopy, admittedLinearVariable as rowVariable, visitLinearCells} from '../core/linear-admission.ts'
 import type {C, Counted, E, Law, Machine, MapUpdate} from '../core/machine.ts'
 import {hasWordDivision, parseWordDivisionName, wordDivisionArgs, wordDivisionFacts} from './word-division.ts'
-import {type Constraint, type Lin, type Step} from '../core/solver.ts'
+import {type BigConstraint, type BigLin, type BigStep, type Constraint, type Lin, type Step, badd, bk, bscale, bsub, bv} from '../core/solver.ts'
 import {fundedAdd as add,fundedConstant as k,fundedScale as scale,fundedSub as sub,fundedVariable as v,admittedLinearProduct,everyLinearCell} from '../core/linear-admission.ts'
 import {workMap,workFilter,workConcat,workStrings,workJoin,workSlice,workSetArray,workEntries,workJSON,workFlatMap,workArraySlice} from '../core/work-collections.ts'
 import {completeWorkProfile} from '../core/work-profile.ts'
@@ -2519,4 +2519,230 @@ export function someOfGhostsOk(g: Ghosted, law: Law, plain: Law, sub: Record<str
     && JSON.stringify(plain.holds) === JSON.stringify(substC(law.holds, {vars: Object.assign(Object.create(null) as Record<string, E>, sub), maps: {}, flags: {}}))
     && vs.every(v => !r.vars.has(v)) && ms.every(mp => !r.maps.has(mp))
     && xs.every(x => !keys.includes(x) && !names.includes(x))
+}
+
+// --- arbitrary-precision bigint kernel twin (Kernel.lean's unbounded Int/Nat, without the 2^53 safe-int cap) ---------
+// Used when terms exceed JS safe integers (e.g. decimal(9..38) Horner-encoded constants/multipliers). Same rules as
+// check / leafConstraints / Kernel.lean, with exact bigint arithmetic and checkRefutationBig.
+export type BigTree = {split: BigLin, yes: BigTree, no: BigTree} | {leaf: BigStep[], products?: [number, number][], squares?: BigLin[]}
+export type BigPath = Map<string, {lin: BigLin, holds: boolean}>
+
+const bexactLin = (lin: BigLin): boolean => !!lin && typeof lin === 'object' && !Array.isArray(lin)
+  && (Object.getPrototypeOf(lin) === Object.prototype || Object.getPrototypeOf(lin) === null)
+  && Object.values(lin).every(c => typeof c === 'bigint')
+
+export const bcanon = (lin: BigLin): string => {
+  observeTableCells()
+  const keys = Object.keys(lin).filter(k => lin[k] !== 0n).sort()
+  return keys.map(k => `${k}:${lin[k]}`).join(',')
+}
+export const bcanonFlip = (lin: BigLin): string => {
+  observeTableCells()
+  const keys = new Set(Object.keys(lin))
+  keys.add('1')
+  const parts: string[] = []
+  for (const key of [...keys].sort()) {
+    const c = key === '1' ? 1n - (lin['1'] ?? 0n) : -(lin[key] ?? 0n)
+    if (c !== 0n) parts.push(`${key}:${c}`)
+  }
+  return parts.join(',')
+}
+export function decideBig(lin: BigLin, path: BigPath): boolean | undefined {
+  observeTableCells()
+  let constant = true
+  for (const key in lin) { if (typeof lin[key] !== 'bigint') return undefined; if (key !== '1' && lin[key] !== 0n) constant = false }
+  if (constant) return (lin['1'] ?? 0n) <= 0n
+  const direct = path.get(bcanon(lin))?.holds
+  if (direct !== undefined) return direct
+  const flipped = path.get(bcanonFlip(lin))?.holds
+  return flipped === undefined ? undefined : !flipped
+}
+function btimes(a: BigLin, b: BigLin): BigLin | undefined {
+  const out: BigLin = Object.create(null)
+  for (const p in a) for (const q in b) {
+    observeTableCells()
+    const cp = a[p]!, cq = b[q]!
+    if (p.includes('⟦') || q.includes('⟦') || typeof cp !== 'bigint' || typeof cq !== 'bigint') return undefined
+    const fs = [...(p === '1' ? [] : factorsOf(p)), ...(q === '1' ? [] : factorsOf(q))].sort(), key = fs.length ? fs.join('*') : '1'
+    out[key] = (out[key] ?? 0n) + cp * cq
+  }
+  for (const key in out) if (out[key] === 0n) delete out[key]
+  return out
+}
+function keyPartsBig(e: E, path: BigPath): BigLin[] | undefined {
+  if (e.op === 'proj') { const ps = e.k === 0 ? undefined : keyPartsBig(e.a, path); return ps && ps.length >= 3 ? ps.slice(1) : undefined }
+  if (e.op !== 'tup') return undefined
+  const a = linearBig(e.a, path)
+  if (!a) return undefined
+  if (e.b.op !== 'tup') { const b = linearBig(e.b, path); return b && [a, b] }
+  const rest = keyPartsBig(e.b, path)
+  return rest && [a, ...rest]
+}
+export function linearBig(e: E, path: BigPath): BigLin | undefined {
+  switch (e.op) {
+    case 'var': return e.name === '1' || /[*[\],:⟦⟨⟩|]/.test(e.name) ? undefined : bv(e.name)
+    case 'const': return Number.isSafeInteger(e.value) && e.value >= 0 ? bk(BigInt(e.value)) : undefined
+    case 'mul': { const a = linearBig(e.a, path); return a && Number.isSafeInteger(e.k) && e.k >= 0 ? bscale(a, BigInt(e.k)) : undefined }
+    case 'prod': { const a = linearBig(e.a, path), b = linearBig(e.b, path); return a && b && btimes(a, b) }
+    case 'add': { const a = linearBig(e.a, path), b = linearBig(e.b, path); return a && b && badd(a, b) }
+    case 'sub': case 'min': case 'max': {
+      const a = linearBig(e.a, path), b = linearBig(e.b, path)
+      if (!a || !b) return undefined
+      const aLeB = decideBig(bsub(a, b), path), bLeA = decideBig(bsub(b, a), path)
+      if (e.op === 'sub') return bLeA === true ? bsub(a, b) : bLeA === false ? bk(0n) : bv(termColumn(e))
+      if (aLeB === undefined) return bv(termColumn(e))
+      return (e.op === 'min') === aLeB ? a : b
+    }
+    case 'if': { const c = truthBig(e.c, path); return c === undefined ? bv(termColumn(e)) : linearBig(c ? e.then : e.else, path) }
+    case 'get': {
+      if (!plainMap(e.map)) return undefined
+      if (e.key.op === 'tup' || e.key.op === 'proj') { const keys = keyPartsBig(e.key, path); if (keys) return bv(`${e.map}[⟨${keys.map(bcanon).join('|')}⟩]`); if (e.key.op === 'tup') return undefined }
+      const key = linearBig(e.key, path); return key && bv(`${e.map}[${bcanon(key)}]`)
+    }
+    case 'tup': return undefined
+    case 'proj': { const ps = keyPartsBig(e.a, path); return !ps ? undefined : e.k === 0 ? ps[0] : ps.length === 2 ? ps[1] : undefined }
+  }
+}
+export function decidedBig(e: E, path: BigPath): boolean {
+  if (e.op === 'if') return truthBig(e.c, path) !== undefined
+  if (e.op !== 'sub' && e.op !== 'min' && e.op !== 'max') return true
+  const a = linearBig(e.a, path), b = linearBig(e.b, path)
+  return !!a && !!b && decideBig(e.op === 'sub' ? bsub(b, a) : bsub(a, b), path) !== undefined
+}
+function comparisonBig(c: Extract<C, {a: E}>, path: BigPath): {when: BigLin[], unless: BigLin[][]} | undefined {
+  const a = linearBig(c.a, path), b = linearBig(c.b, path)
+  if (!a || !b) return undefined
+  const ab = bsub(a, b), ba = bsub(b, a)
+  if (c.op === '<=') return {when: [ab], unless: [[badd(ba, bk(1n))]]}
+  if (c.op === '<') return {when: [badd(ab, bk(1n))], unless: [[ba]]}
+  return {when: [ab, ba], unless: [[badd(ab, bk(1n))], [badd(ba, bk(1n))]]}
+}
+export function truthBig(c: C, path: BigPath): boolean | undefined {
+  switch (c.op) {
+    case 'flag': throw new Error('flags are inlined before the kernel sees them')
+    case 'all': return undefined
+    case 'not': { const t = truthBig(c.x, path); return t === undefined ? undefined : !t }
+    case 'and': case 'or': {
+      const ts = c.xs.map(y => truthBig(y, path)), dominant = c.op === 'or'
+      return ts.includes(dominant) ? dominant : ts.every(t => t === !dominant) ? !dominant : undefined
+    }
+    case '<': case '<=': case '=': {
+      const parts = tupleEq(c)
+      if (parts) { const a = truthBig(parts[0], path), b = truthBig(parts[1], path); return a === false || b === false ? false : a === true && b === true ? true : undefined }
+      const cmp = comparisonBig(c, path)
+      if (!cmp) return undefined
+      const ts = cmp.when.map(lin => decideBig(lin, path))
+      return ts.includes(false) ? false : ts.every(t => t === true) ? true : undefined
+    }
+    default: return unreachable(c)
+  }
+}
+export function factsBig(c: C, path: BigPath, positive = true): BigLin[] {
+  switch (c.op) {
+    case 'flag': throw new Error('flags are inlined before the kernel sees them')
+    case 'all': return []
+    case 'not': return factsBig(c.x, path, !positive)
+    case 'and': case 'or': {
+      if ((c.op === 'and') === positive) return c.xs.flatMap(y => factsBig(y, path, positive))
+      const open = c.xs.filter(y => truthBig(y, path) !== !positive)
+      return open.length === 0 ? [bk(1n)] : open.length === 1 ? factsBig(open[0]!, path, positive) : []
+    }
+    case '<': case '<=': case '=': {
+      const parts = tupleEq(c)
+      if (parts) return factsBig(positive ? {op: 'and', xs: parts} : {op: 'or', xs: parts.map((x): C => ({op: 'not', x}))}, path, true)
+      const cmp = comparisonBig(c, path)
+      if (!cmp) return []
+      if (positive) return cmp.when
+      const open = cmp.unless.filter(cs => !cs.some(l => decideBig(l, path) === false))
+      return open.length === 0 ? [bk(1n)] : open.length === 1 ? open[0]! : []
+    }
+    default: return unreachable(c)
+  }
+}
+function termRowsBig(name: string, path: BigPath): BigLin[] {
+  const e = columnTerm(name)!, col = bv(name), out: BigLin[] = []
+  if (e.op === 'min' || e.op === 'max' || e.op === 'sub') {
+    const a = linearBig(e.a, path), b = linearBig(e.b, path)
+    if (a && b) {
+      if (e.op === 'min') out.push(bsub(col, a), bsub(col, b))
+      if (e.op === 'max') out.push(bsub(a, col), bsub(b, col))
+      if (e.op === 'sub') out.push(bsub(bsub(a, b), col), bsub(col, a))
+    }
+  }
+  if (e.op === 'if') {
+    const a = linearBig(e.then, path), b = linearBig(e.else, path), constant = (l: BigLin) => Object.entries(l).every(([k2, c]) => k2 === '1' || c === 0n)
+    if (a && b && constant(a) && constant(b)) out.push(bsub(col, badd(a, b)))
+  }
+  if (decidedBig(e, path)) { const r = linearBig(e, path); if (r) out.push(bsub(col, r), bsub(r, col)) }
+  return out
+}
+const blinOf = (text: string): BigLin => {
+  const out: BigLin = Object.create(null)
+  for (const part of splitOuter(text, ',')) if (part) { const at = part.lastIndexOf(':'); out[part.slice(0, at)] = BigInt(part.slice(at + 1)) }
+  return out
+}
+export function cellPartsBig(cell: string): {map: string, key?: BigLin, keys?: BigLin[]} {
+  const map = cell.slice(0, cell.indexOf('[')), inner = cell.slice(cell.indexOf('[') + 1, -1)
+  if (inner.startsWith('⟨') && inner.endsWith('⟩')) return {map, keys: splitOuter(inner.slice(1, -1), '|').map(blinOf)}
+  return {map, key: blinOf(inner)}
+}
+function sameKeyBig(p: {key?: BigLin, keys?: BigLin[]}, q: {key?: BigLin, keys?: BigLin[]}, path: BigPath): boolean {
+  const zero = (a: BigLin, b: BigLin) => { const d = bsub(a, b); return decideBig(d, path) === true && decideBig(bscale(d, -1n), path) === true }
+  if (p.key && q.key) return zero(p.key, q.key)
+  return !!p.keys && !!q.keys && p.keys.length === q.keys.length && p.keys.every((a, i) => zero(a, q.keys![i]!))
+}
+export function leafConstraintsBig(goal: Goal, path: BigPath): BigConstraint[] {
+  const rows: BigConstraint[] = []
+  let atom = 0
+  for (const a of path.values()) rows.push({lin: a.holds ? a.lin : badd(bk(1n), bscale(a.lin, -1n)), label: '', src: {atom: atom++}})
+  for (const [i, h] of goal.hyps.entries()) for (const lin of factsBig(h, path)) rows.push({lin, label: '', src: {fact: i}})
+  const names = new Set<string>()
+  for (const row of rows) for (const key in row.lin) if (key !== '1') names.add(key)
+  const cells = [...names].filter(isCell).map(name => ({name, ...cellPartsBig(name)}))
+  for (let i = 0; i < cells.length; i++) for (let j = i + 1; j < cells.length; j++) {
+    const p = cells[i]!, q = cells[j]!
+    if (p.map !== q.map || !sameKeyBig(p, q, path)) continue
+    rows.push({lin: bsub(bv(p.name), bv(q.name)), label: '', src: {pair: [p.name, q.name]}}, {lin: bsub(bv(q.name), bv(p.name)), label: '', src: {pair: [p.name, q.name]}})
+  }
+  const seen = new Set<string>(), todo = [...names].filter(n => n.startsWith('⟦'))
+  while (todo.length) {
+    const name = todo.pop()!
+    if (seen.has(name)) continue
+    seen.add(name)
+    for (const lin of termRowsBig(name, path)) {
+      rows.push({lin, label: '', src: {term: name}})
+      for (const key in lin) if (key !== '1') { names.add(key); if (key.startsWith('⟦') && !seen.has(key)) todo.push(key) }
+    }
+  }
+  for (const name of names) rows.push({lin: {[name]: -1n}, label: '', src: {nat: name}})
+  return rows
+}
+export function withProductsBig(rows: BigConstraint[], pairs: [number, number][], squares: BigLin[] = []): BigConstraint[] {
+  const out = [...rows]
+  for (const t of squares) { const tt = btimes(t, t); out.push(tt ? {lin: bscale(tt, -1n), label: ''} : {lin: {}, label: ''}) }
+  for (const [i, j] of pairs) {
+    const p = out[i], q = out[j], pq = p && q ? btimes(p.lin, q.lin) : undefined
+    out.push(pq ? {lin: bscale(pq, -1n), label: ''} : {lin: {}, label: ''})
+  }
+  return out
+}
+export function checkBig(goal: Goal, tree: BigTree, path: BigPath = new Map()): boolean {
+  observeCheckStep()
+  if ('leaf' in tree) return checkRefutationBig(withProductsBig(leafConstraintsBig(goal, path), tree.products ?? [], tree.squares), tree.leaf)
+  if (!bexactLin(tree.split)) return false
+  const id = bcanon(tree.split)
+  if (path.has(id) || Object.keys(tree.split).every(key => key === '1' || tree.split[key] === 0n)) return false
+  const yes = new Map(path).set(id, {lin: tree.split, holds: true}), no = new Map(path).set(id, {lin: tree.split, holds: false})
+  return checkBig(goal, tree.yes, yes) && checkBig(goal, tree.no, no)
+}
+export function checkLawsBig(m: Machine, laws: Law[], proof: {instances: Record<string, Instances>, trees: Record<string, BigTree>}): boolean {
+  return obligations(m, laws, proof.instances).every(g => { const t = own(proof.trees, g.name); return t !== undefined && checkBig(g, t) })
+}
+export function checkStepLawsBig(m: Machine, laws: Law[], stepLaws: StepLaw[], proof: {laws: {instances: Record<string, Instances>, trees: Record<string, BigTree>}, instances: Instances, perStep?: Record<string, Instances>, trees: Record<string, BigTree>}): boolean {
+  return checkLawsBig(m, laws, proof.laws) && stepLaws.every(sl => {
+    const inst = own(proof.perStep ?? {}, sl.name) ?? proof.instances, plain = plainOf(m)
+    const zone = stepZone(plain, sl.steps ?? 1)
+    return [...assumed(laws, inst), ...assumed(plain.facts ?? [], inst), ...closing(plain, lawsOnly(inst))].every(c => !mentions(c, zone))
+      && stepLawObligations(m, laws, inst, sl).every(g => { const t = own(proof.trees, g.name); return t !== undefined && checkBig(g, t) })
+  })
 }

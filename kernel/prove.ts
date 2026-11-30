@@ -12,8 +12,8 @@ import {checkWatchdog} from '../core/search-watchdog.ts'
 //   - a refutation of a split's yes side that never reads the split refutes its parent (lift), and the no side is skipped;
 //   - a hypothesis' rows and open atoms, and every term inside them, are reused from an earlier path that decided the
 //     same atoms they read (kernel.ts's reusing), so a new decision reads again only what it touches.
-import {type C, type E, type Law, type Machine, cpair, evalC, evalE, walkOnce} from '../core/machine.ts'
-import {type Lin, type Step, add, costs, env, k, refuteFast, scale, solve, sub, v, work} from '../core/solver.ts'
+import {type C, type E, type Law, type Machine, cpair, evalC, evalE, exactBigConst, walkOnce} from '../core/machine.ts'
+import {type BigConstraint, type BigLin, type BigStep, type Lin, type Step, add, badd, bk, bscale, bsub, costs, env, k, refuteFast, refuteFastBig, scale, solve, solveBig, sub, v, work} from '../core/solver.ts'
 import {checkRefutation} from '../core/check.ts'
 import {fullWork as rawFullWork} from '../core/work-meter.ts'
 import {stepWork, stepWorkProfile} from '../core/step-work.ts'
@@ -35,7 +35,7 @@ import {modelValueTerms} from './model-values.ts'
 import {proverRows} from './prover-rows.ts'
 import {type DagInterner, dagInterner, preSplitBySelector, preSplitOn, preSplitTerms} from './dag-split.ts'
 import {hasDagBlowup, hypAstInfo} from './reader.ts'
-import {type Goal, type Instances, type Liveness, type Loop, type Path, type Seen, type StepLaw, type Tree, assumed, atomOf, boundOf, canon, canonFlip, cellParts, columnTerm, decided, factorsOf, isCell, isMonomial, stepZone, check, checkLaws, checkStepLaws, historyMachine, plainOf, substC, substE, leafConstraints, leafConstraintsReusing, reusing, linear, livenessHelpful, livenessParts, strongly, loopMachine, obligations, plainKey, progressObligations, stepLawObligations, trueC, truth, unreachable, witnessesOf, withProducts} from './kernel.ts'
+import {type BigPath, type BigTree, type Goal, type Instances, type Liveness, type Loop, type Path, type Seen, type StepLaw, type Tree, assumed, atomOf, bcanon, bcanonFlip, boundOf, canon, canonFlip, cellParts, cellPartsBig, columnTerm, decideBig, decided, decidedBig, factorsOf, isCell, isMonomial, stepZone, check, checkBig, checkLaws, checkLawsBig, checkStepLaws, checkStepLawsBig, historyMachine, plainOf, substC, substE, leafConstraints, leafConstraintsBig, leafConstraintsReusing, reusing, linear, linearBig, livenessHelpful, livenessParts, strongly, loopMachine, obligations, plainKey, progressObligations, stepLawObligations, trueC, truth, truthBig, unreachable, witnessesOf, withProducts, withProductsBig} from './kernel.ts'
 
 // The atoms the path leaves open, in evaluation order: deciding any of them makes progress.
 // Linear-size hypotheses run the unmemoized traversal directly; shared DAGs whose unrolled size
@@ -2073,7 +2073,10 @@ const union = (a: Instances, b: Instances, m?: Machine): Instances => {
   return out
 }
 
-export type Report = {proven: boolean, nodes: number, leaves: number, failed?: {goal: string, stuck: string, witness?: Record<string, number>, why?: string}, checked: boolean}
+export type Report = {proven: boolean, nodes: number, leaves: number, failed?: {goal: string, stuck: string, witness?: Record<string, number>, bigWitness?: Record<string, bigint>, why?: string}, checked: boolean}
+export type BigOutcome = {tree: BigTree, nodes: number} | {stuck: 'sat' | 'unknown', witness?: Record<string, bigint>, path: BigPath, why?: string}
+export type BigProof = {instances: Record<string, Instances>, trees: Record<string, BigTree>}
+export type BigStepProof = {laws: BigProof, instances: Instances, perStep?: Record<string, Instances>, trees: Record<string, BigTree>}
 
 // --- some key: laws with a witness ---------------------------------------------------------------------------------------
 
@@ -2124,7 +2127,7 @@ function chooseWitnesses<T extends {name: string}>(items: T[], body: (t: T) => C
   return {items: resolved(true)}
 }
 
-export function proveLaws(m: Machine, laws: Law[]): Report & {laws?: Law[], machine?: Machine, ghosts?: string[], witnesses?: Record<string, string>, proof?: {instances: Record<string, Instances>, trees: Record<string, Tree>}} {
+export function proveLaws(m: Machine, laws: Law[]): Report & {laws?: Law[], machine?: Machine, ghosts?: string[], witnesses?: Record<string, string>, proof?: {instances: Record<string, Instances>, trees: Record<string, Tree>}, bigProof?: BigProof} {
   // Laws with "there exists" (core/exists.ts): proven through witnesses, as plain laws of the machine with its ghosts.
   if (someLaws(laws)) return proveSome(m, laws) as ReturnType<typeof proveLaws>
   if (!laws.some(l => someKeys(l.holds).length)) return proveLawsAsGiven(m, laws)
@@ -2274,8 +2277,8 @@ function settled(m: Machine, laws: Law[], i: number, rounds: ModelRoundPolicy, u
   if (attempt.cold.has(law.name)) attempt.fresh.set(law.name, out)
   return out
 }
-// The fast path's machines: no history, sums or "there exists" (their goals are other machines' or need witnesses).
-const fastShape = (m: Machine, laws: Law[]): boolean => !m.history && !(m.sums && Object.keys(m.sums).length) && !someLaws(laws) && !laws.some(l => someKeys(l.holds).length)
+// The fast path's machines: no history, sums, bigint or "there exists" (their goals are other machines' or need witnesses).
+const fastShape = (m: Machine, laws: Law[]): boolean => !m.history && !(m.sums && Object.keys(m.sums).length) && !someLaws(laws) && !laws.some(l => someKeys(l.holds).length) && !machineNeedsBig(m, laws)
 // How many hypotheses a law (or fact) is at these instances (kernel.ts's assumed), and its tuples' width.
 const widthOf = (l: Law): number => (l.keys?.length ? 1 + l.keys.length : 1)
 const countOf = (l: Law, inst: Instances): number => (l.forall ? Math.floor((inst[l.name]?.length ?? 0) / widthOf(l)) : 1)
@@ -2378,7 +2381,7 @@ function eprWide(g: Goal, late: () => boolean): (Outcome & {part?: Goal, core?: 
 // the tuples its proofs read, each proof widened to its goal there (else the goal grown), and the whole checked by
 // kernel.ts (checkLaws). Machines with a history, sums or "there exists": proveLaws. A search's trial proof: no cyclic
 // certificate is made.
-export function proveSetFast(m: Machine, laws: Law[]): Report & {proof?: {instances: Record<string, Instances>, trees: Record<string, Tree>}, failed?: Report['failed'] & {diagram?: Diagram}} {
+export function proveSetFast(m: Machine, laws: Law[]): Report & {proof?: {instances: Record<string, Instances>, trees: Record<string, Tree>}, bigProof?: BigProof, failed?: Report['failed'] & {diagram?: Diagram}} {
   if (env.GDP_MEMO_TRACE) { memoHits.setKey = machineKey(m); memoHits.setJson = JSON.stringify(m) }
   // (laws with "there exists": proveSome's witnesses, its whole set this fast proof over the ghosted machine)
   if (!fastShape(m, laws)) return someLaws(laws) && fastShape(m, laws.map(l => ({name: l.name, holds: l.holds}))) ? proveSome(m, laws, {whole: proveSetFast}) as ReturnType<typeof proveSetFast> : proveLaws(m, laws)
@@ -2422,11 +2425,12 @@ export function proveSetFast(m: Machine, laws: Law[]): Report & {proof?: {instan
     return out
   }))
 }
-export function proveLaw(m: Machine, laws: Law[], i: number): {proven: true} | {proven: false, goal: string, stuck: string, witness?: Record<string, number>, diagram?: Diagram, why?: string} {
+export function proveLaw(m: Machine, laws: Law[], i: number): {proven: true} | {proven: false, goal: string, stuck: string, witness?: Record<string, number>, bigWitness?: Record<string, bigint>, diagram?: Diagram, why?: string} {
   if (laws.some(l => someKeys(l.holds).length) || someLaws(laws)) {
     const r = proveLaws(m, laws)
-    return r.proven ? {proven: true} : {proven: false, goal: r.failed!.goal, stuck: r.failed!.stuck, ...(r.failed!.witness ? {witness: r.failed!.witness} : {}), ...(r.failed!.why ? {why: r.failed!.why} : {})}
+    return r.proven ? {proven: true} : {proven: false, goal: r.failed!.goal, stuck: r.failed!.stuck, ...(r.failed!.witness ? {witness: r.failed!.witness} : {}), ...(r.failed!.bigWitness ? {bigWitness: r.failed!.bigWitness} : {}), ...(r.failed!.why ? {why: r.failed!.why} : {})}
   }
+  if (machineNeedsBig(m, laws)) return proveLawBig(m, laws, i)
   // (the thinned goals too by the EPR path where the rule's keys are composed: withModels' scope, entered here; first
   // the law settled by the EPR path as decideLaw settles it, kept where it stands: a caller's verdict rests on its final
   // proof, which widens and checks; wo's "a leader has the voting quorum's votes" from its 40-law set, 0.45 s there
@@ -2632,7 +2636,8 @@ const setFirst = (m: Machine, laws: Law[]): ReturnType<typeof proveSetFast> | un
 // step law is proven too: a verdict that fails needs neither (TigerBeetle's laws spent 50 s of 67 on the laws' certificate
 // and check before a step law failed). Deferred, a certificate not made leaves the check to checkStepLaws, which reads
 // these trees again.
-function proveLawsAsGiven(m: Machine, laws: Law[], defer?: (finish: () => void) => void): Report & {proof?: {instances: Record<string, Instances>, trees: Record<string, Tree>}} {
+function proveLawsAsGiven(m: Machine, laws: Law[], defer?: (finish: () => void) => void): Report & {proof?: {instances: Record<string, Instances>, trees: Record<string, Tree>}, bigProof?: BigProof} {
+  if (machineNeedsBig(m, laws)) return proveLawsBig(m, laws)
   // Each law's two goals (start and step) get their own instances, seeded with its own keys.
   // (a machine with sums: its instances are its plain machine's, whose flags hold each sum's facts at every key)
   const pm = plainOf(m), keys = [...readKeys(pm, laws), ...witnesses(pm)], instances: Record<string, Instances> = {}
@@ -2753,7 +2758,8 @@ function proveWith(m: Machine, laws: Law[], instances: Record<string, Instances>
 // Step laws (kernel.ts's stepLawObligations): the laws proven first (they are assumed), then one goal per step law, the
 // every-key laws assumed at every key the step, the laws and the step laws read.
 type StepProof = {laws: {instances: Record<string, Instances>, trees: Record<string, Tree>}, instances: Instances, perStep?: Record<string, Instances>, trees: Record<string, Tree>}
-export function proveStepLaws(given0: Machine, given: Law[], stepLaws: StepLaw[]): Report & {laws?: Law[], machine?: Machine, stepLaws?: StepLaw[], proof?: StepProof, uncovered?: string[]} {
+export function proveStepLaws(given0: Machine, given: Law[], stepLaws: StepLaw[]): Report & {laws?: Law[], machine?: Machine, stepLaws?: StepLaw[], proof?: StepProof, bigProof?: BigStepProof, uncovered?: string[]} {
+  if (machineNeedsBig(given0, given, stepLaws)) return proveStepLawsBig(given0, given, stepLaws)
   // (plain laws: their certificate and check made only once the step laws are proven too, `ready` below; where it isn't
   // made, checkStepLaws reads their trees again)
   let finish: (() => void) | undefined
@@ -2887,7 +2893,24 @@ function proveStepLawsAsGiven(m: Machine, laws: Law[], stepLaws: StepLaw[], base
 }
 // Progress (kernel.ts's progressObligations): the laws proven first, then each goal, the every-key laws assumed at every
 // key the goals read a map at.
-export function proveProgress(m: Machine, laws: Law[], p: {name: string, when: C, then: C, request: Record<string, E>}): Report & {instances?: Instances, trees?: Record<string, Tree>, uncovered?: string} {
+export function proveProgress(m: Machine, laws: Law[], p: {name: string, when: C, then: C, request: Record<string, E>}): Report & {instances?: Instances, trees?: Record<string, Tree>, bigTrees?: Record<string, BigTree>, uncovered?: string} {
+  if (machineNeedsBig(m, laws) || goalNeedsBig({name: p.name, hyps: [p.when, p.then, ...Object.values(p.request).map((e): C => ({op: '=', a: e, b: e}))]})) {
+    const base = proveLaws(m, laws)
+    if (!base.proven || !base.checked) return {proven: false, nodes: base.nodes, leaves: base.leaves, ...(base.failed ? {failed: base.failed} : {}), checked: false}
+    const ls = base.laws ?? laws
+    const instances = instancesFor(plainOf(m), ls, inst => progressObligations(m, ls, inst, p))
+    const bigTrees: Record<string, BigTree> = {}
+    let nodes = base.nodes, leaves = base.leaves
+    for (const goal of progressObligations(m, ls, instances, p)) {
+      const out = growBig(goal)
+      if (!('tree' in out)) return stuckAtBig(goal, out, nodes, leaves)
+      bigTrees[goal.name] = out.tree
+      nodes += out.nodes
+      leaves += countLeavesBig(out.tree)
+    }
+    const checked = progressObligations(m, ls, instances, p).every(g => checkBig(g, bigTrees[g.name]!))
+    return {proven: true, nodes, leaves, checked, instances, bigTrees}
+  }
   const t0 = traceNow(), base = proveLaws(m, laws)
   if (!base.proven || !base.checked) return {proven: false, nodes: base.nodes, leaves: base.leaves, ...(base.failed ? {failed: base.failed} : {}), checked: false}
   const ls = base.laws ?? laws
@@ -3079,9 +3102,444 @@ export function factsFor(m: Machine, goal: Goal): C[] {
 
 // A goal built from its instances (an exporter's goal, shaped as its Lean twin builds it): the every-key laws, the
 // quantified flags and the facts assumed at every key it reads a map or function at, then a tree, checked.
-export function proveBuilt(m: Machine, laws: Law[], build: (inst: Instances) => Goal): {proven: boolean, instances?: Instances, goal?: Goal, tree?: Tree} {
+export function proveBuilt(m: Machine, laws: Law[], build: (inst: Instances) => Goal): {proven: boolean, instances?: Instances, goal?: Goal, tree?: Tree, bigTree?: BigTree} {
   const instances = instancesFor(m, laws, inst => [build(inst)])
-  const goal = build(instances), out = grow(goal)
+  const goal = build(instances)
+  if (m.bigint || goalNeedsBig(goal)) {
+    const out = growBig(goal)
+    if (!('tree' in out) || !checkBig(goal, out.tree)) return {proven: false}
+    return {proven: true, instances, goal, bigTree: out.tree}
+  }
+  const out = grow(goal)
   if (!('tree' in out) || !check(goal, out.tree)) return {proven: false}
   return {proven: true, instances, goal, tree: out.tree}
+}
+
+// --- BigInt prover twin (exact arbitrary-precision arithmetic, additive to the number fast path) --------------------
+
+const SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER)
+
+function exprNeedsBig(e: E, mult: bigint, seen: Map<object, bigint>): boolean {
+  const prev = seen.get(e)
+  if (prev !== undefined && prev >= mult) return false
+  seen.set(e, mult)
+  switch (e.op) {
+    case 'const': return BigInt(e.value) * mult > SAFE_BIG
+    case 'var': return mult > SAFE_BIG
+    case 'mul': {
+      const next = mult * BigInt(e.k)
+      return next > SAFE_BIG || exprNeedsBig(e.a, next, seen)
+    }
+    case 'add': {
+      const c = exactBigConst(e)
+      if (c !== undefined && c * mult > SAFE_BIG) return true
+      return exprNeedsBig(e.a, mult, seen) || exprNeedsBig(e.b, mult, seen)
+    }
+    case 'sub': case 'min': case 'max': case 'prod': case 'tup':
+      return exprNeedsBig(e.a, mult, seen) || exprNeedsBig(e.b, mult, seen)
+    case 'proj': return exprNeedsBig(e.a, mult, seen)
+    case 'get': {
+      const match = /^(?:div|mod)\$(\d+)$/.exec(e.map)
+      if (match && BigInt(match[1]!) > SAFE_BIG) return true
+      return exprNeedsBig(e.key, 1n, seen)
+    }
+    case 'if': return condNeedsBig(e.c, seen) || exprNeedsBig(e.then, mult, seen) || exprNeedsBig(e.else, mult, seen)
+    default: return unreachable(e)
+  }
+}
+
+function condNeedsBig(c: C, seen: Map<object, bigint>): boolean {
+  if (seen.has(c)) return false
+  seen.set(c, 1n)
+  switch (c.op) {
+    case 'flag': return false
+    case 'all': return condNeedsBig(c.c, seen)
+    case 'not': return condNeedsBig(c.x, seen)
+    case 'and': case 'or': return c.xs.some(x => condNeedsBig(x, seen))
+    case '<': case '<=': case '=': return exprNeedsBig(c.a, 1n, seen) || exprNeedsBig(c.b, 1n, seen)
+    default: return unreachable(c)
+  }
+}
+
+export function goalNeedsBig(goal: Goal): boolean {
+  const seen = new Map<object, bigint>()
+  return goal.hyps.some(h => condNeedsBig(h, seen))
+}
+
+export function machineNeedsBig(m: Machine, laws: Law[], stepLaws: StepLaw[] = []): boolean {
+  if (m.bigint) return true
+  const seen = new Map<object, bigint>()
+  if (m.pre && condNeedsBig(m.pre, seen)) return true
+  if (m.assume && condNeedsBig(m.assume, seen)) return true
+  for (const e of Object.values(m.state)) if (exprNeedsBig(e, 1n, seen)) return true
+  for (const e of Object.values(m.step.state ?? {})) if (exprNeedsBig(e, 1n, seen)) return true
+  for (const w of Object.values(m.step.maps ?? {})) {
+    if ('each' in w) { if (exprNeedsBig(w.value, 1n, seen)) return true }
+    else if (exprNeedsBig(w.key, 1n, seen) || exprNeedsBig(w.value, 1n, seen)) return true
+  }
+  for (const fc of Object.values(m.step.flags ?? {})) if (condNeedsBig(fc, seen)) return true
+  for (const f of m.facts ?? []) if (condNeedsBig(f.holds, seen)) return true
+  for (const l of laws) if (condNeedsBig(l.holds, seen)) return true
+  for (const sl of stepLaws) {
+    if (condNeedsBig(sl.then, seen)) return true
+    const ws = sl.when === undefined ? [] : Array.isArray(sl.when) ? sl.when : [sl.when]
+    if (ws.some(w => condNeedsBig(w, seen))) return true
+  }
+  return false
+}
+
+export const countLeavesBig = (t: BigTree): number => ('leaf' in t ? 1 : countLeavesBig(t.yes) + countLeavesBig(t.no))
+
+function openEBig(e: E, path: BigPath, out: BigLin[], seen: Set<object>): void {
+  if (e.op === 'var' || e.op === 'const' || seen.has(e)) return
+  seen.add(e)
+  switch (e.op) {
+    case 'mul': return openEBig(e.a, path, out, seen)
+    case 'prod': case 'tup': return (openEBig(e.a, path, out, seen), openEBig(e.b, path, out, seen))
+    case 'get': return openEBig(e.key, path, out, seen)
+    case 'proj': return openEBig(e.a.op === 'tup' ? (e.k === 0 ? e.a.a : e.a.b) : e.a, path, out, seen)
+    case 'if': {
+      const t = truthBig(e.c, path)
+      if (t === undefined) openCBig(e.c, path, out, seen)
+      else openEBig(t ? e.then : e.else, path, out, seen)
+      return
+    }
+    case 'add': return (openEBig(e.a, path, out, seen), openEBig(e.b, path, out, seen))
+    case 'sub': case 'min': case 'max': {
+      openEBig(e.a, path, out, seen); openEBig(e.b, path, out, seen)
+      const a = linearBig(e.a, path), b = linearBig(e.b, path)
+      if (a && b && !decidedBig(e, path)) out.push(e.op === 'sub' ? bsub(b, a) : bsub(a, b))
+      return
+    }
+    default: return unreachable(e)
+  }
+}
+
+function openCBig(c: C, path: BigPath, out: BigLin[], seen: Set<object>): void {
+  if (c.op === 'flag' || c.op === 'all' || seen.has(c)) return
+  seen.add(c)
+  if (truthBig(c, path) !== undefined) return
+  if (c.op === 'not') return openCBig(c.x, path, out, seen)
+  if (c.op === 'and' || c.op === 'or') return c.xs.forEach(y => openCBig(y, path, out, seen))
+  if (c.op === '=' && c.a.op === 'tup' && c.b.op === 'tup') {
+    openCBig({op: '=', a: c.a.a, b: c.b.a}, path, out, seen)
+    openCBig({op: '=', a: c.a.b, b: c.b.b}, path, out, seen)
+    return
+  }
+  const a = linearBig(c.a, path), b = linearBig(c.b, path), own: BigLin[] = []
+  if (a && b) {
+    const d = bsub(a, b)
+    if (c.op === '<=') own.push(d)
+    else if (c.op === '<') own.push(badd(d, bk(1n)))
+    else own.push(d, bscale(d, -1n))
+  }
+  openEBig(c.a, path, out, seen); openEBig(c.b, path, out, seen)
+  for (const x of own) out.push(x)
+}
+
+function openHBig(c: C, path: BigPath, out: BigLin[], positive: boolean, seen: {p: Set<object>, n: Set<object>, t: Set<object>}): void {
+  const bag = positive ? seen.p : seen.n
+  if (bag.has(c)) return
+  bag.add(c)
+  if (c.op === 'not') return openHBig(c.x, path, out, !positive, seen)
+  if ((c.op === 'and' && positive) || (c.op === 'or' && !positive)) return c.xs.forEach(y => openHBig(y, path, out, positive, seen))
+  if (c.op === 'and' || c.op === 'or') {
+    if (truthBig(c, path) !== undefined) return
+    const open = c.xs.filter(y => truthBig(y, path) !== !positive)
+    if (open.length === 1) openHBig(open[0]!, path, out, positive, seen)
+    else openCBig(c, path, out, seen.t)
+    return
+  }
+  if (c.op === 'flag' || c.op === 'all') return
+  if (c.op === '=' && c.a.op === 'tup' && c.b.op === 'tup') {
+    const parts: C[] = [{op: '=', a: c.a.a, b: c.b.a}, {op: '=', a: c.a.b, b: c.b.b}]
+    return openHBig(positive ? {op: 'and', xs: parts} : {op: 'or', xs: parts.map((x): C => ({op: 'not', x}))}, path, out, true, seen)
+  }
+  const before = out.length
+  openEBig(c.a, path, out, seen.t); openEBig(c.b, path, out, seen.t)
+  if (out.length === before && !positive && c.op === '=' && truthBig(c, path) === undefined) openCBig(c, path, out, seen.t)
+}
+
+function openCellsBig(rows: {lin: BigLin}[], path: BigPath): BigLin[] {
+  const seen = new Set<string>(), names: string[] = []
+  for (const r of rows) for (const n in r.lin) if (!seen.has(n)) { seen.add(n); if (isCell(n)) names.push(n) }
+  const out: BigLin[] = []
+  const cs = names.map(cellPartsBig)
+  for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) {
+    const ci = cs[i]!, cj = cs[j]!
+    if (ci.map !== cj.map) continue
+    if (ci.keys || cj.keys) {
+      if (!ci.keys || !cj.keys || ci.keys.length !== cj.keys.length) continue
+      for (let t = 0; t < ci.keys.length; t++) {
+        const d = bsub(ci.keys[t]!, cj.keys[t]!), neg = bscale(d, -1n)
+        const x = decideBig(d, path), y = decideBig(neg, path)
+        if (x === undefined) { out.push(d); break }
+        if (x === true && y === undefined) { out.push(neg); break }
+        if (!(x && y)) break
+      }
+      continue
+    }
+    const d = bsub(ci.key!, cj.key!), neg = bscale(d, -1n)
+    const a = decideBig(d, path), b = decideBig(neg, path)
+    if (a === undefined) out.push(d)
+    else if (a === true && b === undefined) out.push(neg)
+  }
+  return out
+}
+
+function openAtBig(goal: Goal, path: BigPath, rows: {lin: BigLin}[]): BigLin[] {
+  const open: BigLin[] = [], hyps = goal.hyps, last = hyps.length - 1
+  const seen = {p: new Set<object>(), n: new Set<object>(), t: new Set<object>()}
+  if (last >= 0) openHBig(hyps[last]!, path, open, true, seen)
+  const near = nearOf(goal)
+  for (let i = 0; i < last; i++) if (near[i]) openHBig(hyps[i]!, path, open, true, seen)
+  for (let i = 0; i < last; i++) if (!near[i]) openHBig(hyps[i]!, path, open, true, seen)
+  for (const x of openCellsBig(rows, path)) open.push(x)
+  const uniq: BigLin[] = [], ids = new Set<string>()
+  for (const a of open) {
+    if (decideBig(a, path) !== undefined) continue
+    const id = bcanon(a)
+    if (!ids.has(id)) { ids.add(id); uniq.push(a) }
+  }
+  return uniq
+}
+
+function squareFormsBig(rows: {lin: BigLin}[]): BigLin[] {
+  const monos = [...new Set(rows.flatMap(r => Object.keys(r.lin).filter(isMonomial)))].sort((a, b) => factorsOf(a).length - factorsOf(b).length)
+  const out = new Map<string, BigLin>()
+  const name = (fs: string[]) => [...fs].sort().join('*')
+  const halves = (fs: string[]) => {
+    const pick = (from: number, chosen: number[]): void => {
+      if (chosen.length === fs.length / 2) {
+        const u = name(chosen.map(i => fs[i]!)), w = name(fs.filter((_, i) => !chosen.includes(i)))
+        if (u < w) { const t: BigLin = {[u]: 1n, [w]: -1n}; out.set(bcanon(t), t) }
+        return
+      }
+      for (let i = from; i < fs.length; i++) pick(i + 1, [...chosen, i])
+    }
+    pick(0, [])
+  }
+  for (const m of monos) {
+    const fs = factorsOf(m)
+    if (fs.length > 6) continue
+    if (fs.length % 2 === 0) halves(fs)
+    else for (let i = 0; i < fs.length; i++) halves(fs.filter((_, j) => j !== i))
+    if (out.size >= 64) break
+  }
+  return [...out.values()].slice(0, 64)
+}
+
+function liftBig(goal: Goal, tree: BigTree, from: BigPath, to: BigPath): BigTree | undefined {
+  const own = to.size
+  const reads = (t: BigTree): boolean => ('leaf' in t ? t.leaf.some(st => st.kind === 'input' && st.index === own) || (t.products ?? []).some(([i, j]) => i === own || j === own) : reads(t.yes) || reads(t.no))
+  if (reads(tree)) return undefined
+  const go = (t: BigTree, a: BigPath, b: BigPath): BigTree | undefined => {
+    if (!('leaf' in t)) {
+      const sid = bcanon(t.split)
+      if (b.has(sid) || b.has(bcanonFlip(t.split))) return undefined
+      const yes = go(t.yes, new Map(a).set(sid, {lin: t.split, holds: true}), new Map(b).set(sid, {lin: t.split, holds: true}))
+      const no = yes && go(t.no, new Map(a).set(sid, {lin: t.split, holds: false}), new Map(b).set(sid, {lin: t.split, holds: false}))
+      return yes && no ? {split: t.split, yes, no} : undefined
+    }
+    const ra = leafConstraintsBig(goal, a), rb = leafConstraintsBig(goal, b), at = new Map<string, number>()
+    rb.forEach((r, i) => { const key = bcanon(r.lin); if (!at.has(key)) at.set(key, i) })
+    const map = (i: number) => (i < ra.length ? at.get(bcanon(ra[i]!.lin)) : undefined)
+    const leaf: BigStep[] = []
+    for (const st of t.leaf) {
+      if (st.kind !== 'input') { leaf.push(st); continue }
+      const j = map(st.index)
+      if (j === undefined) return undefined
+      leaf.push({...st, index: j})
+    }
+    const products: [number, number][] = []
+    for (const [i, j] of t.products ?? []) { const pi = map(i), pj = map(j); if (pi === undefined || pj === undefined) return undefined; products.push([pi, pj]) }
+    return {leaf, ...(t.products ? {products} : {}), ...(t.squares ? {squares: t.squares} : {})}
+  }
+  return go(tree, from, to)
+}
+
+function productPairsBig(rows: BigConstraint[]): [number, number][] {
+  const monos = new Set<string>()
+  for (const r of rows) for (const k in r.lin) if (isMonomial(k)) monos.add(k)
+  if (!monos.size) return []
+  const factorOf = new Set<string>()
+  for (const m of monos) for (const f of factorsOf(m)) factorOf.add(f)
+  const cand: number[] = []
+  for (let i = 0; i < rows.length; i++) {
+    const ks = Object.keys(rows[i]!.lin).filter(k => k !== '1')
+    if (ks.length > 0 && ks.length <= 3 && ks.every(k => factorOf.has(k))) cand.push(i)
+    if (cand.length >= 24) break
+  }
+  const pairs: [number, number][] = []
+  for (let a = 0; a < cand.length; a++) for (let b = a; b < cand.length; b++) {
+    pairs.push([cand[a]!, cand[b]!])
+    if (pairs.length >= 64) return pairs
+  }
+  return pairs
+}
+
+export function growBig(goal: Goal, path: BigPath = new Map(), budget?: {nodes: number, until?: number}): BigOutcome {
+  if (pastWall()) return {stuck: 'unknown', path, why: outOfBudget(goal, 'time', path.size)}
+  if (!budget) {
+    const ms = Math.max(20_000, 1_000 * goal.hyps.length)
+    budget = {nodes: 0, until: clock() + ms}
+  }
+  const until = withinDeadline(budget.until ?? Infinity)
+  const go = (p: BigPath): BigOutcome => {
+    if (budget!.nodes >= 200_000) return {stuck: 'unknown', path: p, why: outOfBudget(goal, 'nodes', p.size)}
+    if (late(until)) return {stuck: 'unknown', path: p, why: outOfBudget(goal, 'time', p.size)}
+    budget!.nodes++
+    const rows = leafConstraintsBig(goal, p)
+    const fast = refuteFastBig(rows)
+    if (fast && fast.kind === 'refuted') return {tree: {leaf: fast.steps}, nodes: 1}
+    const open = openAtBig(goal, p, rows)
+    if (open.length) {
+      const quick = solveBig(rows, 200)
+      if (quick.kind === 'refuted') return {tree: {leaf: quick.steps}, nodes: 1}
+      const split = open[0]!
+      const id = bcanon(split)
+      const pYes = new Map(p).set(id, {lin: split, holds: true})
+      const yes = go(pYes)
+      if (!('tree' in yes)) return yes
+      const lifted = liftBig(goal, yes.tree, pYes, p)
+      if (lifted) return {tree: lifted, nodes: yes.nodes}
+      const pNo = new Map(p).set(id, {lin: split, holds: false})
+      const no = go(pNo)
+      if (!('tree' in no)) return no
+      return {tree: {split, yes: yes.tree, no: no.tree}, nodes: 1 + yes.nodes + no.nodes}
+    }
+    const verdict = solveBig(rows)
+    if (verdict.kind === 'refuted') return {tree: {leaf: verdict.steps}, nodes: 1}
+    if (verdict.kind === 'sat') {
+      const squares = squareFormsBig(rows), pairs = productPairsBig(rows)
+      if (squares.length || pairs.length) {
+        const ext = withProductsBig(rows, pairs, squares)
+        const v2 = solveBig(ext)
+        if (v2.kind === 'refuted') return {tree: {leaf: v2.steps, ...(pairs.length ? {products: pairs} : {}), ...(squares.length ? {squares} : {})}, nodes: 1}
+      }
+      return {stuck: 'sat', witness: verdict.witness, path: p}
+    }
+    return {stuck: 'unknown', path: p}
+  }
+  return go(path)
+}
+
+function safeWitness(w?: Record<string, bigint>): Record<string, number> | undefined {
+  if (!w) return undefined
+  const out: Record<string, number> = {}
+  for (const [key, val] of Object.entries(w)) {
+    if (val < -SAFE_BIG || val > SAFE_BIG) return undefined
+    out[key] = Number(val)
+  }
+  return out
+}
+
+const stuckAtBig = (goal: Goal, out: Extract<BigOutcome, {stuck: unknown}>, nodes: number, leaves: number): Report => {
+  const numW = safeWitness(out.witness)
+  return {
+    proven: false, nodes, leaves, checked: false,
+    failed: {
+      goal: goal.name, stuck: out.stuck,
+      ...(numW ? {witness: numW} : {}),
+      ...(out.witness ? {bigWitness: out.witness} : {}),
+      ...(out.why ? {why: out.why} : {}),
+    },
+  }
+}
+
+export function proveLawBig(m: Machine, laws: Law[], i: number): {proven: true} | {proven: false, goal: string, stuck: string, witness?: Record<string, number>, bigWitness?: Record<string, bigint>, why?: string} {
+  const law = laws[i]!, pm = plainOf(m), full = lawInstances(m, laws, i)
+  const few = triggered(pm, laws, full, i2 => obligations(m, laws, {[law.name]: i2}, i), law.forall ? [`${law.forall}#`] : [])
+  for (const inst of sameInstances(few, full) ? [full] : [few, full]) {
+    let failed: Extract<BigOutcome, {stuck: unknown}> | undefined, failedGoal: Goal | undefined
+    for (const goal of obligations(m, laws, {[law.name]: inst}, i)) {
+      const o = growBig(goal)
+      if (!('tree' in o)) { failed = o; failedGoal = goal; break }
+    }
+    if (!failed) return {proven: true}
+    if (inst !== full && !(failed.stuck === 'unknown' && ranOut())) continue
+    const numW = safeWitness(failed.witness)
+    return {proven: false, goal: failedGoal!.name, stuck: failed.stuck, ...(numW ? {witness: numW} : {}), ...(failed.witness ? {bigWitness: failed.witness} : {}), ...(failed.why ? {why: failed.why} : {})}
+  }
+  return {proven: true}
+}
+
+export function proveLawsBig(m: Machine, laws: Law[]): Report & {bigProof?: BigProof} {
+  const pm = plainOf(m), keys = [...readKeys(pm, laws), ...witnesses(pm)], instances: Record<string, Instances> = {}
+  laws.forEach((law, i) => {
+    instances[law.name] = instancesFor(pm, laws, inst => obligations(m, laws, {...instances, [law.name]: inst}, i), {
+      seed: [...keys, ...(law.forall ? [{op: 'var', name: `${law.forall}#`} as E] : []), ...(law.keys ?? []).map((name): E => ({op: 'var', name}))],
+      focus: [...(law.forall ? [`${law.forall}#`] : []), ...(law.keys ?? [])],
+    })
+  })
+  const trees: Record<string, BigTree> = {}, fulls = {...instances}
+  let nodes = 0, leaves = 0
+  for (const [i, law] of laws.entries()) {
+    const full = instances[law.name]!, focus = law.forall ? [`${law.forall}#`] : []
+    const few = triggered(pm, laws, full, inst => obligations(m, laws, {...instances, [law.name]: inst}, i), focus)
+    for (const inst of sameInstances(few, full) ? [full] : [few, full]) {
+      const done: Record<string, BigTree> = {}
+      let n = 0, lv = 0, failed: Extract<BigOutcome, {stuck: unknown}> | undefined, failedGoal: Goal | undefined
+      for (const goal of obligations(m, laws, {...instances, [law.name]: inst}, i)) {
+        const o = growBig(goal)
+        if (!('tree' in o)) { failed = o; failedGoal = goal; break }
+        done[goal.name] = o.tree; n += o.nodes; lv += countLeavesBig(o.tree)
+      }
+      instances[law.name] = inst
+      if (inst === full) fulls[law.name] = inst
+      if (failed && inst !== full && !(failed.stuck === 'unknown' && ranOut())) continue
+      if (failed) return stuckAtBig(failedGoal!, failed, nodes, leaves)
+      Object.assign(trees, done); nodes += n; leaves += lv
+      break
+    }
+  }
+  for (const goal of obligations(m, laws, instances)) {
+    if (trees[goal.name]) continue
+    const out = growBig(goal)
+    if (!('tree' in out)) return stuckAtBig(goal, out, nodes, leaves)
+    trees[goal.name] = out.tree
+    nodes += out.nodes
+    leaves += countLeavesBig(out.tree)
+  }
+  const bigProof: BigProof = {instances, trees}
+  return {proven: true, nodes, leaves, checked: checkLawsBig(m, laws, bigProof), bigProof}
+}
+
+export function proveStepLawsBig(given0: Machine, given: Law[], stepLaws: StepLaw[]): Report & {laws?: Law[], machine?: Machine, stepLaws?: StepLaw[], bigProof?: BigStepProof} {
+  const base = proveLaws(given0, given)
+  if (!base.proven || !base.bigProof) return {proven: false, nodes: base.nodes, leaves: base.leaves, ...(base.failed ? {failed: base.failed} : {}), checked: false}
+  const laws = base.laws ?? given
+  const m = base.machine ?? given0, mx = base.machine ? {machine: base.machine} : {}
+  const runSteps = (sls: StepLaw[]): Report & {bigProof?: BigStepProof} => {
+    const plain = plainOf(m), perStep: Record<string, Instances> = {}, at = stepLawInstances(m, laws)
+    for (const sl of sls) perStep[sl.name] = at(sl)
+    const instances = perStep[sls[0]?.name ?? ''] ?? {}
+    const trees: Record<string, BigTree> = {}
+    let nodes = base.nodes, leaves = base.leaves
+    for (const sl of sls) for (const goal of stepLawObligations(m, laws, perStep[sl.name] ?? instances, sl)) {
+      const full = perStep[sl.name] ?? instances
+      const few = triggered(plain, laws, full, inst => stepLawObligations(m, laws, inst, sl), [sl.forall, ...(sl.keys ?? [])].flatMap(k => (k ? [k] : [])))
+      let out = sameInstances(few, full) ? growBig(goal) : growBig(stepLawObligations(m, laws, few, sl).find(g => g.name === goal.name) ?? goal)
+      if ('tree' in out && !sameInstances(few, full)) perStep[sl.name] = few
+      else if (!sameInstances(few, full)) out = growBig(goal)
+      if (!('tree' in out)) for (const kept of keptAcross(plain, laws, perStep[sl.name] ?? instances, ownKeys(plain, sl), sl.steps ?? 1)) {
+        const again = growBig(stepLawObligations(m, laws, kept, sl)[0]!)
+        if ('tree' in again) { out = again; perStep[sl.name] = kept; break }
+      }
+      if (!('tree' in out)) return stuckAtBig(goal, out, nodes, leaves)
+      trees[goal.name] = out.tree
+      nodes += out.nodes
+      leaves += countLeavesBig(out.tree)
+    }
+    const bigProof: BigStepProof = {laws: base.bigProof!, instances, ...(Object.keys(perStep).length ? {perStep} : {}), trees}
+    return {proven: true, nodes, leaves, checked: checkStepLawsBig(m, laws, sls, bigProof), bigProof}
+  }
+  if (stepLaws.some(sl => someKeys(sl.then).length)) {
+    const plain = plainOf(m), after = Object.keys(plain.state).map(n => `${n}'`)
+    const out = chooseWitnesses(stepLaws, sl => sl.then, sl => [...(sl.forall ? [sl.forall] : []), ...plain.inputs, ...after], plain,
+      sls => sls.every(sl => { const r = runSteps([sl]); return r.proven && r.checked }), (sl, then) => ({...sl, then}))
+    if ('stuck' in out) return {proven: false, nodes: base.nodes, leaves: base.leaves, failed: {goal: 'witnesses', stuck: out.stuck}, checked: false}
+    return {...runSteps(out.items), ...(base.laws ? {laws} : {}), ...mx, stepLaws: out.items}
+  }
+  return {...runSteps(stepLaws), ...(base.laws ? {laws} : {}), ...mx}
 }

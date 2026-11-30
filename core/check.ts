@@ -12,7 +12,7 @@
 // float past 2^53 would let a row of a true constraint read as a false one).
 // A witness satisfies its constraints when every one of them evaluates to at most 0 at it, every value, product and
 // partial sum a safe integer (else it is not taken: a rounded sum may read a positive row as 0).
-import type {Constraint, Lin, Step} from './solver.ts'
+import type {BigConstraint, BigLin, BigStep, Constraint, Lin, Step} from './solver.ts'
 import {observeCheckStep, observeTableCells} from './meter.ts'
 
 const vars = (lin: Lin) => Object.keys(lin).filter(key => (observeTableCells(), key !== '1'))
@@ -59,5 +59,54 @@ export function checkWitness(constraints: Constraint[], witness: Record<string, 
       sum += term
     }
     return sum <= 0
+  })
+}
+
+// Arbitrary-precision bigint twin of checkRefutation / checkWitness (Cert.lean's Int arithmetic without the 2^53 bound).
+const bvars = (lin: BigLin) => Object.keys(lin).filter(key => (observeTableCells(), key !== '1'))
+const bexact = (lin: BigLin) => Object.values(lin).every(c => (observeTableCells(), typeof c === 'bigint'))
+const bceilDiv = (a: bigint, b: bigint): bigint => (a >= 0n ? (a + b - 1n) / b : -((-a) / b))
+
+export function checkRefutationBig(constraints: BigConstraint[], steps: BigStep[], integral = true): boolean {
+  const rows: BigLin[] = [], strict: boolean[] = []
+  for (const [i, s] of steps.entries()) {
+    observeCheckStep()
+    if (s.kind === 'input') {
+      if (!(Number.isInteger(s.index) && s.index >= 0 && s.index < constraints.length)) return false
+      const c = constraints[s.index]!
+      if (!bexact(c.lin)) return false
+      rows.push(c.lin); strict.push(!integral && c.strict === true)
+    } else if (s.kind === 'combine') {
+      if (!(Number.isInteger(s.a) && Number.isInteger(s.b) && s.a >= 0 && s.b >= 0 && s.a < i && s.b < i && typeof s.ma === 'bigint' && typeof s.mb === 'bigint' && s.ma > 0n && s.mb > 0n)) return false
+      const out: BigLin = Object.create(null)
+      for (const [lin, m] of [[rows[s.a]!, s.ma], [rows[s.b]!, s.mb]] as const) {
+        for (const [key, c] of Object.entries(lin)) { observeTableCells(); out[key] = (out[key] ?? 0n) + m * c }
+      }
+      rows.push(out); strict.push(strict[s.a]! || strict[s.b]!)
+    } else {
+      if (!integral) return false
+      const row = Number.isInteger(s.of) && s.of >= 0 && s.of < i ? rows[s.of] : undefined
+      if (!(row !== undefined && typeof s.g === 'bigint' && s.g > 0n && bvars(row).every(key => row[key]! % s.g === 0n))) return false
+      const out: BigLin = Object.create(null)
+      for (const key of bvars(row)) out[key] = row[key]! / s.g
+      out['1'] = bceilDiv(row['1'] ?? 0n, s.g)
+      rows.push(out); strict.push(false)
+    }
+  }
+  const last = rows.at(-1), constant = last?.['1'] ?? 0n
+  return last !== undefined && bvars(last).every(key => last[key] === 0n) && (constant > 0n || (strict.at(-1)! && constant >= 0n))
+}
+
+export function checkWitnessBig(constraints: BigConstraint[], witness: Record<string, bigint>): boolean {
+  return constraints.every(c => {
+    observeCheckStep()
+    let sum = 0n
+    for (const [key, a] of Object.entries(c.lin)) {
+      observeTableCells()
+      const value = key === '1' ? 1n : Object.hasOwn(witness, key) ? witness[key] : undefined
+      if (typeof a !== 'bigint' || typeof value !== 'bigint') return false
+      sum += a * value
+    }
+    return sum <= 0n
   })
 }

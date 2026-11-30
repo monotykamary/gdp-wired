@@ -3,7 +3,7 @@
 // and safe-int `$x` checks in `core/machine.ts`; typed named fields, signed cancellation, and CSE in `core/emit.ts`).
 import {type QC, type QE, unreachable} from '../kernel/kernel.ts'
 import type {C, E, Machine} from './machine.ts'
-import {DEC_ROUND_HELPER_LINES} from './decimal-round.ts'
+import {DEC_BIG_HELPER_LINES, DEC_ROUND_BIG_HELPER_LINES, DEC_ROUND_HELPER_LINES, FMT_DEC_BIG_HELPER_LINES} from './decimal-round.ts'
 import {q} from './q.ts'
 
 // Compile-time exhaustive op and machine-part tables: adding any new AST op or Machine field fails `tsc` here until
@@ -24,7 +24,7 @@ const QC_OP_TABLE: Record<QC['op'], true> = {
 const MACHINE_PART_TABLE: Record<keyof Machine, true> = {
   name: true, params: true, inputs: true, state: true, maps: true, inputMaps: true,
   step: true, pre: true, assume: true, primitiveFailure: true, history: true,
-  sums: true, counts: true, leasts: true, fns: true, facts: true, relations: true,
+  sums: true, counts: true, leasts: true, fns: true, facts: true, relations: true, bigint: true,
 }
 export const E_OPS = Object.keys(E_OP_TABLE) as readonly E['op'][]
 export const C_OPS = Object.keys(C_OP_TABLE) as readonly C['op'][]
@@ -46,28 +46,31 @@ export type ExprHooks = {
   readonly onCmp?: (op: '<' | '<=' | '=', a: E, b: E, negated: boolean, printE: (e: E) => string) => string
   readonly onNot?: (x: C, printC: (c: C) => string) => string
   readonly simplifyBool?: boolean
+  readonly bigint?: boolean
+  readonly onBigHelper?: (name: 'bsub' | 'bmin' | 'bmax') => void
 }
 
 export function createPrinter(hooks: ExprHooks): {printE: (e: E) => string, printC: (c: C) => string} {
   const wrap = hooks.wrapArith ?? ((expr: string) => `(${expr})`)
+  const big = hooks.bigint === true
 
   const printE = (e: E): string => {
     const pre = hooks.preExpr?.(e)
     if (pre !== undefined) return pre
     switch (e.op) {
-      case 'const': return String(e.value)
+      case 'const': return big ? `${e.value}n` : String(e.value)
       case 'var': return hooks.onVar(e.name)
       case 'add': return hooks.onAdd ? hooks.onAdd(e.a, e.b, printE) : wrap(`${printE(e.a)} + ${printE(e.b)}`)
-      case 'sub': return `Math.max(0, ${printE(e.a)} - ${printE(e.b)})`
+      case 'sub': return big ? (hooks.onBigHelper?.('bsub'), `$bsub(${printE(e.a)}, ${printE(e.b)})`) : `Math.max(0, ${printE(e.a)} - ${printE(e.b)})`
       case 'mul':
         if (hooks.simplifyMul) {
-          if (e.k === 0) return '0'
+          if (e.k === 0) return big ? '0n' : '0'
           if (e.k === 1) return printE(e.a)
         }
-        return wrap(`${e.k} * ${printE(e.a)}`)
+        return wrap(`${big ? `${e.k}n` : e.k} * ${printE(e.a)}`)
       case 'prod': return wrap(`${printE(e.a)} * ${printE(e.b)}`)
-      case 'min': return `Math.min(${printE(e.a)}, ${printE(e.b)})`
-      case 'max': return `Math.max(${printE(e.a)}, ${printE(e.b)})`
+      case 'min': return big ? (hooks.onBigHelper?.('bmin'), `$bmin(${printE(e.a)}, ${printE(e.b)})`) : `Math.min(${printE(e.a)}, ${printE(e.b)})`
+      case 'max': return big ? (hooks.onBigHelper?.('bmax'), `$bmax(${printE(e.a)}, ${printE(e.b)})`) : `Math.max(${printE(e.a)}, ${printE(e.b)})`
       case 'if': return `(${printC(e.c)} ? ${printE(e.then)} : ${printE(e.else)})`
       case 'tup': return hooks.onPair ? hooks.onPair(printE(e.a), printE(e.b)) : `$p(${printE(e.a)}, ${printE(e.b)})`
       case 'proj': return hooks.onProj ? hooks.onProj(printE(e.a), e.k) : `$u(${printE(e.a)})[${e.k}]`
@@ -166,6 +169,12 @@ const CANTOR_TRI = (v: string) => `(${v} % 2 === 0 ? (${v} / 2) * (${v} + 1) : $
 // The runtime's helpers for `compileJsMode`: a compiled module declares only the ones it calls (transitively).
 export const JS_RUNTIME: [string, string][] = [
   ['$n', `function $n(v, what) { if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) throw new RangeError(what + ' must be a natural below 2^53, not ' + v); return v; }`],
+  ['$bn', `function $bn(v, what) { if (typeof v === 'bigint') { if (v < 0n) throw new RangeError(what + ' must be a natural, not ' + v); return v; } if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) return BigInt(v); throw new RangeError(what + ' must be a natural, not ' + v); }`],
+  ['$bk', `function $bk(v, what) { if (typeof v === 'bigint') { if (v < 0n || v > 9007199254740991n) throw new RangeError(what + ' passed 2^53 - 1, not ' + v); return Number(v); } return $n(v, what); }`],
+  ['$bsub', `function $bsub(a, b) { return a > b ? a - b : 0n; }`],
+  ['$bmin', `function $bmin(a, b) { return a < b ? a : b; }`],
+  ['$bmax', `function $bmax(a, b) { return a > b ? a : b; }`],
+  ['$bm', `function $bm(v, what) { if (!(v instanceof Map)) throw new RangeError(what + ' must be a Map of naturals'); const out = new Map(); for (const [key, x] of v) out.set($bk(key, 'a key of ' + what), $bn(x, 'a cell of ' + what)); return out; }`],
   ['$x', `function $x(v) { if (v > 9007199254740991) throw new RangeError('a value passed 2^53 - 1, past which the proofs over the naturals no longer describe the run'); return v; }`],
   ['$p', `function $p(a, b) { const s = a + b, v = ${CANTOR_TRI('s')} + b; if (!Number.isSafeInteger(v)) throw new RangeError('a tuple key passed 2^53 - 1, past which the proofs over the naturals no longer describe the run'); return v; }`],
   ['$u', `function $u(z) { const tri = t => ${CANTOR_TRI('t')}; let s = Math.floor((Math.sqrt(8 * z + 1) - 1) / 2); while (s > 0 && tri(s) > z) s--; while (tri(s + 1) <= z) s++; const b = z - tri(s); return [s - b, b]; }`],
@@ -207,6 +216,12 @@ export type EmitHelper =
   | 'cunpair'
   | 'dec'
   | 'decRound'
+  | 'decBig'
+  | 'decRoundBig'
+  | 'fmtDecBig'
+  | 'bsub'
+  | 'bmin'
+  | 'bmax'
   | 'idx'
   | 'unique'
   | 'partsOf'
@@ -248,6 +263,24 @@ export function renderTypedHelpers(rawHelpers: ReadonlySet<EmitHelper>): string[
   }
   if (helpers.has('decRound')) {
     out.push(...DEC_ROUND_HELPER_LINES)
+  }
+  if (helpers.has('decBig')) {
+    out.push(...DEC_BIG_HELPER_LINES)
+  }
+  if (helpers.has('decRoundBig')) {
+    out.push(...DEC_ROUND_BIG_HELPER_LINES)
+  }
+  if (helpers.has('fmtDecBig')) {
+    out.push(...FMT_DEC_BIG_HELPER_LINES)
+  }
+  if (helpers.has('bsub')) {
+    out.push('function $bsub(a: bigint, b: bigint): bigint { return a > b ? a - b : 0n }')
+  }
+  if (helpers.has('bmin')) {
+    out.push('function $bmin(a: bigint, b: bigint): bigint { return a < b ? a : b }')
+  }
+  if (helpers.has('bmax')) {
+    out.push('function $bmax(a: bigint, b: bigint): bigint { return a > b ? a : b }')
   }
   if (helpers.has('glob')) {
     out.push(

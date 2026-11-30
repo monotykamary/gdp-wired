@@ -7,6 +7,8 @@ import {expect, test} from 'bun:test'
 import {Choice, Decimal, Int, bool, lit, maybe, decimal, fun, globMatch, int, intern, interned, nat, oneOf, proveDecision, proveRule, proveSteps, rule, str, when, yes} from './dsl.ts'
 import {checkCase, decisionCase, machineCase} from '../examples/harness.ts'
 import {toLean} from '../lean-kernel/emit.ts'
+import {toTla} from './tla.ts'
+import {FormatError, encMachine} from '../interchange/format.ts'
 
 const account = (bug?: 'checks only the balance') => rule('account').params({limit: nat}).inputs({op: oneOf('deposit', 'withdraw'), amount: nat})
   .ints({balance: 0})
@@ -160,4 +162,119 @@ test('state of any kind: a choice, a flag, an optional value and a string, each 
   const findings = checkCase(machineCase('ticket', 'kinds in state', r, laws(r), [{name: 'reopens a closed ticket', why: 'closed stays closed', rule: t('reopens a closed ticket'), laws: laws(t('reopens a closed ticket')), steps: [stays(t('reopens a closed ticket'))]}], {steps: [stays(r)]}))
   expect(findings.filter(f => !f.ok).map(f => `${f.item} / ${f.check}: ${f.detail}`)).toEqual([])
   expect(findings.filter(f => f.check === 'builders').length).toBe(2)
+}, 30_000)
+
+test('high-precision decimals (9..38 places): exact bigint prover, runtimes, ticks, repr string/bigint, and Lean export', () => {
+  // Refusals: past 38 places, negative, or unsafe repr: 'number' past 8 places.
+  expect(() => decimal(39)).toThrow('0 to 38 places')
+  expect(() => decimal(-1)).toThrow('0 to 38 places')
+  expect(() => decimal(9, {repr: 'number'})).toThrow("repr: 'string'")
+  expect(() => decimal(18, {repr: 'number'})).toThrow("repr: 'string'")
+
+  // 18 places (ETH wei / WAD): default repr is canonical decimal string, exact past 2^53.
+  const transfer = (bug?: 'no balance check') => rule('eth wallet')
+    .inputs({spend: decimal(18)})
+    .decimals(18, {left: '20.00'})
+    .assume(({spend}) => spend.atLeast(0))
+    .step(({spend, left}) => ({
+      left: bug ? left.minus(spend) : when(spend.atMost(left), left.minus(spend), left),
+    }))
+  const solvent = (r: ReturnType<typeof transfer>) => r.law('never overspent', ({left}) => left.atLeast(0))
+  const r18 = transfer()
+  expect(r18.machine.bigint).toBe(true)
+  expect(proveRule(r18, [solvent(r18)])).toMatchObject({proven: true, checked: true})
+  expect(proveRule(transfer('no balance check'), [solvent(transfer('no balance check'))]).proven).toBe(false)
+
+  // Step law on decimal(18): exact wei subtraction.
+  const exactDebit = r18.stepLaw(
+    'an affordable spend reduces balance by exact spend',
+    ({spend, left}, after) => after.left.eq(left.minus(spend)),
+    ({spend, left}) => spend.atMost(left),
+  )
+  expect(proveSteps(r18, [solvent(r18)], [exactDebit])).toMatchObject({proven: true, checked: true})
+
+  // Interpreter & compiled JS parity on 18-place values that float64 would round away.
+  const interp = r18.interpreter(), comp = r18.compiled()
+  let si = interp.init(r18.encodeParams({})), sc = comp.init(r18.encodeParams({}))
+  expect(r18.decode(si)).toEqual({left: '20'})
+  expect(r18.decode(sc)).toEqual({left: '20'})
+  for (const spend of ['0.000000000000000001', '19.999999999999999998', '0.000000000000000002', '0.000000000000000001']) {
+    const inp = r18.encodeInput({spend})
+    si = interp.step(r18.encodeParams({}), si, inp)
+    sc = comp.step(r18.encodeParams({}), sc, inp)
+    expect(r18.decode(si)).toEqual(r18.decode(sc))
+  }
+  expect(r18.decode(si)).toEqual({left: '0'})
+  // Strict mode rejects 19 places.
+  expect(() => r18.encodeInput({spend: '0.0000000000000000001'})).toThrow('needs more than 18 decimal places')
+
+  // Half-even rounding at 18 places.
+  const rounded18 = fun('round18')
+    .inputs({x: decimal(18, {round: 'half-even'})})
+    .returns(({x}) => ({y: x.max(0)}))
+  expect(proveDecision(rounded18.law('nonneg', () => [], o => o.y.atLeast(0)))).toMatchObject({proven: true, checked: true})
+  expect(rounded18.run({x: '1.0000000000000000005'})).toEqual({y: '1'})
+  expect(rounded18.run({x: '1.0000000000000000015'})).toEqual({y: '1.000000000000000002'})
+  expect(rounded18.compiled()({x: '1.0000000000000000015'})).toEqual({y: '1.000000000000000002'})
+
+  // Explicit repr: 'bigint' (exact scaled minor units / wei).
+  const weiVault = rule('wei vault')
+    .params({cap: decimal(18, {repr: 'bigint'})})
+    .inputs({amt: decimal(18, {repr: 'bigint'})})
+    .decimals(18, {bal: 0n}, {repr: 'bigint'})
+    .pre(({cap}) => cap.atLeast(0n))
+    .assume(({amt}) => amt.atLeast(0n))
+    .step(({cap, amt, bal}) => ({bal: when(bal.plus(amt).atMost(cap), bal.plus(amt), bal)}))
+  const capped = weiVault.law('balance stays within cap', ({bal, cap}) => bal.atMost(cap))
+  expect(proveRule(weiVault, [capped])).toMatchObject({proven: true, checked: true})
+  const wPs = weiVault.encodeParams({cap: 10n ** 18n})
+  const wRun = weiVault.compiled()
+  let wSt = wRun.init(wPs)
+  wSt = wRun.step(wPs, wSt, weiVault.encodeInput({amt: 10n ** 18n - 1n}))
+  expect(weiVault.decode(wSt)).toEqual({bal: 10n ** 18n - 1n})
+  wSt = wRun.step(wPs, wSt, weiVault.encodeInput({amt: 2n}))
+  expect(weiVault.decode(wSt)).toEqual({bal: 10n ** 18n - 1n})
+  wSt = wRun.step(wPs, wSt, weiVault.encodeInput({amt: 1n}))
+  expect(weiVault.decode(wSt)).toEqual({bal: 10n ** 18n})
+
+  // Ticks at 18 places: floorTo / onTick with exact bigint divisor.
+  const quote18 = fun('quote18')
+    .inputs({p: decimal(18)})
+    .returns(({p}) => ({f: p.floorTo('0.05'), on: p.floorTo('0.05').onTick('0.05')}))
+  expect(proveDecision(quote18.law('floored quote is on 0.05 tick', () => [], o => o.on))).toMatchObject({proven: true, checked: true})
+  expect(proveDecision(quote18.law('floored quote does not exceed input', () => [], (o, {p}) => o.f.atMost(p)))).toMatchObject({proven: true, checked: true})
+  expect(quote18.run({p: '1.070000000000000001'})).toEqual({f: '1.05', on: true})
+  expect(quote18.compiled()({p: '1.070000000000000001'})).toEqual({f: '1.05', on: true})
+
+  // 9, 12, 27 (RAY), and 38 (SQL NUMERIC) places.
+  for (const places of [9, 12, 27, 38] as const) {
+    const ulp = `0.${'0'.repeat(places - 1)}1`
+    const oneMinusUlp = `0.${'9'.repeat(places)}`
+    const f = fun(`dec${places}`)
+      .inputs({a: decimal(places), b: decimal(places)})
+      .returns(({a, b}) => ({diff: a.minus(b).max(0)}))
+    expect(proveDecision(f.law('diff >= 0', () => [], o => o.diff.atLeast(0)))).toMatchObject({proven: true, checked: true})
+    expect(proveDecision(f.law('diff <= a when b >= 0', ({b}) => b.atLeast(0), (o, {a}) => o.diff.atMost(a).or(a.isNegative)))).toMatchObject({proven: true, checked: true})
+    expect(f.run({a: '1', b: ulp})).toEqual({diff: oneMinusUlp})
+    expect(f.compiled()({a: '1', b: ulp})).toEqual({diff: oneMinusUlp})
+  }
+
+  // False decision returns exact bigint witness.
+  const cap18 = fun('cap18').inputs({price: decimal(18)}).returns(({price}) => ({paid: price.min('19.999999999999999999')}))
+  expect(proveDecision(cap18.law('at most 19.999999999999999999', () => [], o => o.paid.atMost('19.999999999999999999')))).toMatchObject({proven: true, checked: true})
+  const bad18 = proveDecision(cap18.law('at most 19.999999999999999998', () => [], o => o.paid.atMost('19.999999999999999998')))
+  expect(bad18.proven).toBe(false)
+  expect(bad18.stuck).toBe('sat')
+  expect(bad18.bigWitness).toBeDefined()
+
+  // Lean export for decimal(18) rule emits valid SMachine proof with exact bigint integers (no 1e+18 float syntax).
+  const lean18 = toLean([{id: 'eth_wallet', machine: r18.machine, laws: [solvent(r18)], stepLaws: [exactDebit]}], {native: false})
+  expect(lean18).toContain('theorem eth_wallet_laws')
+  expect(lean18).toContain('theorem eth_wallet_step0_holds')
+  expect(lean18).toContain('by decide +kernel')
+  expect(lean18).not.toMatch(/1e\+18|1e\+38/i)
+
+  // TLA+ and interchange 1.1 cleanly refuse bigint machines rather than silently truncating to 32-bit / float64.
+  expect(() => toTla(r18)).toThrow(/bigint machines/)
+  expect(() => encMachine(r18.machine)).toThrow(FormatError)
 }, 30_000)

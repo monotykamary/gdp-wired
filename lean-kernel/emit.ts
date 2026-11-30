@@ -9,9 +9,9 @@ export {wordReads, wordDigitLean, wordKeyPartsLean, wordMapOverlayLean} from './
 export {q8RangeMachineToLean, wordDigitRangeMachineToLean} from './word-division-lower.ts'
 import {wordReads, wordMachineBridgeLean, wordSchemaMapNames} from './word-division-export.ts'
 import {atMost, n, not, pointWrite} from '../core/machine.ts'
-import {type Lin, type RowSrc, type Step, add, k, scale, sub} from '../core/solver.ts'
-import {type CountCert, type CountDecl, type CountedGoal, type CountInst, type FrameCut, type MonoCut, type LinCut, type LemmaCut, framePath, lemmaPath, checkMC, checkCounted, checkCountedLaws, checkLaws, type Ghosted, countedGoal, countedObligations, countHyps, mcGoal, postName, type Fold, type Goal, type Instances, type KInduction, type Liveness, type Loop, type Path, type Recur, type RecurCases, type StepLaw, type Tree, boundOf, caseGoals, cellParts, check, checkRecur, checkRecurCases, coverGoal, recurGoal, canon, decided, factorsOf, isCell, isMonomial, columnTerm, stateName, termColumn, truth, historyMachine, sumMachine, sumCovers, sumParts, foldObligations, kInductionStart, kInductionSteps, leafConstraints, loopLiveness, loopMachine, linear, livenessHelpful, livenessParts, livenessLevels, livenessRanks, strongly, loopObligations, trueC, obligations, progressObligations, stepLawObligations, substC, witnessesOf, withProducts} from '../kernel/kernel.ts'
-import {chooseLevels, clock, grow, minimal, proveBuilt, proveLaws, proveSetFast, proveStepLaws, withDeadline} from '../kernel/prove.ts'
+import {type BigLin, type BigStep, type Lin, type RowSrc, type Step, add, badd, bceilDiv, bscale, bsub, k, scale, sub} from '../core/solver.ts'
+import {type BigPath, type BigTree, type CountCert, type CountDecl, type CountedGoal, type CountInst, type FrameCut, type MonoCut, type LinCut, type LemmaCut, framePath, lemmaPath, checkMC, checkCounted, checkCountedLaws, checkLaws, type Ghosted, countedGoal, countedObligations, countHyps, mcGoal, postName, type Fold, type Goal, type Instances, type KInduction, type Liveness, type Loop, type Path, type Recur, type RecurCases, type StepLaw, type Tree, bcanon, boundOf, caseGoals, cellParts, cellPartsBig, check, checkRecur, checkRecurCases, coverGoal, recurGoal, canon, decideBig, decided, factorsOf, isCell, isMonomial, columnTerm, stateName, termColumn, truth, historyMachine, sumMachine, sumCovers, sumParts, foldObligations, kInductionStart, kInductionSteps, leafConstraints, leafConstraintsBig, loopLiveness, loopMachine, linear, linearBig, livenessHelpful, livenessParts, livenessLevels, livenessRanks, strongly, loopObligations, trueC, obligations, progressObligations, stepLawObligations, substC, witnessesOf, withProducts, withProductsBig} from '../kernel/kernel.ts'
+import {chooseLevels, clock, goalNeedsBig, grow, growBig, machineNeedsBig, minimal, proveBuilt, proveLaws, proveSetFast, proveStepLaws, withDeadline} from '../kernel/prove.ts'
 import {refinement, refinementSides} from '../core/compose.ts'
 import {exactNat, leanConnective, leanSurface, leanTerms} from './lean-terms.ts'
 import {type Cyclic, descentGoal, mainGoal, premiseGoal} from '../kernel/cyclic.ts'
@@ -48,6 +48,7 @@ const decide = (lin: Lin, path: Path): boolean | undefined => {
   return f === undefined ? undefined : !f
 }
 export const int = (v: number) => (v < 0 ? `(${v})` : String(v))
+export const bint = (v: bigint) => (v < 0n ? `(${v})` : String(v))
 export const list = (xs: string[]) => `[${xs.join(', ')}]`
 
 export function leaves(t: Tree, path: Path, visit: (t: Tree & {leaf: Step[], products?: [number, number][], squares?: Lin[]}, path: Path) => void) {
@@ -288,6 +289,137 @@ ${body}
 example : checkGoal ${name}_goal ${name}_tree = false := by ${checkBy}`
     : `-- ${ex.name}  (${cols.length} columns)
 ${body}
+theorem ${name} : ∀ env maps, ¬ ∀ c ∈ ${name}_goal.hyps, evalC env maps c = true :=
+  sound ${name}_goal ${name}_tree (by ${checkBy})`
+}
+
+export function leavesBig(t: BigTree, path: BigPath, visit: (t: BigTree & {leaf: BigStep[], products?: [number, number][], squares?: BigLin[]}, path: BigPath) => void) {
+  if ('leaf' in t) return visit(t, path)
+  const id = bcanon(t.split)
+  leavesBig(t.yes, new Map(path).set(id, {lin: t.split, holds: true}), visit)
+  leavesBig(t.no, new Map(path).set(id, {lin: t.split, holds: false}), visit)
+}
+
+export function encodeBig(ex: {name: string, goal: Goal, tree: BigTree}, tamper = false, dropStep = true, globalVars?: string[], globalMaps?: string[]) {
+  const {goal, tree} = ex
+  const leafList: {leaf: BigTree & {leaf: BigStep[], products?: [number, number][], squares?: BigLin[]}, path: BigPath, base: ReturnType<typeof leafConstraintsBig>}[] = []
+  leavesBig(tree, new Map(), (leaf, path) => { leafList.push({leaf, path, base: leafConstraintsBig(goal, path)}) })
+  const vars = globalVars ?? [...new Set(goal.hyps.flatMap(varsOf))]
+  const cells = new Set<string>(), terms = new Set<string>(), monos = new Set<string>()
+  const cellMapB = (cell: string) => cellPartsBig(cell).map
+  const cellKeysB = (cell: string): BigLin[] => { const p = cellPartsBig(cell); return p.keys ?? [p.key!] }
+  const addMono = (name: string) => { monos.add(name); for (const f of factorsOf(name)) if (isCell(f)) addCell(f) }
+  const addCell = (name: string) => { if (cells.has(name)) return; cells.add(name); for (const key of cellKeysB(name).flatMap(l => Object.keys(l))) if (isMonomial(key)) addMono(key); else if (key.includes('[')) addCell(key); else if (key.startsWith('⟦')) terms.add(key) }
+  const subterms = (c: C): E[] => {
+    const out2: E[] = []
+    const we = (e: E): void => { out2.push(e); if (e.op === 'if') { wc(e.c); we(e.then); we(e.else) } else if (e.op === 'get') we(e.key); else if ('a' in e) { we(e.a); if ('b' in e) we(e.b) } }
+    const wc = (c2: C): void => (c2.op === 'flag' ? undefined : c2.op === 'all' ? wc(c2.c) : c2.op === 'not' ? wc(c2.x) : c2.op === 'and' || c2.op === 'or' ? c2.xs.forEach(wc) : (we(c2.a), we(c2.b)))
+    wc(c)
+    return out2
+  }
+  const seenTerms = new WeakSet<object>()
+  const choices = (t: E | C): void => {
+    if (seenTerms.has(t)) return
+    seenTerms.add(t)
+    if (t.op === 'sub' || t.op === 'min' || t.op === 'max' || t.op === 'if') terms.add(termColumn(t))
+    for (const val of Object.values(t)) if (Array.isArray(val)) val.forEach(x => choices(x as E | C)); else if (typeof val === 'object' && val !== null) choices(val as E | C)
+  }
+  goal.hyps.forEach(choices)
+  const readSubterms = goal.hyps.flatMap(subterms).filter(e => e.op === 'prod' || e.op === 'get')
+  for (const {leaf, path, base} of leafList) {
+    const rowsHere = withProductsBig(base, leaf.products ?? [], leaf.squares)
+    for (const r of [...rowsHere, ...(leaf.squares ?? []).map(lin => ({lin})), ...[...path.values()].map(a => ({lin: a.lin}))]) for (const key of Object.keys(r.lin)) {
+      if (isMonomial(key)) addMono(key)
+      else if (key.includes('[')) addCell(key)
+      else if (key.startsWith('⟦')) terms.add(key)
+    }
+    for (const e of readSubterms) {
+      if (e.op === 'prod') for (const key of Object.keys(linearBig(e, path) ?? {})) if (isMonomial(key)) addMono(key)
+      if (e.op === 'get') for (const key of Object.keys(linearBig(e, path) ?? {})) if (isCell(key)) addCell(key)
+    }
+  }
+  const depth = (name: string) => name.split('[').length
+  const degree = (a: string, b: string) => factorsOf(a).length - factorsOf(b).length
+  const plainMonos = [...monos].filter(m => factorsOf(m).every(f => !isCell(f))).sort(degree), cellMonos = [...monos].filter(m => factorsOf(m).some(isCell)).sort(degree)
+  const late: string[] = [], placed = new Set<string>()
+  const place = (name: string): void => {
+    if (placed.has(name)) return
+    placed.add(name)
+    for (const d of isMonomial(name) ? factorsOf(name) : cellKeysB(name).flatMap(l => Object.keys(l))) if (cells.has(d) || cellMonos.includes(d)) place(d)
+    late.push(name)
+  }
+  for (const cell of [...cells].sort((a, b) => depth(a) - depth(b))) place(cell)
+  for (const mono of cellMonos) place(mono)
+  const cols = [...vars, ...plainMonos, ...[...terms].sort((a, b) => Number(a.slice(1, -1)) - Number(b.slice(1, -1))), ...late]
+  const col = new Map(cols.map((name, j) => [name, j]))
+  const maps = globalMaps ?? [...new Set([...[...cells].map(cellMapB), ...goal.hyps.flatMap(h => [...JSON.stringify(h).matchAll(/"op":"get","map":"([^"]+)"/g)].map(m => m[1]!))])]
+  const dense = (lin: BigLin): bigint[] => {
+    const coefs: bigint[] = new Array(cols.length).fill(0n)
+    for (const [key, c] of Object.entries(lin)) if (key !== '1') { const j = col.get(key); if (j === undefined) throw new Error(`${ex.name}: no column for ${key}`); coefs[j] = c }
+    while (coefs.length && coefs.at(-1) === 0n) coefs.pop()
+    return coefs
+  }
+  const sparse = (coefs: bigint[]) => list(coefs.flatMap((x, j) => (x === 0n ? [] : [`(${j}, ${bint(x)})`])))
+  const row = (lin: BigLin) => `(sp ${sparse(dense(lin))} ${bint(lin['1'] ?? 0n)})`
+  const {e, c} = leanTerms(vars, maps, ex.name)
+  const tab = cols.map(name => (isMonomial(name) ? `.mono ${list(factorsOf(name).map(f => { const j = col.get(f); if (j === undefined) throw new Error(`${ex.name}: factor ${f}`); return j }).sort((a, b) => a - b).map(String))}`
+    : name.includes('[') ? (cellPartsBig(name).keys ? `.cellT ${maps.indexOf(cellMapB(name))} ${list(cellKeysB(name).map(row))}` : `.cell ${maps.indexOf(cellMapB(name))} ${row(cellKeysB(name)[0]!)}`)
+    : name.startsWith('⟦') ? `.term (${e(columnTerm(name)!)})`
+    : `.var ${vars.indexOf(name)}`))
+
+  let leafNo = 0, leafAt = 0
+  const lean = (t: BigTree): string => {
+    if (!('leaf' in t)) return `.split ${row(t.split)}\n  (${lean(t.yes)})\n  (${lean(t.no)})`
+    const {path, base} = leafList[leafAt++]!, prods = t.products ?? [], squares = t.squares ?? []
+    const rows = withProductsBig(base, prods, squares).map(r => r.lin), n0 = base.length
+    const used = [...new Set([...t.leaf.flatMap(s => (s.kind === 'input' && s.index < n0 ? [s.index] : [])), ...prods.flat().filter(i => i < n0)])].sort((a, b) => a - b)
+    const at = new Map(used.map((old, j) => [old, j]))
+    const idx = (i: number) => (i < n0 ? at.get(i)! : used.length + i - n0)
+    const replay: BigLin[] = []
+    let steps = t.leaf.map(s => {
+      if (s.kind === 'input') { replay.push(rows[s.index]!); return `.input ${idx(s.index)}` }
+      if (s.kind === 'combine') {
+        replay.push(badd(bscale(replay[s.a]!, s.ma), bscale(replay[s.b]!, s.mb)))
+        return `.combine ${s.a} ${s.b} ${bint(s.ma)} ${bint(s.mb)}`
+      }
+      const from = replay[s.of]!
+      const q: BigLin = Object.fromEntries(Object.entries(from).filter(([key]) => key !== '1').map(([key, v]) => {
+        if (v % s.g !== 0n) throw new Error(`${ex.name}: a cut by ${s.g} of a row it doesn't divide (${key}: ${v}); the tree doesn't refute this goal`)
+        return [key, v / s.g]
+      }))
+      const cc = bceilDiv(from['1'] ?? 0n, s.g)
+      replay.push({...q, 1: cc})
+      return `.cut ${s.of} ${bint(s.g)} ${sparse(dense(q))} ${bint(cc)}`
+    })
+    if (tamper && dropStep && leafNo++ === 0) steps = steps.slice(0, -1)
+    const eqs: string[] = [], pairs: string[] = []
+    const cellCols = cols.map((name, j) => ({name, j})).filter(c2 => isCell(c2.name)).map(c2 => ({...c2, ...cellPartsBig(c2.name)}))
+    const zero = (a: BigLin, b: BigLin) => { const d = bsub(a, b); return decideBig(d, path) === true && decideBig(bscale(d, -1n), path) === true }
+    for (const [a, p] of cellCols.entries()) for (const q of cellCols.slice(a + 1)) {
+      if (p.map !== q.map) continue
+      const same = p.key && q.key ? zero(p.key, q.key) : !!p.keys && !!q.keys && p.keys.length === q.keys.length && p.keys.every((x, i) => zero(x, q.keys![i]!))
+      if (same) { eqs.push(`(${p.j}, ${q.j})`); pairs.push([p.name, q.name].sort().join('\n')) }
+    }
+    const hint = (src?: RowSrc): string => {
+      if (!src) return '.any'
+      if ('atom' in src) return `.atom ${path.size - 1 - src.atom}`
+      if ('fact' in src) return `.fact ${src.fact}`
+      const j = 'pair' in src ? pairs.indexOf([...src.pair].sort().join('\n')) : col.get('nat' in src ? src.nat : src.term) ?? -1
+      return j < 0 ? '.any' : 'pair' in src ? `.eq ${j}` : 'nat' in src ? `.nat ${j}` : `.term ${j}`
+    }
+    const at2 = list(used.map(u => `(${row(rows[u]!)}, ${hint(base[u]!.src)})`)), rest = `${list(steps)} ${list(eqs)} ${list(prods.map(([i, j]) => `(${idx(i)}, ${idx(j)})`))}`
+    return squares.length ? `.leafSq ${at2} ${list(squares.map(row))} ${rest}` : `.leafAt ${at2} ${rest}`
+  }
+  return {tab: list(tab), tabCols: tab, hyps: list(goal.hyps.map(c)), tree: lean(tree), cols, c, e, row}
+}
+
+export function goalBigToLean(ex: {name: string, goal: Goal, tree: BigTree}, i: number): string {
+  const {tab, hyps, tree, cols} = encodeBig(ex)
+  const name = `t${i}`
+  return `-- ${ex.name}  (${cols.length} columns)
+def ${name}_goal : Goal := ⟨${tab},\n  ${hyps}⟩
+def ${name}_tree : Tree :=
+  ${tree}
 theorem ${name} : ∀ env maps, ¬ ∀ c ∈ ${name}_goal.hyps, evalC env maps c = true :=
   sound ${name}_goal ${name}_tree (by ${checkBy})`
 }
@@ -551,11 +683,14 @@ example : ${withAux ? 'checkCMachineF' : 'checkCMachine'} ${checked} ${id}_decls
 export function machineToLean(id: string, m: Machine, laws: Law[], corollary?: string): string {
   if (m.maps && Object.keys(m.maps).length) throw new Error('machine_sound covers scalar state only')
   const r = proveLaws(m, laws)
-  if (!r.proven || !r.proof) throw new Error(`${id}: not proven`)
+  if (!r.proven || (!r.proof && !r.bigProof)) throw new Error(`${id}: not proven`)
   const flags = Object.entries(m.step.flags ?? {})
   const vars = [...m.params, ...m.inputs, ...Object.keys(m.state), ...flags.map(([f]) => `?${f}`)]
-  const gs = obligations(m, laws, r.proof.instances)
-  const enc = (g: Goal) => encode({name: `${id}: ${g.name}`, goal: g, tree: r.proof!.trees[g.name]!}, false, true, vars)
+  const inst = r.proof?.instances ?? r.bigProof!.instances
+  const gs = obligations(m, laws, inst)
+  const enc = (g: Goal) => r.bigProof
+    ? encodeBig({name: `${id}: ${g.name}`, goal: g, tree: r.bigProof.trees[g.name]!}, false, true, vars)
+    : encode({name: `${id}: ${g.name}`, goal: g, tree: r.proof!.trees[g.name]!}, false, true, vars)
   const any0 = enc(gs[0]!)
   const ix = (name: string) => vars.indexOf(name)
   const machine = `⟨${list(m.inputs.map(name => String(ix(name))))},
@@ -835,7 +970,7 @@ export function readable(id: string, laws: Law[], vars: string[], maps: string[]
   const q = (name: string) => `«${name}»`
   // Division and remainder by a constant (div$k, mod$k): Lean's x / k and x % k, under the hypothesis that the map is
   // that function (what the facts' theorem, <id>_facts_hold, takes too), rewritten into the statement.
-  const arithOf = (map: string) => { const m = /^(div|mod)\$(\d+)$/.exec(map); return m ? {op: m[1] === 'div' ? '/' : '%', k: Number(m[2])} : undefined }
+  const arithOf = (map: string) => { const m = /^(div|mod)\$(\d+)$/.exec(map); return m ? {op: m[1] === 'div' ? '/' : '%', k: BigInt(m[2]!)} : undefined }
   const arithIn = (law: Law) => [...new Set([...JSON.stringify(law.holds).matchAll(/"op":"get","map":"((?:div|mod)\$\d+)"/g)].map(m => m[1]!))].filter(mp => maps.includes(mp)).sort()
   const hypName = (map: string) => `h_${map.replace('$', '')}`
   const arithBinders = (law: Law) => arithIn(law).map(mp => ` (${hypName(mp)} : μ ${q(mp)} = fun x => x ${arithOf(mp)!.op} ${arithOf(mp)!.k})`).join('')
@@ -916,49 +1051,49 @@ ${plain}`
   // truncation or product): those have no plain statement over Int to give.
   const ints = vars.filter(x => vars.includes(`${x}$neg`))
   const intStatement = (law: Law): string | undefined => {
-    type Lin = Map<string, {c: number, show: string}>
-    const plus = (a: Lin, b: Lin, f = 1): Lin => { const out: Lin = new Map([...a].map(([key, v]) => [key, {...v}])); for (const [key, v] of b) { const w = out.get(key); if (w) w.c += f * v.c; else out.set(key, {c: f * v.c, show: v.show}) } return out }
+    type Lin = Map<string, {c: bigint, show: string}>
+    const plus = (a: Lin, b: Lin, f = 1n): Lin => { const out: Lin = new Map([...a].map(([key, v]) => [key, {...v}])); for (const [key, v] of b) { const w = out.get(key); if (w) w.c += f * v.c; else out.set(key, {c: f * v.c, show: v.show}) } return out }
     const natShow = (e: E): string | undefined => { const r = lin(e); if (!r) return undefined; return statementOfE(e) }
     const statementOfE = (e: E): string => { const l2: Law = {...law, holds: {op: '=', a: e, b: e}}; return statement({...l2, forall: undefined, keys: undefined} as Law).split(' = ')[0]! }
     const value = (x: string) => `((ρ ${q(x)} : Int) - ρ ${q(`${x}$neg`)})`
     // An integer's pos + (k − 1)·neg, read back as the integer.
-    const intKey = (key: E, k: number): string | undefined => {
+    const intKey = (key: E, k: bigint): string | undefined => {
       const l = lin(key)
       if (!l) return undefined
-      const terms = [...l].filter(([, v]) => v.c !== 0)
-      const x = ints.find(i => l.get(`v:${i}`)?.c === 1)
-      return x && terms.length === (k > 1 ? 2 : 1) && (k === 1 || l.get(`v:${x}$neg`)?.c === k - 1) && !l.has('1') ? x : undefined
+      const terms = [...l].filter(([, v]) => v.c !== 0n)
+      const x = ints.find(i => l.get(`v:${i}`)?.c === 1n)
+      return x && terms.length === (k > 1n ? 2 : 1) && (k === 1n || l.get(`v:${x}$neg`)?.c === k - 1n) && !l.has('1') ? x : undefined
     }
     const lin = (e: E): Lin | undefined => {
       switch (e.op) {
-        case 'var': { const kn = keyName(law, e.name); return new Map([[`v:${e.name}`, {c: 1, show: kn ? `(${kn} : Int)` : `(ρ ${q(e.name)} : Int)`}]]) }
-        case 'const': return e.value ? new Map([['1', {c: e.value, show: ''}]]) : new Map()
+        case 'var': { const kn = keyName(law, e.name); return new Map([[`v:${e.name}`, {c: 1n, show: kn ? `(${kn} : Int)` : `(ρ ${q(e.name)} : Int)`}]]) }
+        case 'const': return e.value ? new Map([['1', {c: BigInt(e.value), show: ''}]]) : new Map()
         case 'add': { const a = lin(e.a), b = lin(e.b); return a && b && plus(a, b) }
-        case 'mul': { const a = lin(e.a); return a && new Map([...a].map(([key, v]) => [key, {c: v.c * e.k, show: v.show}])) }
+        case 'mul': { const a = lin(e.a); return a && new Map([...a].map(([key, v]) => [key, {c: v.c * BigInt(e.k), show: v.show}])) }
         case 'get': {
           const a = arithOf(e.map), x = a ? intKey(e.key, a.k) : undefined
-          if (a && x) return a.op === '%' ? new Map([[`mod:${a.k}:${x}`, {c: 1, show: `(${value(x)} % ${a.k})`}]]) : new Map([[`div:${a.k}:${x}`, {c: 1, show: `(${value(x)} / ${a.k})`}], [`v:${x}$neg`, {c: 1, show: `(ρ ${q(`${x}$neg`)} : Int)`}]])
+          if (a && x) return a.op === '%' ? new Map([[`mod:${a.k}:${x}`, {c: 1n, show: `(${value(x)} % ${a.k})`}]]) : new Map([[`div:${a.k}:${x}`, {c: 1n, show: `(${value(x)} / ${a.k})`}], [`v:${x}$neg`, {c: 1n, show: `(ρ ${q(`${x}$neg`)} : Int)`}]])
           const shown = natShow(e.key) === undefined ? undefined : statementOfE(e)
-          return shown === undefined ? undefined : new Map([[`get:${shown}`, {c: 1, show: `(${shown} : Int)`}]])
+          return shown === undefined ? undefined : new Map([[`get:${shown}`, {c: 1n, show: `(${shown} : Int)`}]])
         }
         case 'sub': case 'min': case 'max': case 'prod': case 'if': case 'tup': case 'proj': return undefined
       }
     }
-    const side = (ts: [string, number][]) => (ts.length ? ts.map(([show, c]) => (c === 1 ? show : `${c} * ${show}`)).join(' + ') : '0')
+    const side = (ts: [string, bigint][]) => (ts.length ? ts.map(([show, c]) => (c === 1n ? show : `${c} * ${show}`)).join(' + ') : '0')
     const cmp = (c: Extract<C, {a: E}>): string | undefined => {
       const a = lin(c.a), b = lin(c.b)
       if (!a || !b) return undefined
-      const l = plus(a, b, -1)
+      const l = plus(a, b, -1n)
       // Each integer's two naturals together: c·x − c·x$neg is c times its value.
       for (const x of ints) {
         const pos = l.get(`v:${x}`), neg = l.get(`v:${x}$neg`)
-        if (pos && neg && pos.c === -neg.c && pos.c !== 0) { l.delete(`v:${x}`); l.delete(`v:${x}$neg`); l.set(`int:${x}`, {c: pos.c, show: value(x)}) }
+        if (pos && neg && pos.c === -neg.c && pos.c !== 0n) { l.delete(`v:${x}`); l.delete(`v:${x}$neg`); l.set(`int:${x}`, {c: pos.c, show: value(x)}) }
       }
-      const k0 = l.get('1')?.c ?? 0
+      const k0 = l.get('1')?.c ?? 0n
       l.delete('1')
-      const terms = [...l.values()].filter(v => v.c !== 0)
-      const left: [string, number][] = [...terms.filter(v => v.c > 0).map(v => [v.show, v.c] as [string, number]), ...(k0 > 0 ? [[String(k0), 1] as [string, number]] : [])]
-      const right: [string, number][] = [...terms.filter(v => v.c < 0).map(v => [v.show, -v.c] as [string, number]), ...(k0 < 0 ? [[String(-k0), 1] as [string, number]] : [])]
+      const terms = [...l.values()].filter(v => v.c !== 0n)
+      const left: [string, bigint][] = [...terms.filter(v => v.c > 0n).map(v => [v.show, v.c] as [string, bigint]), ...(k0 > 0n ? [[String(k0), 1n] as [string, bigint]] : [])]
+      const right: [string, bigint][] = [...terms.filter(v => v.c < 0n).map(v => [v.show, -v.c] as [string, bigint]), ...(k0 < 0n ? [[String(-k0), 1n] as [string, bigint]] : [])]
       return `${side(left)} ${c.op === '<=' ? '≤' : c.op} ${side(right)}`
     }
     const p = (c: C): string | undefined => {
@@ -1400,14 +1535,16 @@ theorem ${id}_orig_laws : ∀ ρ M, SReach ${id}_ghosted.orig ρ M → ∀ e ∈
   sghost_laws ${id}_ghosted ${id}_ghostOk ${id}_proof ${id}_check`})
   const allSteps = claimSteps()
   const r = proveStepLawsOnce(m, laws, allSteps)
-  if (!r.proven || !r.proof) throw new Error(`${id}: not proven`)
-  const lp = r.proof.laws, si = r.proof.instances
+  if (!r.proven || (!r.proof && !r.bigProof)) throw new Error(`${id}: not proven`)
+  const lp = r.proof?.laws, blp = r.bigProof?.laws
+  const lawInst = lp?.instances ?? blp!.instances
+  const si = r.proof?.instances ?? r.bigProof!.instances
   const flags = Object.entries(m.step.flags ?? {}), quantified = flags.filter(([, c]) => c.op === 'all').map(([f]) => f)
   const qwits = (f: string) => witnessesOf(f, m.step.flags![f] as Extract<C, {op: 'all'}>)
   const carried = m.inputMaps ?? [], facts = m.facts ?? []
   const ext = [...m.inputs, ...quantified.flatMap(f => [`?${f}`, ...qwits(f)])]
-  const instOf = (sl: StepLaw) => r.proof!.perStep?.[sl.name] ?? si
-  const goalsL = obligations(m, laws, lp.instances), goalsS = allSteps.map(sl => stepLawObligations(m, laws, instOf(sl), sl)[0]!)
+  const instOf = (sl: StepLaw) => r.proof?.perStep?.[sl.name] ?? r.bigProof?.perStep?.[sl.name] ?? si
+  const goalsL = obligations(m, laws, lawInst), goalsS = allSteps.map(sl => stepLawObligations(m, laws, instOf(sl), sl)[0]!)
   // Weak fairness over sets: each helpful request allowed in its region carrying empty sets (Live.lean's sAllowGoal,
   // built here as Lean builds it: facts, laws, `when`, each quantified flag closed, the carried maps 0 at the keys read,
   // and the assumption's failing, its plain flags inlined as `if c then 1 else 0 = 1`).
@@ -1482,6 +1619,7 @@ theorem ${id}_orig_laws : ∀ ρ M, SReach ${id}_ghosted.orig ρ M → ∀ e ∈
   const sourceTerms = words ? [m, laws, allSteps] : []
   const mapNames = [...new Set([...named.maps, ...[...JSON.stringify([...goalsL, ...goalsS, ...allowGoals, ...sumAllGoals, ...sourceTerms]).matchAll(/"op":"get","map":"([^"]+)"/g)].map(x2 => x2[1]!), ...wordSchemaMapNames(sourceTerms)])]
   const enc = (g: Goal, tree: Tree) => encode({name: `${id}: ${g.name}`, goal: g, tree}, false, true, vars, mapNames)
+  const encAny = (g: Goal, tree?: Tree, bigTree?: BigTree) => bigTree ? encodeBig({name: `${id}: ${g.name}`, goal: g, tree: bigTree}, false, true, vars, mapNames) : enc(g, tree!)
   const {e, c} = leanTerms(vars, mapNames, id)
   const ix = (name: string) => { const j = vars.indexOf(name); if (j < 0) throw new Error(`${id}: no variable for ${name}`); return j }
   const mx = (name: string) => { const j = mapNames.indexOf(name); if (j < 0) throw new Error(`${id}: no map for ${name}`); return j }
@@ -1588,7 +1726,7 @@ ${readable(id, laws, vars, mapNames, {binders: '(ρ : Nat → Nat) (μ : Nat →
     return Array.from({length: Math.floor(keys.length / n)}, (_, t) => `(${ix(f)}, ${list(keys.slice(t * n, (t + 1) * n).map(e))})`)
   })
   const entries = laws.map((law, j) => {
-    const g0 = goalsL[2 * j]!, g1 = goalsL[2 * j + 1]!, a = enc(g0, lp.trees[g0.name]!), b = enc(g1, lp.trees[g1.name]!), inst = lp.instances[law.name] ?? {}
+    const g0 = goalsL[2 * j]!, g1 = goalsL[2 * j + 1]!, a = encAny(g0, lp?.trees[g0.name], blp?.trees[g0.name]), b = encAny(g1, lp?.trees[g1.name], blp?.trees[g1.name]), inst = lawInst[law.name] ?? {}
     return `def ${id}_l${j} : MLaw := ⟨${c(law.holds)}, ${law.forall ? `some ${ix(law.forall)}` : 'none'}⟩
 def ${id}_e${j} : SEntry := ⟨${id}_l${j}, ${ix(law.forall ? `${law.forall}#` : '#')}, ${list((law.keys ?? []).map(key => String(ix(key))))}, ${list(insts(inst))}, ${list(qinsts(inst))}, ${list(finsts(inst))}, ${list(pinsts(inst))}, ${list(pfinsts(inst))},
   (${a.tab}, ${a.hyps}, ${a.tree}),
@@ -1598,12 +1736,12 @@ def ${id}_e${j} : SEntry := ⟨${id}_l${j}, ${ix(law.forall ? `${law.forall}#` :
   // (Ghost.lean), so the laws that read no ghost are laws of the original.
   const orig: Machine = {...m, state: Object.fromEntries(Object.entries(m.state).filter(([n2]) => !gv.includes(n2))), step: {...m.step, state: Object.fromEntries(Object.entries(m.step.state ?? {}).filter(([n2]) => !gv.includes(n2)))}}
   const h: Helpers = {
-    step: sl => { const g = goalsS[allSteps.indexOf(sl)]!; return {pr: enc(g, r.proof!.trees[g.name]!), inst: instOf(sl)} },
+    step: sl => { const g = goalsS[allSteps.indexOf(sl)]!; return {pr: encAny(g, r.proof?.trees[g.name], r.bigProof?.trees[g.name]), inst: instOf(sl)} },
     sproof: sl => { const {pr, inst} = h.step(sl); return `(${list(insts(inst))}, ${list(qinsts(inst))}, ${list(finsts(inst))}, ${list(pinsts(inst))}, ${list(pfinsts(inst))}, (${pr.tab}, ${pr.hyps}, ${pr.tree}))` },
     allow: a => {
       const f2 = allowed.get(a)
       if (!f2) return undefined
-      const ar = f2.out, pr = enc(ar.goal!, ar.tree!), inst = ar.instances!
+      const ar = f2.out, pr = encAny(ar.goal!, ar.tree, ar.bigTree), inst = ar.instances!
       return `(${list(f2.wit.map(([inp, t]) => `(${ix(inp)}, ${e(t)})`))}, (${list(insts(inst))}, ${list(qinsts(inst))}, ${list(finsts(inst))}, ${list(pinsts(inst))}, ${list(pfinsts(inst))}, (${pr.tab}, ${list(ar.goal!.hyps.map(c))}, ${pr.tree})), ${list((ar.goal as Goal & {zkeys: E[]}).zkeys.map(e))})`
     },
   }
@@ -2403,8 +2541,8 @@ function toLeanWith(items: LeanItem[], opts: {title?: string}): string {
       const defs = `${recurDefs(m)}${item.lean?.defs ? `${item.lean.defs}\n` : ''}`
       // (a machine with sums has no cyclic twin: the usual trees, Sums.lean)
       // (nor a liveness under strong fairness: Live.lean's sleads_sf_soundA reads the usual step laws)
-      const sums = !!(m.sums && Object.keys(m.sums).length), sf = (item.liveness ?? []).some(strongly)
-      const cyc = certsOn && !sums && !sf && !wordReads([m, item.laws, item.stepLaws, item.liveness]).length ? cycMachineToLean(id, m, item.laws, mopts) : undefined
+      const sums = !!(m.sums && Object.keys(m.sums).length), sf = (item.liveness ?? []).some(strongly), big = machineNeedsBig(m, item.laws, item.stepLaws ?? [])
+      const cyc = certsOn && !sums && !sf && !big && !wordReads([m, item.laws, item.stepLaws, item.liveness]).length ? cycMachineToLean(id, m, item.laws, mopts) : undefined
       if (cyc && 'text' in cyc) certReport.cyclic.push(item.id); else if (cyc) certReport.usual.push({id: item.id, why: cyc.why})
       parts.push(`-- ${item.id}\n${defs}${cyc && 'text' in cyc ? cyc.text : smachineToLean(id, m, item.laws, mopts)}`)
       theorems.push(`${id}_laws`, ...item.laws.flatMap((l, j) => (l.ex ? [`${id}.some${j}`] : [])), ...(m.history ? [`${id}_hlaws`] : []), ...(sums ? [`${id}_exact`, `${id}_own`] : []), ...(item.stepLaws ?? []).map((_, j) => `${id}_step${j}_holds`), ...(item.liveness ?? []).map((_, j) => `${id}_live${j}_holds`))
@@ -2454,7 +2592,10 @@ function toLeanWith(items: LeanItem[], opts: {title?: string}): string {
     } else {
       // goalToLean names its theorem t<i>; here it is the item's id.
       const n = goals++
-      parts.push(goalToLean({name: item.id, goal: item.goal, tree: grown(item.goal)}, n, false).replace(new RegExp(`\\bt${n}(_goal|_tree)?\\b`, 'g'), (_, suffix: string | undefined) => `${id}${suffix ?? ''}`))
+      const text = goalNeedsBig(item.goal)
+        ? (() => { const o = growBig(item.goal); if (!('tree' in o)) throw new Error(`${item.goal.name}: stuck`); return goalBigToLean({name: item.id, goal: item.goal, tree: o.tree}, n) })()
+        : goalToLean({name: item.id, goal: item.goal, tree: grown(item.goal)}, n, false)
+      parts.push(text.replace(new RegExp(`\\bt${n}(_goal|_tree)?\\b`, 'g'), (_, suffix: string | undefined) => `${id}${suffix ?? ''}`))
       theorems.push(id)
     }
     if (envOf()?.GDP_LEAN_TIMES === '1') console.error(`lean item ${item.id}: ${Math.round(performance.now() - tItem)} ms, ${parts.at(-1)?.length ?? 0} bytes`)

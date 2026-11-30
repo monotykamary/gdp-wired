@@ -48,8 +48,11 @@ export class SchemaKind<V> extends Kind<V> {
   assume(name: string) { return this.inner.assume(name) }
   build(name: string, get: (part: string) => Term) { return this.inner.build(name, get) }
   override invariant(value: V) { return this.inner.invariant(value) }
+  override usesBigInt() { return this.inner.usesBigInt() }
   encode(name: string, raw: Raw) { return this.inner.encode(name, raw) }
+  override encodeBig(name: string, raw: Raw) { return this.inner.encodeBig(name, raw) }
   decode(name: string, vars: Record<string, number>) { return this.inner.decode(name, vars) }
+  override decodeBig(name: string, vars: Record<string, bigint>) { return this.inner.decodeBig(name, vars) }
   store(name: string, value: unknown) { return this.inner.store(name, value) }
   empty() { return this.inner.empty() }
   random(name: string, rand: Rand, bound: number) { return this.inner.random(name, rand, bound) }
@@ -63,7 +66,7 @@ export class SchemaKind<V> extends Kind<V> {
   /** Build a symbolic value through the same checked store path used by state initialization. */
   make(value: unknown): V {
     const parts = this.store('$schema', value)
-    return this.build('$schema', part => { const t = parts[part]!; return typeof t === 'number' ? lit(t) : t })
+    return this.build('$schema', part => { const t = parts[part]!; return typeof t === 'number' || typeof t === 'bigint' ? lit(t) : t })
   }
 }
 

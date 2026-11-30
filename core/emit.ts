@@ -28,6 +28,7 @@ import {
   type Machine,
   breaksOf,
   directOf,
+  exactBigConst,
   joinOf,
   mapsIn,
   pairedArgs,
@@ -66,7 +67,7 @@ import {type EmitHelper, createPrinter, createQPrinter, renderTypedHelpers} from
 import {sha256Hex} from './sha256.ts'
 export {sha256Hex} from './sha256.ts'
 
-export const GDP_WIRED_VERSION = '0.64.0'
+export const GDP_WIRED_VERSION = '0.65.0'
 
 // Compile-time exhaustive Kind and Machine-part tables: adding any new KindInfo variant or Machine property fails `tsc`.
 const KIND_INFO_TABLE: Record<KindInfo['kind'], true> = {
@@ -77,7 +78,7 @@ export const KIND_NAMES = Object.keys(KIND_INFO_TABLE) as readonly KindInfo['kin
 const EMIT_MACHINE_PARTS: Record<keyof Machine, true> = {
   name: true, params: true, inputs: true, state: true, maps: true, inputMaps: true,
   step: true, pre: true, assume: true, primitiveFailure: true, history: true,
-  sums: true, counts: true, leasts: true, fns: true, facts: true, relations: true,
+  sums: true, counts: true, leasts: true, fns: true, facts: true, relations: true, bigint: true,
 }
 void EMIT_MACHINE_PARTS
 
@@ -224,6 +225,7 @@ export function machineDigest(m: Machine): string {
     ...(m.counts ? {counts: m.counts} : {}),
     ...(m.leasts ? {leasts: m.leasts} : {}),
     ...(m.relations ? {relations: m.relations} : {}),
+    ...(m.bigint ? {bigint: true} : {}),
     ...(m.fns ? {fns: Object.fromEntries(Object.entries(m.fns).map(([k, f]) => [k, stripFnMeta(f)]))} : {}),
   }
   return `sha256:${sha256Hex(canonicalJson(norm))}`
@@ -277,7 +279,8 @@ function sanitizeComment(s: string): string {
 
 function kindTsType(k: KindInfo): string {
   switch (k.kind) {
-    case 'nat': case 'int': case 'decimal': return 'number'
+    case 'nat': case 'int': return 'number'
+    case 'decimal': return k.repr === 'string' ? 'string' : k.repr === 'bigint' ? 'bigint' : 'number'
     case 'bool': return 'boolean'
     case 'oneOf': return k.values.map(v => JSON.stringify(v)).join(' | ')
     case 'maybe': return `${kindTsType(k.of)} | null`
@@ -295,7 +298,8 @@ function kindTsType(k: KindInfo): string {
 
 function kindDefaultTs(k: KindInfo): string {
   switch (k.kind) {
-    case 'nat': case 'int': case 'decimal': return '0'
+    case 'nat': case 'int': return '0'
+    case 'decimal': return k.repr === 'string' ? "'0'" : k.repr === 'bigint' ? '0n' : '0'
     case 'bool': return 'false'
     case 'oneOf': return JSON.stringify(k.values[0]!)
     case 'maybe': return 'null'
@@ -315,7 +319,11 @@ function kindDefaultTs(k: KindInfo): string {
 function rawToTsLiteral(val: Raw | undefined, k: KindInfo): string {
   if (val === undefined) return kindDefaultTs(k)
   switch (k.kind) {
-    case 'nat': case 'int': case 'decimal': case 'unknown': return typeof val === 'number' ? String(val) : '0'
+    case 'nat': case 'int': case 'unknown': return typeof val === 'number' ? String(val) : '0'
+    case 'decimal':
+      if (k.repr === 'bigint') return typeof val === 'bigint' ? `${val}n` : '0n'
+      if (k.repr === 'string') return typeof val === 'string' ? JSON.stringify(val) : typeof val === 'number' ? JSON.stringify(String(val)) : "'0'"
+      return typeof val === 'number' ? String(val) : '0'
     case 'bool': return val ? 'true' : 'false'
     case 'oneOf': return JSON.stringify(typeof val === 'string' ? val : k.values[0]!)
     case 'maybe': return val === null ? 'null' : rawToTsLiteral(val, k.of)
@@ -421,8 +429,9 @@ function kindGuardChecks(k: KindInfo, expr: string): string[] {
       })
     case 'str':
       return k.maxLength !== undefined ? [`(${expr}.length > ${k.maxLength})`] : []
-    case 'bool':
     case 'decimal':
+      return k.repr === 'bigint' ? [`typeof ${expr} !== 'bigint'`] : []
+    case 'bool':
     case 'fixed':
     case 'unknown':
       return []
@@ -486,14 +495,66 @@ function cancelSigned(lin: LinForm, signedVars: ReadonlySet<string>): void {
   for (const [k, v] of [...lin.signed]) if (v === 0) lin.signed.delete(k)
 }
 
+type BigLinForm = {
+  vars: Map<string, bigint>
+  signed: Map<string, bigint>
+  constVal: bigint
+  rest: {coeff: bigint, e: E}[]
+}
+
+function emptyLinBig(): BigLinForm { return {vars: new Map(), signed: new Map(), constVal: 0n, rest: []} }
+
+function addLinBig(dst: BigLinForm, e: E, scale: bigint): void {
+  if (scale === 0n) return
+  switch (e.op) {
+    case 'const': dst.constVal += scale * BigInt(e.value); return
+    case 'var': dst.vars.set(e.name, (dst.vars.get(e.name) ?? 0n) + scale); return
+    case 'add': addLinBig(dst, e.a, scale); addLinBig(dst, e.b, scale); return
+    case 'mul': addLinBig(dst, e.a, scale * BigInt(e.k)); return
+    case 'sub':
+    case 'prod':
+    case 'min':
+    case 'max':
+    case 'if':
+    case 'get':
+    case 'tup':
+    case 'proj':
+      dst.rest.push({coeff: scale, e})
+      return
+    default: return unreachable(e)
+  }
+}
+
+function cancelSignedBig(lin: BigLinForm, signedVars: ReadonlySet<string>): void {
+  for (const name of signedVars) {
+    const neg = `${name}$neg`
+    const p = lin.vars.get(name) ?? 0n
+    const qv = lin.vars.get(neg) ?? 0n
+    if (p === 0n || qv === 0n) continue
+    if (p > 0n && qv < 0n) {
+      const k = p < -qv ? p : -qv
+      lin.vars.set(name, p - k)
+      lin.vars.set(neg, qv + k)
+      lin.signed.set(name, (lin.signed.get(name) ?? 0n) + k)
+    } else if (p < 0n && qv > 0n) {
+      const k = -p < qv ? -p : qv
+      lin.vars.set(name, p + k)
+      lin.vars.set(neg, qv - k)
+      lin.signed.set(name, (lin.signed.get(name) ?? 0n) - k)
+    }
+  }
+  for (const [k, v] of [...lin.vars]) if (v === 0n) lin.vars.delete(k)
+  for (const [k, v] of [...lin.signed]) if (v === 0n) lin.signed.delete(k)
+}
+
 // --- Slot registration for Kind trees --------------------------------------------------------------------------------
 
 type Slot =
   | {kind: 'nat', ts: string}
   | {kind: 'bool', ts: string}
   | {kind: 'oneOf', ts: string, values: readonly string[]}
-  | {kind: 'intPos', ts: string, base: string}
-  | {kind: 'intNeg', ts: string, base: string}
+  | {kind: 'intPos', ts: string, base: string, isBig?: boolean}
+  | {kind: 'intNeg', ts: string, base: string, isBig?: boolean}
   | {kind: 'maybeSome', ts: string}
   | {kind: 'variantTag', ts: string, tagKey: string, cases: readonly string[]}
   | {kind: 'strId', ts: string, patterns: readonly string[]}
@@ -504,16 +565,17 @@ type SlotRegistry = {
   slots: Map<string, Slot>
   signedVars: Set<string>
   signedTs: Map<string, string>
+  signedBig: Set<string>
   strLiterals: Map<number, string>
 }
 
 function makeRegistry(): SlotRegistry {
   const strLiterals = new Map<number, string>()
   for (const [text, id] of interned()) strLiterals.set(id, text)
-  return {slots: new Map(), signedVars: new Set(), signedTs: new Map(), strLiterals}
+  return {slots: new Map(), signedVars: new Set(), signedTs: new Map(), signedBig: new Set(), strLiterals}
 }
 
-function registerKind(reg: SlotRegistry, rawName: string, kind: KindInfo, tsExpr: string, guard?: string): void {
+function registerKind(reg: SlotRegistry, rawName: string, kind: KindInfo, tsExpr: string, guard?: string, isBigSlot = false): void {
   const wrap = (expr: string, fallback: string) => (guard ? `(${guard} ? ${expr} : ${fallback})` : expr)
   switch (kind.kind) {
     case 'nat':
@@ -527,12 +589,16 @@ function registerKind(reg: SlotRegistry, rawName: string, kind: KindInfo, tsExpr
       reg.slots.set(rawName, {kind: 'oneOf', ts: wrap(tsExpr, JSON.stringify(kind.values[0]!)), values: kind.values})
       return
     case 'int':
-    case 'decimal':
+    case 'decimal': {
+      const bigSlot = isBigSlot || (kind.kind === 'decimal' && kind.repr === 'bigint')
+      const zero = bigSlot ? '0n' : '0'
       reg.signedVars.add(rawName)
-      reg.signedTs.set(rawName, wrap(tsExpr, '0'))
-      reg.slots.set(rawName, {kind: 'intPos', ts: wrap(tsExpr, '0'), base: rawName})
-      reg.slots.set(`${rawName}$neg`, {kind: 'intNeg', ts: wrap(tsExpr, '0'), base: rawName})
+      reg.signedTs.set(rawName, wrap(tsExpr, zero))
+      if (bigSlot) reg.signedBig.add(rawName)
+      reg.slots.set(rawName, {kind: 'intPos', ts: wrap(tsExpr, zero), base: rawName, ...(bigSlot ? {isBig: true} : {})})
+      reg.slots.set(`${rawName}$neg`, {kind: 'intNeg', ts: wrap(tsExpr, zero), base: rawName, ...(bigSlot ? {isBig: true} : {})})
       return
+    }
     case 'maybe': {
       reg.slots.set(`${rawName}$some`, {kind: 'maybeSome', ts: wrap(tsExpr, 'null')})
       const innerGuard = guard ? `${guard} && ${tsExpr} !== null` : `${tsExpr} !== null`
@@ -588,34 +654,38 @@ type EmitCtx = {
   readonly fnNames: Map<string, string>
   readonly boundKeys: Map<string, string>
   readonly cse: Map<string, {ts: string, kind: KindInfo}>
+  readonly bigint?: boolean
   usesMapsView?: boolean
 }
 
 function emitTsCode(ctx: EmitCtx) {
+  const big = ctx.bigint === true
   const slotAsNum = (name: string): string => {
-    if (ctx.boundKeys.has(name)) return ctx.boundKeys.get(name)!
+    if (ctx.boundKeys.has(name)) { const k = ctx.boundKeys.get(name)!; return big ? `BigInt(${k})` : k }
     const s = ctx.reg.slots.get(name)
     if (!s) return name
     switch (s.kind) {
-      case 'nat': case 'strLen': return s.ts
-      case 'bool': return `(${s.ts} ? 1 : 0)`
-      case 'maybeSome': return `(${s.ts} !== null ? 1 : 0)`
-      case 'intPos': return `Math.max(${s.ts}, 0)`
-      case 'intNeg': return `Math.max(-(${s.ts}), 0)`
+      case 'nat': case 'strLen': return big ? `BigInt(${s.ts})` : s.ts
+      case 'bool': return big ? `(${s.ts} ? 1n : 0n)` : `(${s.ts} ? 1 : 0)`
+      case 'maybeSome': return big ? `(${s.ts} !== null ? 1n : 0n)` : `(${s.ts} !== null ? 1 : 0)`
+      case 'intPos': return big ? (s.isBig ? `(${s.ts} > 0n ? ${s.ts} : 0n)` : `BigInt(Math.max(${s.ts}, 0))`) : `Math.max(${s.ts}, 0)`
+      case 'intNeg': return big ? (s.isBig ? `(${s.ts} < 0n ? -(${s.ts}) : 0n)` : `BigInt(Math.max(-(${s.ts}), 0))`) : `Math.max(-(${s.ts}), 0)`
       case 'oneOf': {
         ctx.helpers.add('idx')
-        return `$idx(${s.ts}, [${s.values.map(v => JSON.stringify(v)).join(', ')}])`
+        const idx = `$idx(${s.ts}, [${s.values.map(v => JSON.stringify(v)).join(', ')}])`
+        return big ? `BigInt(${idx})` : idx
       }
       case 'variantTag': {
         ctx.helpers.add('idx')
-        return `$idx(${propAccess(s.ts, s.tagKey)}, [${s.cases.map(v => JSON.stringify(v)).join(', ')}])`
+        const idx = `$idx(${propAccess(s.ts, s.tagKey)}, [${s.cases.map(v => JSON.stringify(v)).join(', ')}])`
+        return big ? `BigInt(${idx})` : idx
       }
       case 'strLike': {
         ctx.helpers.add('glob')
-        return `($globMatch(${JSON.stringify(s.pattern)}, ${s.ts}) ? 1 : 0)`
+        return big ? `($globMatch(${JSON.stringify(s.pattern)}, ${s.ts}) ? 1n : 0n)` : `($globMatch(${JSON.stringify(s.pattern)}, ${s.ts}) ? 1 : 0)`
       }
       case 'strId':
-        return s.ts
+        return big ? `BigInt(${s.ts})` : s.ts
       default: return unreachable(s)
     }
   }
@@ -623,7 +693,7 @@ function emitTsCode(ctx: EmitCtx) {
   const mapReadExpr = (rawMap: string, keyE: E): {expr: string, kind: KindInfo} => {
     const info = ctx.maps.get(rawMap)
     if (!info) throw new Error(`emit: unknown map ${rawMap}`)
-    const kTs = emitNum(keyE)
+    const kTs = big ? `Number(${emitNum(keyE)})` : emitNum(keyE)
     if (info.getterTpl) return {expr: info.getterTpl.replace('__K__', kTs), kind: info.fieldKind ?? {kind: 'nat'}}
     const def = info.dynamicDefaultExpr ?? String(info.defaultVal)
     return {expr: `(${info.stateExpr}.get(${kTs}) ?? ${def})`, kind: info.fieldKind ?? {kind: 'nat'}}
@@ -639,7 +709,12 @@ function emitTsCode(ctx: EmitCtx) {
     }
     const mDiv = /^(div|mod)\$(\d+)$/.exec(map)
     if (mDiv) {
-      const k = Number(mDiv[2]), a = emitNum(key)
+      const a = emitNum(key)
+      if (big) {
+        const k = `${mDiv[2]}n`
+        return mDiv[1] === 'div' ? `(${a} / ${k})` : `(${a} % ${k})`
+      }
+      const k = Number(mDiv[2])
       return mDiv[1] === 'div' ? `Math.floor(${a} / ${k})` : `(${a} % ${k})`
     }
     const fn = ctx.fns[map]
@@ -699,13 +774,26 @@ function emitTsCode(ctx: EmitCtx) {
   }
 
   const {printE: emitNum, printC: emitCond} = createPrinter({
+    bigint: big,
+    onBigHelper: h => { ctx.helpers.add(h) },
     preExpr: e => {
+      if (big) {
+        const bc = exactBigConst(e)
+        if (bc !== undefined) return `${bc}n`
+      }
       if (!ctx.cse.size) return undefined
       const hit = ctx.cse.get(JSON.stringify(e))
-      return hit?.kind.kind === 'nat' ? hit.ts : undefined
+      return hit?.kind.kind === 'nat' ? (big ? `BigInt(${hit.ts})` : hit.ts) : undefined
     },
     onVar: slotAsNum,
     onAdd: (a, b) => {
+      if (big) {
+        const lin = emptyLinBig()
+        addLinBig(lin, a, 1n)
+        addLinBig(lin, b, 1n)
+        cancelSignedBig(lin, ctx.reg.signedVars)
+        return formatLinBig(lin)
+      }
       const lin = emptyLin()
       addLin(lin, a, 1)
       addLin(lin, b, 1)
@@ -719,11 +807,13 @@ function emitTsCode(ctx: EmitCtx) {
       const fnExpr = emitFnCall(map, key)
       if (fnExpr !== undefined) return fnExpr
       const r = mapReadExpr(map, key)
-      if (r.kind.kind === 'bool') return `(${r.expr} ? 1 : 0)`
+      if (r.kind.kind === 'bool') return big ? `(${r.expr} ? 1n : 0n)` : `(${r.expr} ? 1 : 0)`
       if (r.kind.kind === 'oneOf') {
         ctx.helpers.add('idx')
-        return `$idx(${r.expr}, [${r.kind.values.map(v => JSON.stringify(v)).join(', ')}])`
+        const idx = `$idx(${r.expr}, [${r.kind.values.map(v => JSON.stringify(v)).join(', ')}])`
+        return big ? `BigInt(${idx})` : idx
       }
+      if (big && r.kind.kind !== 'decimal') return `BigInt(${r.expr})`
       return r.expr
     },
     onCmp: (op, a, b, negated) => emitCmp(op, a, b, negated),
@@ -788,9 +878,38 @@ function emitTsCode(ctx: EmitCtx) {
     return `(${pos.join(' + ')} - ${neg.join(' - ')})`
   }
 
+  const formatLinBig = (lin: BigLinForm): string => {
+    const pos: string[] = [], neg: string[] = []
+    const push = (expr: string, c: bigint) => {
+      if (c === 1n) pos.push(expr)
+      else if (c === -1n) neg.push(expr)
+      else if (c > 1n) pos.push(`${c}n * ${expr}`)
+      else if (c < -1n) neg.push(`${-c}n * ${expr}`)
+    }
+    for (const [k, c] of lin.signed) {
+      const sExpr = ctx.reg.signedTs.get(k)!
+      push(ctx.reg.signedBig.has(k) ? sExpr : `BigInt(${sExpr})`, c)
+    }
+    for (const [k, c] of lin.vars) push(slotAsNum(k), c)
+    for (const r of lin.rest) push(emitNum(r.e), r.coeff)
+    if (lin.constVal > 0n) pos.push(`${lin.constVal}n`)
+    else if (lin.constVal < 0n) neg.push(`${-lin.constVal}n`)
+    if (!pos.length && !neg.length) return '0n'
+    if (!neg.length) return pos.length === 1 ? pos[0]! : `(${pos.join(' + ')})`
+    if (!pos.length) return neg.length === 1 ? `(-${neg[0]!})` : `(-(${neg.join(' + ')}))`
+    return `(${pos.join(' + ')} - ${neg.join(' - ')})`
+  }
+
   const emitSignedDiff = (a: E, b: E): string => {
     if (a.op === 'sub' && b.op === 'sub' && sameNode(a.a, b.b) && sameNode(a.b, b.a)) return emitSignedDiff(a.a, a.b)
     if (a.op === 'if' && b.op === 'if' && sameNode(a.c, b.c)) return `(${emitCond(a.c)} ? ${emitSignedDiff(a.then, b.then)} : ${emitSignedDiff(a.else, b.else)})`
+    if (big) {
+      const lin = emptyLinBig()
+      addLinBig(lin, a, 1n)
+      addLinBig(lin, b, -1n)
+      cancelSignedBig(lin, ctx.reg.signedVars)
+      return formatLinBig(lin)
+    }
     const lin = emptyLin()
     addLin(lin, a, 1)
     addLin(lin, b, -1)
@@ -883,6 +1002,24 @@ function emitTsCode(ctx: EmitCtx) {
       return `(${keep.map(v => `${cb.ts} === ${JSON.stringify(v)}`).join(' || ')})`
     }
     // Linear cancellation for signed Int/Decimal comparisons
+    const effOp = !negated ? (op === '=' ? '===' : op) : (op === '<' ? '>=' : op === '<=' ? '>' : '!==')
+    if (big) {
+      const lin = emptyLinBig()
+      addLinBig(lin, a, 1n)
+      addLinBig(lin, b, -1n)
+      cancelSignedBig(lin, ctx.reg.signedVars)
+      const lhs = emptyLinBig(), rhs = emptyLinBig()
+      for (const [k, c] of lin.signed) { if (c > 0n) lhs.signed.set(k, c); else rhs.signed.set(k, -c) }
+      for (const [k, c] of lin.vars) { if (c > 0n) lhs.vars.set(k, c); else rhs.vars.set(k, -c) }
+      for (const r of lin.rest) { if (r.coeff > 0n) lhs.rest.push(r); else rhs.rest.push({coeff: -r.coeff, e: r.e}) }
+      const lhsHas = lhs.signed.size + lhs.vars.size + lhs.rest.length > 0
+      const rhsHas = rhs.signed.size + rhs.vars.size + rhs.rest.length > 0
+      if (lhsHas && !rhsHas) rhs.constVal = -lin.constVal
+      else if (!lhsHas && rhsHas) lhs.constVal = lin.constVal
+      else if (lin.constVal >= 0n) lhs.constVal = lin.constVal
+      else rhs.constVal = -lin.constVal
+      return `(${formatLinBig(lhs)} ${effOp} ${formatLinBig(rhs)})`
+    }
     const lin = emptyLin()
     addLin(lin, a, 1)
     addLin(lin, b, -1)
@@ -897,7 +1034,6 @@ function emitTsCode(ctx: EmitCtx) {
     else if (!lhsHas && rhsHas) lhs.constVal = lin.constVal
     else if (lin.constVal >= 0) lhs.constVal = lin.constVal
     else rhs.constVal = -lin.constVal
-    const effOp = !negated ? (op === '=' ? '===' : op) : (op === '<' ? '>=' : op === '<=' ? '>' : '!==')
     return `(${formatLin(lhs)} ${effOp} ${formatLin(rhs)})`
   }
 
@@ -910,7 +1046,7 @@ function emitTsCode(ctx: EmitCtx) {
       if (e.then.op === 'const' && e.then.value === 0 && e.else.op === 'const' && e.else.value === 1) return emitCond({op: 'not', x: e.c})
       return `(${emitCond(e.c)} ? ${emitBoolVal(e.then)} : ${emitBoolVal(e.else)})`
     }
-    return `(${emitNum(e)} !== 0)`
+    return big ? `(${emitNum(e)} !== 0n)` : `(${emitNum(e)} !== 0)`
   }
 
   const emitChoiceVal = (e: E, values: readonly string[]): string => {
@@ -918,7 +1054,7 @@ function emitTsCode(ctx: EmitCtx) {
     const ch = choiceSlotOf(e)
     if (ch && ch.values.join('\0') === values.join('\0')) return ch.ts
     if (e.op === 'if') return `(${emitCond(e.c)} ? ${emitChoiceVal(e.then, values)} : ${emitChoiceVal(e.else, values)})`
-    return `([${values.map(v => JSON.stringify(v)).join(', ')}] as const)[${emitNum(e)}] ?? ${JSON.stringify(values[0]!)}`
+    return `([${values.map(v => JSON.stringify(v)).join(', ')}] as const)[${big ? `Number(${emitNum(e)})` : emitNum(e)}] ?? ${JSON.stringify(values[0]!)}`
   }
 
   const emitStrVal = (e: E): string => {
@@ -953,7 +1089,7 @@ function emitTsCode(ctx: EmitCtx) {
       const idx = emitNum(t)
       return kind.cases.slice(0, -1).reduceRight((acc, [caseName, fields], i) => {
         const fStr = fields.map(([f, fk]) => `${propKey(f)}: ${emitKindVal(fk, `${baseName}.${caseName}.${f}`, part => branch(getE(part)))}`).join(', ')
-        return `(${idx} === ${i} ? { ${propKey(kind.tagKey)}: ${JSON.stringify(caseName)}${fStr ? `, ${fStr}` : ''} } : ${acc})`
+        return `(${idx} === ${big ? `${i}n` : i} ? { ${propKey(kind.tagKey)}: ${JSON.stringify(caseName)}${fStr ? `, ${fStr}` : ''} } : ${acc})`
       }, (() => {
         const [caseName, fields] = kind.cases.at(-1)!
         const fStr = fields.map(([f, fk]) => `${propKey(f)}: ${emitKindVal(fk, `${baseName}.${caseName}.${f}`, part => branch(getE(part)))}`).join(', ')
@@ -965,10 +1101,11 @@ function emitTsCode(ctx: EmitCtx) {
 
   const emitKindVal = (kind: KindInfo, baseName: string, getE: (part: string) => E): string => {
     switch (kind.kind) {
-      case 'nat': case 'unknown': return emitNum(getE(baseName))
+      case 'nat': case 'unknown': return big ? `Number(${emitNum(getE(baseName))})` : emitNum(getE(baseName))
       case 'bool': return emitBoolVal(getE(baseName))
       case 'oneOf': return emitChoiceVal(getE(baseName), kind.values)
-      case 'int': case 'decimal': return emitSignedDiff(getE(baseName), getE(`${baseName}$neg`))
+      case 'int': return big ? `Number(${emitSignedDiff(getE(baseName), getE(`${baseName}$neg`))})` : emitSignedDiff(getE(baseName), getE(`${baseName}$neg`))
+      case 'decimal': return emitSignedDiff(getE(baseName), getE(`${baseName}$neg`))
       case 'maybe': {
         const some = emitBoolVal(getE(`${baseName}$some`))
         if (some === 'false') return 'null'
@@ -1100,16 +1237,37 @@ function collectFnHelpers(fns: Record<string, Fn> | undefined, helpers: Set<Emit
   return {fnNames, fnHelperLines}
 }
 
-function buildArithDesc(decPlaces: ReadonlySet<number>, roundedPlaces: ReadonlySet<number>): string {
+function scaleDecimalExpr(k: Extract<KindInfo, {kind: 'decimal'}>, expr: string, name: string, big: boolean, helpers: Set<EmitHelper>, isState = false): string {
+  if (k.repr === 'bigint') return expr
+  if (big) {
+    if (!isState && k.round === 'half-even') { helpers.add('decRoundBig'); return `$decRoundBig(${expr}, ${k.places}, ${JSON.stringify(name)})` }
+    helpers.add('decBig')
+    return `$decBig(${expr}, ${k.places}, ${JSON.stringify(name)})`
+  }
+  if (!isState && k.round === 'half-even') { helpers.add('decRound'); return `$decRound(${expr}, ${k.places}, ${JSON.stringify(name)})` }
+  helpers.add('dec')
+  return `$dec(${expr}, ${k.places}, ${10 ** k.places}, ${JSON.stringify(name)})`
+}
+
+function formatDecimalExpr(k: Extract<KindInfo, {kind: 'decimal'}>, val: string, big: boolean, helpers: Set<EmitHelper>): string {
+  if (k.repr === 'bigint') return val
+  if (k.repr === 'string') { helpers.add('fmtDecBig'); return `$fmtDecBig(${val}, ${k.places})` }
+  return big ? `(Number(${val}) / ${10 ** k.places})` : `(${val}) / ${10 ** k.places}`
+}
+
+function buildArithDesc(decPlaces: ReadonlySet<number>, roundedPlaces: ReadonlySet<number>, big = false): string {
   const placesList = [...decPlaces].sort((a, b) => a - b)
   const roundedList = [...roundedPlaces].sort((a, b) => a - b)
+  const range = big ? 'arbitrary-precision bigint' : 'safe integer range <= 2^53 - 1'
   if (roundedList.length > 0) {
-    return `exact scaled fixed-point integers (${placesList.map(p => `10^-${p}`).join(', ')}); inputs rounded half-even to ${roundedList.map(p => `10^-${p}`).join(', ')}; laws hold for the rounded values; safe integer range <= 2^53 - 1`
+    return `exact scaled fixed-point integers (${placesList.map(p => `10^-${p}`).join(', ')}); inputs rounded half-even to ${roundedList.map(p => `10^-${p}`).join(', ')}; laws hold for the rounded values; ${range}`
   }
   if (placesList.length > 0) {
-    return `exact scaled fixed-point integers (${placesList.map(p => `10^-${p}`).join(', ')}); throws RangeError on inputs exceeding ${placesList.join('/')} decimal places (matching encodeInput); safe integer range <= 2^53 - 1`
+    return `exact scaled fixed-point integers (${placesList.map(p => `10^-${p}`).join(', ')}); throws RangeError on inputs exceeding ${placesList.join('/')} decimal places (matching encodeInput); ${range}`
   }
-  return 'exact JavaScript safe integers over N/Z (truncated natural subtraction max(0, a - b); safe range <= 2^53 - 1)'
+  return big
+    ? 'exact arbitrary-precision bigint integers over N/Z (truncated natural subtraction max(0n, a - b))'
+    : 'exact JavaScript safe integers over N/Z (truncated natural subtraction max(0, a - b); safe range <= 2^53 - 1)'
 }
 
 // --- Header comment formatter ----------------------------------------------------------------------------------------
@@ -1176,6 +1334,7 @@ export function emitFun(f: AnyFun, opts: EmitFunOptions = {}): EmitResult {
   }
 
   const m = meta.rule.machine
+  const big = m.bigint === true
   const digest = machineDigest(m)
   const fnName = toCamel(opts.name ?? meta.name)
   const hasParams = meta.params.length > 0
@@ -1196,15 +1355,13 @@ export function emitFun(f: AnyFun, opts: EmitFunOptions = {}): EmitResult {
   // Register params & inputs; top-level decimal fields get clean scaled locals (e.g. `const $p_approveAt = $dec(...)`)
   for (const [n, , k] of meta.params) {
     if (k.kind === 'decimal') {
-      const local = safeVar('$p_', n)
-      if (k.round === 'half-even') {
-        helpers.add('decRound')
-        scaleLines.push(`  const ${local} = $decRound(${propAccess('params', n)}, ${k.places}, ${JSON.stringify(n)})`)
+      if (k.repr === 'bigint') {
+        registerKind(reg, n, k, propAccess('params', n), undefined, true)
       } else {
-        helpers.add('dec')
-        scaleLines.push(`  const ${local} = $dec(${propAccess('params', n)}, ${k.places}, ${10 ** k.places}, ${JSON.stringify(n)})`)
+        const local = safeVar('$p_', n)
+        scaleLines.push(`  const ${local} = ${scaleDecimalExpr(k, propAccess('params', n), n, big, helpers)}`)
+        registerKind(reg, n, k, local, undefined, big)
       }
-      registerKind(reg, n, k, local)
     } else {
       emitFixedPrep(n, k, propAccess('params', n), helpers, scaleLines)
       registerKind(reg, n, k, propAccess('params', n))
@@ -1212,22 +1369,20 @@ export function emitFun(f: AnyFun, opts: EmitFunOptions = {}): EmitResult {
   }
   for (const [n, , k] of meta.inputs) {
     if (k.kind === 'decimal') {
-      const local = safeVar('$a_', n)
-      if (k.round === 'half-even') {
-        helpers.add('decRound')
-        scaleLines.push(`  const ${local} = $decRound(${propAccess('args', n)}, ${k.places}, ${JSON.stringify(n)})`)
+      if (k.repr === 'bigint') {
+        registerKind(reg, n, k, propAccess('args', n), undefined, true)
       } else {
-        helpers.add('dec')
-        scaleLines.push(`  const ${local} = $dec(${propAccess('args', n)}, ${k.places}, ${10 ** k.places}, ${JSON.stringify(n)})`)
+        const local = safeVar('$a_', n)
+        scaleLines.push(`  const ${local} = ${scaleDecimalExpr(k, propAccess('args', n), n, big, helpers)}`)
+        registerKind(reg, n, k, local, undefined, big)
       }
-      registerKind(reg, n, k, local)
     } else {
       emitFixedPrep(n, k, propAccess('args', n), helpers, scaleLines)
       registerKind(reg, n, k, propAccess('args', n))
     }
   }
 
-  const ctx: EmitCtx = {reg, flags: new Map(), maps: new Map(), fns: m.fns ?? {}, helpers, fnNames, boundKeys: new Map(), cse: new Map()}
+  const ctx: EmitCtx = {reg, flags: new Map(), maps: new Map(), fns: m.fns ?? {}, helpers, fnNames, boundKeys: new Map(), cse: new Map(), ...(big ? {bigint: true} : {})}
   const em = emitTsCode(ctx)
 
   const paramChecks = meta.params.flatMap(([n, , k]) => kindGuardChecks(k, propAccess('params', n)))
@@ -1247,7 +1402,7 @@ export function emitFun(f: AnyFun, opts: EmitFunOptions = {}): EmitResult {
   const outFields: [string, string][] = []
   for (const [n, , k] of meta.outputs) {
     const val = em.emitKindVal(k, `out.${n}`, part => m.step.state?.[part] ?? m.state[part] ?? {op: 'const', value: 0})
-    const finalExpr = k.kind === 'decimal' ? `(${val}) / ${10 ** k.places}` : val
+    const finalExpr = k.kind === 'decimal' ? formatDecimalExpr(k, val, big, helpers) : val
     if (meta.outputs.length > 1) {
       const local = PLAIN_IDENT.test(n) && !RESERVED_IDENT.has(n) && n !== 'args' && n !== 'params' ? n : safeVar('$out_', n)
       outLocals.push(`  const ${local}: ${kindTsType(k)} = ${finalExpr}`)
@@ -1261,7 +1416,7 @@ export function emitFun(f: AnyFun, opts: EmitFunOptions = {}): EmitResult {
     }
   }
 
-  const arithDesc = buildArithDesc(decPlaces, roundedPlaces)
+  const arithDesc = buildArithDesc(decPlaces, roundedPlaces, big)
 
   const lines: string[] = [
     ...renderHeader({name: meta.name, kind: 'fun', digest, arithmetic: arithDesc, laws: reports, ...(opts.provenance ? {provenance: opts.provenance} : {})}),
@@ -1285,7 +1440,10 @@ export function emitFun(f: AnyFun, opts: EmitFunOptions = {}): EmitResult {
 
   if (hasParams && opts.defaultParams) {
     lines.push('export function defaultParams(): Params {', '  return {')
-    for (const [n] of meta.params) lines.push(`    ${propKey(n)}: ${JSON.stringify(opts.defaultParams[n])},`)
+    for (const [n] of meta.params) {
+      const val = opts.defaultParams[n]
+      lines.push(`    ${propKey(n)}: ${typeof val === 'bigint' ? `${val}n` : JSON.stringify(val)},`)
+    }
     lines.push('  }', '}', '')
   }
 
@@ -1370,6 +1528,7 @@ function registerAnyCellParts(
   helpers: Set<EmitHelper>,
   mMaps: Record<string, number> | undefined,
   prefix: string,
+  big = false,
 ): void {
   const mkGetter = (raw: string, retType: string, bodyExpr: string, fallback: string, fieldKind: KindInfo) => {
     const gid = safeVar(prefix, raw)
@@ -1409,6 +1568,12 @@ function registerAnyCellParts(
       mkGetter(`${rawBase}$neg`, 'number', `Math.max(-(${vExpr}), 0)`, '0', {kind: 'nat'})
       return
     case 'decimal': {
+      if (big) {
+        const sCall = scaleDecimalExpr(kind, vExpr, rawBase, true, helpers)
+        mkGetter(rawBase, 'bigint', `((($v) => ($v > 0n ? $v : 0n))(${sCall}))`, '0n', kind)
+        mkGetter(`${rawBase}$neg`, 'bigint', `((($v) => ($v < 0n ? -$v : 0n))(${sCall}))`, '0n', kind)
+        return
+      }
       const scale = 10 ** kind.places
       const sCall = kind.round === 'half-even'
         ? (helpers.add('decRound'), `$decRound(${vExpr}, ${kind.places}, ${JSON.stringify(rawBase)})`)
@@ -1420,12 +1585,12 @@ function registerAnyCellParts(
     case 'maybe': {
       mkGetter(`${rawBase}$some`, 'boolean', `(${vExpr} !== null)`, 'false', {kind: 'bool'})
       const ig = guard ? `${guard} && ${vExpr} !== null` : `${vExpr} !== null`
-      registerAnyCellParts(rawBase, kind.of, mapName, containerExpr, rootType, rootIsMap, oneBased, defExpr, valAccess, ig, ctxMaps, cellGetters, helpers, mMaps, prefix)
+      registerAnyCellParts(rawBase, kind.of, mapName, containerExpr, rootType, rootIsMap, oneBased, defExpr, valAccess, ig, ctxMaps, cellGetters, helpers, mMaps, prefix, big)
       return
     }
     case 'record':
       for (const [f, fk] of kind.fields) {
-        registerAnyCellParts(`${rawBase}.${f}`, fk, mapName, containerExpr, rootType, rootIsMap, oneBased, defExpr, rv => propAccess(valAccess(rv), f), guard, ctxMaps, cellGetters, helpers, mMaps, prefix)
+        registerAnyCellParts(`${rawBase}.${f}`, fk, mapName, containerExpr, rootType, rootIsMap, oneBased, defExpr, rv => propAccess(valAccess(rv), f), guard, ctxMaps, cellGetters, helpers, mMaps, prefix, big)
       }
       return
     case 'variant': {
@@ -1435,7 +1600,7 @@ function registerAnyCellParts(
       for (const [c, fs] of kind.cases) {
         const cg = guard ? `${guard} && ${propAccess(vExpr, kind.tagKey)} === ${JSON.stringify(c)}` : `${propAccess(vExpr, kind.tagKey)} === ${JSON.stringify(c)}`
         for (const [f, fk] of fs) {
-          registerAnyCellParts(`${rawBase}.${c}.${f}`, fk, mapName, containerExpr, rootType, rootIsMap, oneBased, defExpr, rv => propAccess(valAccess(rv), f), cg, ctxMaps, cellGetters, helpers, mMaps, prefix)
+          registerAnyCellParts(`${rawBase}.${c}.${f}`, fk, mapName, containerExpr, rootType, rootIsMap, oneBased, defExpr, rv => propAccess(valAccess(rv), f), cg, ctxMaps, cellGetters, helpers, mMaps, prefix, big)
         }
       }
       return
@@ -1609,6 +1774,7 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
   }
 
   const rawM = r.machine
+  const big = rawM.bigint === true
   const m = rawM.history ? rawM : sumRuntime(rawM)
   const recompute = recomputedSums(rawM)
   const arity = mapArities(m)
@@ -1639,14 +1805,17 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
   const initReg = makeRegistry()
   for (const [n, , k] of meta.params) {
     if (k.kind === 'decimal') {
-      const local = safeVar('$p_', n)
-      const call = k.round === 'half-even'
-        ? (helpers.add('decRound'), `$decRound(${propAccess('params', n)}, ${k.places}, ${JSON.stringify(n)})`)
-        : (helpers.add('dec'), `$dec(${propAccess('params', n)}, ${k.places}, ${10 ** k.places}, ${JSON.stringify(n)})`)
-      initScaleLines.push(`  const ${local} = ${call}`)
-      stepScaleLines.push(`  const ${local} = ${call}`)
-      registerKind(reg, n, k, local)
-      registerKind(initReg, n, k, local)
+      if (k.repr === 'bigint') {
+        registerKind(reg, n, k, propAccess('params', n), undefined, true)
+        registerKind(initReg, n, k, propAccess('params', n), undefined, true)
+      } else {
+        const local = safeVar('$p_', n)
+        const call = scaleDecimalExpr(k, propAccess('params', n), n, big, helpers)
+        initScaleLines.push(`  const ${local} = ${call}`)
+        stepScaleLines.push(`  const ${local} = ${call}`)
+        registerKind(reg, n, k, local, undefined, big)
+        registerKind(initReg, n, k, local, undefined, big)
+      }
     } else {
       emitFixedPrep(n, k, propAccess('params', n), helpers, initScaleLines)
       emitFixedPrep(n, k, propAccess('params', n), helpers, stepScaleLines)
@@ -1656,12 +1825,14 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
   }
   for (const [n, , k] of meta.inputs) {
     if (k.kind === 'decimal') {
-      const local = safeVar('$i_', n)
-      const call = k.round === 'half-even'
-        ? (helpers.add('decRound'), `$decRound(${propAccess('input', n)}, ${k.places}, ${JSON.stringify(n)})`)
-        : (helpers.add('dec'), `$dec(${propAccess('input', n)}, ${k.places}, ${10 ** k.places}, ${JSON.stringify(n)})`)
-      stepScaleLines.push(`  const ${local} = ${call}`)
-      registerKind(reg, n, k, local)
+      if (k.repr === 'bigint') {
+        registerKind(reg, n, k, propAccess('input', n), undefined, true)
+      } else {
+        const local = safeVar('$i_', n)
+        const call = scaleDecimalExpr(k, propAccess('input', n), n, big, helpers)
+        stepScaleLines.push(`  const ${local} = ${call}`)
+        registerKind(reg, n, k, local, undefined, big)
+      }
     } else {
       emitFixedPrep(n, k, propAccess('input', n), helpers, stepScaleLines)
       registerKind(reg, n, k, propAccess('input', n))
@@ -1669,10 +1840,13 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
   }
   for (const [n, k] of meta.state) {
     if (k.kind === 'decimal') {
-      const local = safeVar('$s_', n)
-      helpers.add('dec')
-      stepScaleLines.push(`  const ${local} = $dec(${propAccess('state', n)}, ${k.places}, ${10 ** k.places}, ${JSON.stringify(n)})`)
-      registerKind(reg, n, k, local)
+      if (k.repr === 'bigint') {
+        registerKind(reg, n, k, propAccess('state', n), undefined, true)
+      } else {
+        const local = safeVar('$s_', n)
+        stepScaleLines.push(`  const ${local} = ${scaleDecimalExpr(k, propAccess('state', n), n, big, helpers, true)}`)
+        registerKind(reg, n, k, local, undefined, big)
+      }
     } else {
       emitFixedPrep(n, k, propAccess('state', n), helpers, stepScaleLines)
       registerKind(reg, n, k, propAccess('state', n))
@@ -1772,7 +1946,7 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
         cellPartMapNames.set(mapName, parts)
       } else {
         const before = new Set(ctxMaps.keys())
-        registerAnyCellParts(mapName, cellKind, mapName, propAccess('state', mapName), kindTsType(cellKind), true, false, defExpr, rv => rv, undefined, ctxMaps, cellGetters, helpers, m.maps, '$get_')
+        registerAnyCellParts(mapName, cellKind, mapName, propAccess('state', mapName), kindTsType(cellKind), true, false, defExpr, rv => rv, undefined, ctxMaps, cellGetters, helpers, m.maps, '$get_', big)
         cellPartMapNames.set(mapName, [...ctxMaps.keys()].filter(k => !before.has(k)))
       }
     }
@@ -1814,7 +1988,7 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
       itemPartMapNames.set(itemName, [itemName])
     } else {
       const before = new Set(ctxMaps.keys())
-      registerAnyCellParts(itemName, itemKind, itemName, propAccess('state', itemName), kindTsType(itemKind), false, false, kindDefaultTs(itemKind), rv => rv, undefined, ctxMaps, cellGetters, helpers, m.maps, '$item_')
+      registerAnyCellParts(itemName, itemKind, itemName, propAccess('state', itemName), kindTsType(itemKind), false, false, kindDefaultTs(itemKind), rv => rv, undefined, ctxMaps, cellGetters, helpers, m.maps, '$item_', big)
       itemPartMapNames.set(itemName, [...ctxMaps.keys()].filter(k => !before.has(k)))
     }
   }
@@ -1824,7 +1998,7 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
     const nodeTs = `{ readonly value: ${kindTsType(nt.kind)}${nt.children.map(c => `; readonly ${propKey(c)}: number`).join('')} }`
     reg.slots.set(`${nt.name}_size`, {kind: 'nat', ts: `${propAccess('state', nt.name)}.length`})
     const before = new Set(ctxMaps.keys())
-    registerAnyCellParts(nt.name, nt.kind, nt.name, propAccess('state', nt.name), nodeTs, false, true, `{ value: ${kindDefaultTs(nt.kind)}${nt.children.map(c => `, ${propKey(c)}: 0`).join('')} }`, rv => `${rv}.value`, undefined, ctxMaps, cellGetters, helpers, m.maps, '$node_')
+    registerAnyCellParts(nt.name, nt.kind, nt.name, propAccess('state', nt.name), nodeTs, false, true, `{ value: ${kindDefaultTs(nt.kind)}${nt.children.map(c => `, ${propKey(c)}: 0`).join('')} }`, rv => `${rv}.value`, undefined, ctxMaps, cellGetters, helpers, m.maps, '$node_', big)
     for (const c of nt.children) {
       const raw = `${nt.name}^${c}`
       const gid = safeVar('$nodec_', raw)
@@ -1883,7 +2057,7 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
       carriedPrepLines.push(`  for (const $clit of ${propAccess('input', cl.name)}) if (${itemChk.join(' || ')}) throw new RangeError(${JSON.stringify(`${meta.name}: invalid carried list ${cl.name}`)})`)
     }
     const before = new Set(ctxMaps.keys())
-    registerAnyCellParts(cl.name, cl.kind, cl.name, propAccess('input', cl.name), kindTsType(cl.kind), false, false, kindDefaultTs(cl.kind), rv => rv, undefined, ctxMaps, cellGetters, helpers, undefined, '$cl_')
+    registerAnyCellParts(cl.name, cl.kind, cl.name, propAccess('input', cl.name), kindTsType(cl.kind), false, false, kindDefaultTs(cl.kind), rv => rv, undefined, ctxMaps, cellGetters, helpers, undefined, '$cl_', big)
     carriedListPartNames.set(cl.name, [...ctxMaps.keys()].filter(k => !before.has(k)))
     for (const f of cl.folds) {
       const fVar = safeVar(`$fold_${cl.name}_`, f.name)
@@ -1915,7 +2089,7 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
     reg.slots.set(l.some, {kind: 'nat', ts: safeVar('$leastSome_', lname)})
   }
 
-  const ctx: EmitCtx = {reg, flags: new Map(), maps: ctxMaps, fns: m.fns ?? {}, helpers, fnNames, boundKeys: new Map(), cse: new Map()}
+  const ctx: EmitCtx = {reg, flags: new Map(), maps: ctxMaps, fns: m.fns ?? {}, helpers, fnNames, boundKeys: new Map(), cse: new Map(), ...(big ? {bigint: true} : {})}
   const em = emitTsCode(ctx)
 
   const initCtx: EmitCtx = {...ctx, reg: initReg, flags: new Map(), maps: new Map(), cse: new Map()}
@@ -2051,7 +2225,7 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
   for (const [n, k] of meta.state) {
     if (historyFields && historyFields.sums.some(([sn]) => sn === n)) continue
     const rawVal = em.emitKindVal(k, n, part => m.step.state?.[part] ?? {op: 'var', name: part})
-    const val = k.kind === 'decimal' ? `(${rawVal}) / ${10 ** k.places}` : rawVal
+    const val = k.kind === 'decimal' ? formatDecimalExpr(k, rawVal, big, helpers) : rawVal
     nextScalars.push([n, val])
     if (k.kind === 'oneOf' || k.kind === 'bool' || k.kind === 'nat') {
       const rawE = m.step.state?.[n]
@@ -2196,7 +2370,7 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
             const pw = m.step.maps?.[part]
             return pw && 'each' in pw ? pw.value : {op: 'get', map: part, key: {op: 'var', name: firstW.each}}
           })
-          const finalCellVal = cellKind.kind === 'decimal' ? `(${cellVal}) / ${10 ** cellKind.places}` : cellVal
+          const finalCellVal = cellKind.kind === 'decimal' ? formatDecimalExpr(cellKind, cellVal, big, helpers) : cellVal
           for (const bn of boundNames) ctx.boundKeys.delete(bn)
           const eqFn = `($a: ${kindTsType(cellKind)}, $b: ${kindTsType(cellKind)}) => ${emitCellEq(cellKind, '$a', '$b')}`
           const resVar = safeVar('$cw_', mapName)
@@ -2207,12 +2381,12 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
           )
           nextMapFields.push([mapName, localMap], [`${mapName}_default`, localDef])
         } else {
-          const kExpr = em.emitNum(firstW.key)
+          const kExpr = big ? `Number(${em.emitNum(firstW.key)})` : em.emitNum(firstW.key)
           const cellVal = em.emitKindVal(cellKind, mapName, part => {
             const pw = m.step.maps?.[part]
             return pw && 'key' in pw ? pw.value : {op: 'get', map: part, key: firstW.key}
           })
-          const finalCellVal = cellKind.kind === 'decimal' ? `(${cellVal}) / ${10 ** cellKind.places}` : cellVal
+          const finalCellVal = cellKind.kind === 'decimal' ? formatDecimalExpr(cellKind, cellVal, big, helpers) : cellVal
           mapUpdateLines.push(`  const ${localMap} = new Map(${propAccess('state', mapName)})`, `  ${localMap}.set(${kExpr}, ${finalCellVal})`)
           nextMapFields.push([mapName, localMap])
           if (cellEachMaps.has(mapName)) nextMapFields.push([`${mapName}_default`, propAccess('state', `${mapName}_default`)])
@@ -2274,7 +2448,7 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
         const pw = m.step.maps?.[part]
         return pw && 'each' in pw ? pw.value : {op: 'get', map: part, key: {op: 'var', name: firstW.each}}
       })
-      const finalVal = itemKind.kind === 'decimal' ? `(${valExpr}) / ${10 ** itemKind.places}` : valExpr
+      const finalVal = itemKind.kind === 'decimal' ? formatDecimalExpr(itemKind, valExpr, big, helpers) : valExpr
       for (const bn of boundNames) ctx.boundKeys.delete(bn)
       itemUpdateLines.push(
         `  const $len_${itemName} = ${nextLenExpr}`,
@@ -2283,12 +2457,12 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
       )
     } else if (firstW && 'key' in firstW) {
       itemUpdateLines.push(`  const ${localList} = [...${propAccess('state', itemName)}]`)
-      const kExpr = em.emitNum(firstW.key)
+      const kExpr = big ? `Number(${em.emitNum(firstW.key)})` : em.emitNum(firstW.key)
       const valExpr = em.emitKindVal(itemKind, itemName, part => {
         const pw = m.step.maps?.[part]
         return pw && 'key' in pw ? pw.value : {op: 'get', map: part, key: firstW.key}
       })
-      const finalVal = itemKind.kind === 'decimal' ? `(${valExpr}) / ${10 ** itemKind.places}` : valExpr
+      const finalVal = itemKind.kind === 'decimal' ? formatDecimalExpr(itemKind, valExpr, big, helpers) : valExpr
       itemUpdateLines.push(
         `  const $len_${itemName} = ${nextLenExpr}`,
         `  const $idx_${itemName} = ${kExpr}`,
@@ -2314,7 +2488,7 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
       const pw = m.step.maps?.[part]
       return pw && 'key' in pw ? pw.value : {op: 'const', value: 0}
     })
-    const finalVal = nt.kind.kind === 'decimal' ? `(${valExpr}) / ${10 ** nt.kind.places}` : valExpr
+    const finalVal = nt.kind.kind === 'decimal' ? formatDecimalExpr(nt.kind, valExpr, big, helpers) : valExpr
     const childEntries = nt.children.map(c => {
       const pw = m.step.maps?.[`${nt.name}^${c}`]
       return `${propKey(c)}: ${pw && 'key' in pw ? em.emitNum(pw.value) : '0'}`
@@ -2452,7 +2626,7 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
     if (historyFields.prune) nextHistoryFields.push(['_last', propAccess('input', historyFields.prune.order)])
   }
 
-  const arithDesc = buildArithDesc(decPlaces, roundedPlaces)
+  const arithDesc = buildArithDesc(decPlaces, roundedPlaces, big)
 
   const lines: string[] = [
     ...renderHeader({name: meta.name, kind, digest, arithmetic: arithDesc, laws: reports, ...(opts.provenance ? {provenance: opts.provenance} : {})}),
@@ -2519,7 +2693,7 @@ function emitRuleInternal(r: AnyRule, opts: EmitRuleOptions, kind: 'rule' | 'cha
   const initReturnFields: string[] = []
   for (const [n, k] of meta.state) {
     const rawInit = initEm.emitKindVal(k, n, part => m.state[part] ?? {op: 'const', value: 0})
-    const initVal = k.kind === 'decimal' ? `(${rawInit}) / ${10 ** k.places}` : rawInit
+    const initVal = k.kind === 'decimal' ? formatDecimalExpr(k, rawInit, big, helpers) : rawInit
     initReturnFields.push(`    ${propKey(n)}: ${initVal},`)
   }
   for (const sn of sumNames) initReturnFields.push(`    ${propKey(sn)}: 0,`)

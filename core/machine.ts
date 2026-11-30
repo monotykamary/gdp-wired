@@ -79,6 +79,8 @@ export type Machine = {
   // Fixed-width failures are observable exceptions, never excluded assumptions.
   // Symbolic state updates include their rollback branch; runtimes throw before writes.
   primitiveFailure?: C
+  // Exact arbitrary-precision bigint mode (set automatically for decimals past 8 places or bigint representations).
+  bigint?: boolean
   name: string
   params: string[]
   inputs: string[]
@@ -246,17 +248,80 @@ export const bit = (name: string): C => any(same(x(name), n(0)), same(x(name), n
 // both values (Euclid's division), so a goal about them is Presburger arithmetic the kernel already decides: nothing
 // new is trusted. The runtimes compute them as Math.floor(x / k) and x % k; the Lean export defines them as Lean's
 // x / k and x % k and proves the two facts of those by omega.
-export const divName = (k: number): string => `div$${k}`
-export const modName = (k: number): string => `mod$${k}`
+export const divName = (k: number | bigint): string => `div$${k}`
+export const modName = (k: number | bigint): string => `mod$${k}`
 const arithRe = /^(div|mod)\$(\d+)$/
 export const isArithmetic = (name: string): boolean => arithRe.test(name)
 export const divisor = (k: number, what: string): number => {
   if (!Number.isSafeInteger(k) || k < 1) throw new RangeError(`${what} divides by a whole number at least 1, not ${k}`)
   return k
 }
-// The constants some terms divide by.
+export const bigDivisor = (k: number | bigint, what: string): bigint => {
+  if (typeof k === 'bigint') { if (k < 1n) throw new RangeError(`${what} divides by a whole number at least 1, not ${k}`); return k }
+  if (!Number.isSafeInteger(k) || k < 1) throw new RangeError(`${what} divides by a whole number at least 1, not ${k}`)
+  return BigInt(k)
+}
+
+// Arbitrary-precision naturals encoded inside standard E via base-10^9 Horner decomposition:
+// every const.value and mul.k stays a tiny safe integer (< 10^9), so E, Kernel.lean, and Cert.lean need zero AST changes.
+const BIG_RADIX = 1_000_000_000n
+export function bigConstE(value: bigint): E {
+  if (value < 0n) throw new RangeError(`${value} is not a natural`)
+  if (value <= 9007199254740991n) return observeAst(() => ({op: 'const', value: Number(value)}))
+  const limbs: number[] = []
+  let rem = value
+  while (rem > 0n) { limbs.push(Number(rem % BIG_RADIX)); rem /= BIG_RADIX }
+  let e: E = observeAst(() => ({op: 'const', value: limbs.pop()!}))
+  while (limbs.length) {
+    const lo = limbs.pop()!
+    e = observeAst(() => ({op: 'mul', k: 1_000_000_000, a: e}))
+    if (lo !== 0) e = observeAst(() => ({op: 'add', a: e, b: observeAst(() => ({op: 'const', value: lo}))}))
+  }
+  return e
+}
+export function bigMulE(factor: bigint, a: E): E {
+  if (factor < 0n) throw new RangeError(`${factor} is not a natural`)
+  if (factor <= 9007199254740991n) return observeAst(() => ({op: 'mul', k: Number(factor), a}))
+  const c = exactBigConst(a)
+  if (c !== undefined) return bigConstE(factor * c)
+  const limbs: number[] = []
+  let rem = factor
+  while (rem > 0n) { limbs.push(Number(rem % BIG_RADIX)); rem /= BIG_RADIX }
+  const top = limbs.pop()!
+  let e: E = top === 1 ? a : observeAst(() => ({op: 'mul', k: top, a}))
+  while (limbs.length) {
+    const lo = limbs.pop()!
+    e = observeAst(() => ({op: 'mul', k: 1_000_000_000, a: e}))
+    if (lo !== 0) {
+      const term: E = lo === 1 ? a : observeAst<E>(() => ({op: 'mul', k: lo, a}))
+      e = observeAst(() => ({op: 'add', a: e, b: term}))
+    }
+  }
+  return e
+}
+// Exact value of a constant-only expression (recognizes Horner-encoded bigints cleanly).
+export function exactBigConst(e: E): bigint | undefined {
+  switch (e.op) {
+    case 'const': return Number.isSafeInteger(e.value) && e.value >= 0 ? BigInt(e.value) : undefined
+    case 'add': { const a = exactBigConst(e.a), b = exactBigConst(e.b); return a !== undefined && b !== undefined ? a + b : undefined }
+    case 'mul': { if (!Number.isSafeInteger(e.k) || e.k < 0) return undefined; const a = exactBigConst(e.a); return a !== undefined ? BigInt(e.k) * a : undefined }
+    default: return undefined
+  }
+}
+
+// The constants some terms divide by (safe integers; bigDivisorsIn handles divisors past 2^53 - 1).
 export function divisorsIn(ts: readonly (E | C)[], out: Set<number> = new Set()): Set<number> {
-  for (const t of ts) for (const m of JSON.stringify(t).matchAll(/"op":"get","map":"(?:div|mod)\$(\d+)"/g)) out.add(Number(m[1]))
+  for (const t of ts) for (const m of JSON.stringify(t).matchAll(/"op":"get","map":"(?:div|mod)\$(\d+)"/g)) {
+    const k = Number(m[1])
+    if (Number.isSafeInteger(k)) out.add(k)
+  }
+  return out
+}
+export function bigDivisorsIn(ts: readonly (E | C)[], out: Set<bigint> = new Set()): Set<bigint> {
+  for (const t of ts) for (const m of JSON.stringify(t).matchAll(/"op":"get","map":"(?:div|mod)\$(\d+)"/g)) {
+    const k = BigInt(m[1]!)
+    if (k > 9007199254740991n) out.add(k)
+  }
   return out
 }
 // The two functions and their facts for each divisor: what a machine that divides by k declares.
@@ -272,10 +337,25 @@ export function arithmetic(ks: Iterable<number>): {fns: Record<string, Fn>, fact
   }
   return {fns, facts}
 }
+export function bigArithmetic(ks: Iterable<bigint>): {fns: Record<string, Fn>, facts: Law[]} {
+  const fns: Record<string, Fn> = {}, facts: Law[] = []
+  for (const k of [...new Set(ks)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const d = divName(k), r = modName(k), key = `x$${r}`, at = (map: string): E => get(map, x(key))
+    fns[d] = {js: `x => BigInt(x) / ${k}n`, lean: `fun x => x / ${k}`}
+    fns[r] = {js: `x => BigInt(x) % ${k}n`, lean: `fun x => x % ${k}`}
+    facts.push({name: `${r}: x = ${k}·(x div ${k}) + x mod ${k}`, forall: key, holds: same(x(key), plus(bigMulE(k, at(d)), at(r)))},
+      {name: `${r}: x mod ${k} < ${k}`, forall: key, holds: less(at(r), bigConstE(k))})
+  }
+  return {fns, facts}
+}
 // A machine with the functions and facts of every divisor its terms (or the laws given) read, those it lacks added.
-export function withArithmetic(m: Machine, more: readonly (E | C)[] = [], ks: Iterable<number> = []): Machine {
+export function withArithmetic(m: Machine, more: readonly (E | C)[] = [], ks: Iterable<number> = [], bigKs: Iterable<bigint> = []): Machine {
+  const terms = [...machineTerms(m), ...more]
   const all = divisorsIn(more, divisorsIn(machineTerms(m), new Set(ks)))
-  const {fns, facts} = arithmetic([...all].filter(k => !m.fns?.[modName(k)]))
+  const allBig = bigDivisorsIn(terms, new Set(bigKs))
+  const a1 = arithmetic([...all].filter(k => !m.fns?.[modName(k)]))
+  const a2 = bigArithmetic([...allBig].filter(k => !m.fns?.[modName(k)]))
+  const fns = {...a1.fns, ...a2.fns}, facts = [...a1.facts, ...a2.facts]
   if (!Object.keys(fns).length) return m
   return {...m, fns: {...m.fns, ...fns}, facts: [...(m.facts ?? []), ...facts]}
 }
@@ -1450,4 +1530,456 @@ export function search(m: Machine, law: Law, depth = 3, bound = 2): {params: Env
 // The cases of linear constraints in which a condition over plain variables has the given truth value.
 export function conditionCases(c: C, truth: boolean): Constraint[][] {
   return symC(c, {names: {}, reads: noReads}, truth).map(cs => cs.path)
+}
+
+// --- Arbitrary-precision bigint runtime twin (interpretBig / compileBigJs / loadBigJs) -------------------------------
+
+export type BigEnv = Record<string, bigint>
+export type BigState = {scalars: Record<string, bigint>, maps: Record<string, Map<number, bigint>>, defaults?: Record<string, bigint>, history?: BigEnv[], last?: bigint}
+export type BigRequest = Record<string, bigint | ReadonlyMap<number, bigint>>
+export type CompiledBig = {
+  init: (params: object) => BigState & {head?: number}
+  fork: (st: BigState) => BigState
+  step: (params: object, st: BigState, input: object, finiteCheck?: () => void) => BigState & {head?: number}
+}
+
+export const naturalInBig = (v: unknown, what: string): bigint => {
+  if (typeof v === 'bigint') {
+    if (v < 0n) throw new RangeError(`${what} must be a natural, not ${String(v)}`)
+    return v
+  }
+  if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) return BigInt(v)
+  throw new RangeError(`${what} must be a natural, not ${String(v)}`)
+}
+const keyInBig = (v: bigint, what: string): number => {
+  if (v < 0n || v > 9007199254740991n) throw new RangeError(`${what} passed 2^53 - 1, not ${String(v)}`)
+  return Number(v)
+}
+const bigVal = (x: unknown): bigint | undefined => (typeof x === 'bigint' ? x : typeof x === 'number' && Number.isSafeInteger(x) ? BigInt(x) : undefined)
+const emptyBig: BigState = {scalars: {}, maps: {}}
+
+function keysAtBig(st: BigState, maps: string[]): number[] {
+  const keys = new Set<number>()
+  let past = 0
+  for (const cells of Object.values(st.maps)) for (const key of cells.keys()) past = Math.max(past, key + 1)
+  for (const map of maps) for (const key of st.maps[map]?.keys() ?? []) keys.add(key)
+  return [...keys, past]
+}
+function breakKeysBig(b: Breaks, env: BigEnv, st: BigState, m: Machine): number[] {
+  const points = new Set<number>([0])
+  for (const r of b.reads) {
+    const d = r.off ? keyInBig(evalEBig(r.off, env, st, m), 'a breakpoint offset') : 0
+    for (const s0 of st.maps[r.map]?.keys() ?? []) { const s = r.part ? partsOf(s0, r.part[1])[r.part[0]]! : s0; if (r.minus) points.add(s + d); else if (s >= d) points.add(s - d) }
+    if (r.minus) points.add(d)
+  }
+  for (const c of b.cmps) {
+    const v = keyInBig(evalEBig(c.value, env, st, m), 'a breakpoint value'), d = c.off ? keyInBig(evalEBig(c.off, env, st, m), 'a breakpoint offset') : 0
+    if (c.minus) { points.add(v + d); points.add(d) } else if (v >= d) points.add(v - d)
+  }
+  const keys = new Set<number>()
+  for (const p of points) for (let i = -1; i <= 2; i++) if (p + i >= 0) keys.add(p + i)
+  const sorted = [...keys].sort((a, b) => a - b)
+  return [...sorted, sorted.at(-1)! + 1]
+}
+function tupleKeysBig(c: Extract<C, {op: 'all'}>, env: BigEnv, st: BigState, m: Machine): number[] {
+  const names = boundOf(c)
+  if (names.every(n => plainKey(c.c, n))) return keysAtBig(st, mapsIn(c.c))
+  if (names.length === 1) return breakKeysBig(breaksOf(c.c, c.key), env, st, m)
+  const body = crossFree(c.c, names)
+  if (names.every(n => plainKey(body, n))) return spread([0, ...keysAtBig(st, mapsIn(c.c))], names.length + 1)
+  const parts = names.map(n => breaksOf(body, n))
+  return spread(breakKeysBig({reads: parts.flatMap(b => b.reads), cmps: parts.flatMap(b => b.cmps)}, env, st, m), names.length)
+}
+
+const compiledBigFns = new WeakMap<Fn, (key: bigint) => unknown>()
+function callBigFn(map: string, fn: Fn, rawKey: bigint): bigint {
+  const d = directOf(fn)
+  if (d?.kind === 'div') return rawKey / BigInt(d.divisor)
+  if (d?.kind === 'mod') return rawKey % BigInt(d.divisor)
+  if (d?.kind === 'const') return BigInt(d.value)
+  const m = arithRe.exec(map)
+  if (m) {
+    const k = BigInt(m[2]!)
+    return m[1] === 'div' ? rawKey / k : rawKey % k
+  }
+  let f = compiledBigFns.get(fn)
+  if (!f) {
+    f = compileFunction<(key: bigint) => unknown>(['k'], `return (${fn.js})(k)`)
+    compiledBigFns.set(fn, f)
+  }
+  return naturalInBig(f(rawKey), `${map}(${rawKey})`)
+}
+
+export function evalEBig(e: E, env: BigEnv, st: BigState, m: Machine): bigint {
+  observeEval()
+  switch (e.op) {
+    case 'var': { const v = bigVal(env[e.name]) ?? bigVal(st.scalars[e.name]); if (v === undefined) throw new Error(`no value for ${e.name}`); return v }
+    case 'const': return BigInt(e.value)
+    case 'add': return evalEBig(e.a, env, st, m) + evalEBig(e.b, env, st, m)
+    case 'sub': { const a = evalEBig(e.a, env, st, m), b = evalEBig(e.b, env, st, m); return a > b ? a - b : 0n }
+    case 'mul': return BigInt(e.k) * evalEBig(e.a, env, st, m)
+    case 'prod': return evalEBig(e.a, env, st, m) * evalEBig(e.b, env, st, m)
+    case 'min': { const a = evalEBig(e.a, env, st, m), b = evalEBig(e.b, env, st, m); return a < b ? a : b }
+    case 'max': { const a = evalEBig(e.a, env, st, m), b = evalEBig(e.b, env, st, m); return a > b ? a : b }
+    case 'if': return evalCBig(e.c, env, st, m) ? evalEBig(e.then, env, st, m) : evalEBig(e.else, env, st, m)
+    case 'tup': return BigInt(cpair(keyInBig(evalEBig(e.a, env, st, m), 'a tuple key'), keyInBig(evalEBig(e.b, env, st, m), 'a tuple key')))
+    case 'proj': return BigInt(cunpair(keyInBig(evalEBig(e.a, env, st, m), 'a tuple key'))[e.k])
+    case 'get': {
+      const intrinsic = parseWordDivisionName(e.map)
+      if (intrinsic) {
+        const args = wordDivisionArgs(e.key, intrinsic.width)
+        if (!args) throw new Error(`${e.map} needs a right-nested word division tuple key`)
+        return BigInt(wordDivisionValue(intrinsic.width, intrinsic.part, intrinsic.index, args.map(a => keyInBig(evalEBig(a, env, st, m), e.map))))
+      }
+      const fn = m.fns && Object.hasOwn(m.fns, e.map) ? m.fns[e.map] : undefined
+      const args = fn?.call ? pairedArgs(e.key, fn.arity!) : undefined
+      if (args) { const xs = args.map(a => keyInBig(evalEBig(a, env, st, m), e.map)); return naturalInBig(callOf(fn!)(...xs), `${e.map}(${xs.join(', ')})`) }
+      const rawKey = evalEBig(e.key, env, st, m)
+      if (fn) return callBigFn(e.map, fn, rawKey)
+      const key = keyInBig(rawKey, `a key of ${e.map}`)
+      return st.maps[e.map]!.get(key) ?? (st.defaults && Object.hasOwn(st.defaults, e.map) ? st.defaults[e.map]! : BigInt(m.maps![e.map]!))
+    }
+  }
+}
+
+export function evalCBig(c: C, env: BigEnv, st: BigState, m: Machine): boolean {
+  observeEval()
+  switch (c.op) {
+    case '<': return evalEBig(c.a, env, st, m) < evalEBig(c.b, env, st, m)
+    case '<=': return evalEBig(c.a, env, st, m) <= evalEBig(c.b, env, st, m)
+    case '=': return evalEBig(c.a, env, st, m) === evalEBig(c.b, env, st, m)
+    case 'and': return c.xs.every(y => evalCBig(y, env, st, m))
+    case 'or': return c.xs.some(y => evalCBig(y, env, st, m))
+    case 'not': return !evalCBig(c.x, env, st, m)
+    case 'flag': return env[`?${c.name}`] === 1n
+    case 'all': {
+      const finite = finiteBound(c)
+      if (finite) {
+        runtimeWall.check?.('finite quantifier')
+        const size = keyInBig(evalEBig(finite, env, st, m), `size of ${c.finite}`)
+        for (let key = 0; key < size; key++) {
+          if ((key & 255) === 0) runtimeWall.check?.('finite quantifier')
+          if (!evalCBig(c.c, {...env, [c.key]: BigInt(key)}, st, m)) return false
+        }
+        return true
+      }
+      const names = boundOf(c), keys = tupleKeysBig(c, env, st, m)
+      const go = (i: number, at: BigEnv): boolean => (i === names.length ? evalCBig(c.c, at, st, m) : keys.every(key => go(i + 1, {...at, [names[i]!]: BigInt(key)})))
+      return go(0, env)
+    }
+  }
+}
+
+function writeEveryBig(w: {each: string, value: E}, env: BigEnv, st: BigState, m: Machine): {cells: Map<number, bigint>, default: bigint} {
+  if (!plainKey(w.value, w.each)) {
+    const ks = breakKeysBig(breaksOf(w.value, w.each), env, st, m), top = ks.at(-1)!
+    const env1: BigEnv = {...env}, at = (key: number) => { env1[w.each] = BigInt(key); return evalEBig(w.value, env1, st, m) }
+    const fallback = at(top), cells = new Map<number, bigint>()
+    for (let i = 0; i + 1 < ks.length; i++) {
+      const key = ks[i]!, v = at(key)
+      if (v !== fallback) cells.set(key, v)
+      if (ks[i + 1]! > key + 1) { const u = at(key + 1); if (u !== fallback) { if (ks[i + 1]! - key > 1_000_000) throw new RangeError(`a write at every key fills a stretch of more than a million keys (${key + 1} to ${ks[i + 1]! - 1})`); for (let k2 = key + 1; k2 < ks[i + 1]!; k2++) cells.set(k2, u) } }
+    }
+    return {cells, default: fallback}
+  }
+  const keys = keysAtBig(st, mapsIn(w.value)), past = keys.at(-1)!, env1: BigEnv = {...env, [w.each]: BigInt(past)}
+  const fallback = evalEBig(w.value, env1, st, m), cells = new Map<number, bigint>()
+  for (const key of keys.slice(0, -1)) { env1[w.each] = BigInt(key); const v = evalEBig(w.value, env1, st, m); if (v !== fallback) cells.set(key, v) }
+  return {cells, default: fallback}
+}
+
+function exactMapSumBig(m: Machine, name: string, sum: {key: string, term: E}, st: BigState): bigint {
+  const read = mapsIn(sum.term)
+  for (const mp of read) if (st.defaults?.[mp] === undefined && m.maps?.[mp] === undefined) throw new RangeError(`${m.name}: map ${mp} is not declared on the machine`)
+  const dfltState: BigState = {scalars: {}, maps: Object.fromEntries(read.map(mp => [mp, new Map<number, bigint>()])), ...(st.defaults ? {defaults: st.defaults} : {})}
+  const d = evalEBig(sum.term, {[sum.key]: 0n}, dfltState, m)
+  if (d !== 0n) throw new RangeError(`${m.name}: the sum ${name} is infinite (its term is ${d} past the stored cells)`)
+  if (!read.length) return 0n
+  let total = 0n
+  const env: BigEnv = {[sum.key]: 0n}
+  const keys = read.length === 1 ? [...(st.maps[read[0]!]?.keys() ?? [])] : [...new Set(read.flatMap(mp => [...(st.maps[mp]?.keys() ?? [])]))]
+  for (const key of keys) { env[sum.key] = BigInt(key); total += evalEBig(sum.term, env, st, m) }
+  return total
+}
+
+function leastsInBig(m: Machine, env: BigEnv, st: BigState): BigEnv {
+  const out: BigEnv = {}
+  for (const [name, l] of Object.entries(m.leasts ?? {})) {
+    const keys = keysAtBig(st, mapsIn(observeAst(()=>({op: 'and', xs: [l.where, ...l.by.flatMap(b => [b.e, ...(b.neg ? [b.neg] : [])].map(e => (observeAst(()=>({op: '=', a: e, b: e}))) as C))]}))).filter(mp => !m.fns?.[mp])), past = keys.pop()!
+    const at = (key: number): BigEnv => ({...env, ...out, [l.key]: BigInt(key)})
+    if (evalCBig(l.where, at(past), st, m)) throw new RangeError(`${m.name}: ${name} has no least (its condition holds at every key past the cells)`)
+    let best: {key: number, by: bigint[]} | undefined
+    for (const key of keys.sort((a, b) => a - b)) {
+      if (!evalCBig(l.where, at(key), st, m)) continue
+      const by = l.by.map(b => evalEBig(b.e, at(key), st, m) - (b.neg ? evalEBig(b.neg, at(key), st, m) : 0n))
+      const first = best && by.findIndex((x, i) => x !== best!.by[i])
+      if (!best || (first !== -1 && (l.by[first!]!.desc ? by[first!]! > best.by[first!]! : by[first!]! < best.by[first!]!))) best = {key, by}
+    }
+    out[name] = BigInt(best?.key ?? 0)
+    out[l.some] = best ? 1n : 0n
+  }
+  return out
+}
+
+export function interpretBig(m: Machine, checkpoint?: () => void) {
+  const {h, plain, carried} = runnable(m), recompute = recomputedSums(m)
+  const args = (params: Record<string, unknown>, input?: Record<string, unknown>): BigEnv => {
+    const env: BigEnv = {}
+    for (const p of m.params) env[p] = naturalInBig(params[p], `param ${p}`)
+    if (input) for (const i of carried) env[i] = naturalInBig(input[i], `input ${i}`)
+    return env
+  }
+  const viewed = (st: BigState, input: Record<string, unknown>, params?: BigEnv): BigState => {
+    const counts = Object.entries(m.counts ?? {})
+    if (!m.inputMaps?.length && !counts.length) return st
+    const maps = {...st.maps}, defaults = {...st.defaults}
+    for (const map of m.inputMaps ?? []) {
+      const cells = input[map]
+      if (!(cells instanceof Map)) throw new RangeError(`input ${map} must be a Map of naturals`)
+      const out = new Map<number, bigint>()
+      for (const [key, v] of cells) out.set(keyInBig(naturalInBig(key, `a key of ${map}`), `a key of ${map}`), naturalInBig(v, `a cell of ${map}`))
+      maps[map] = out
+      defaults[map] = 0n
+    }
+    if (counts.length) {
+      if (!params) throw new Error(`${m.name}: a request's counts read the params`)
+      const view: BigState = {...st, maps, defaults}
+      const env0: BigEnv = {...params}
+      for (const [k, v] of Object.entries(input)) if (typeof v === 'bigint' || typeof v === 'number') env0[k] = naturalInBig(v, `input ${k}`)
+      for (const [c, d] of counts) {
+        const cache = new Map<number, bigint>()
+        maps[c] = new Proxy(cache, {
+          get(target, prop) {
+            if (prop === 'get') return (x: number) => {
+              let v = target.get(x)
+              if (v === undefined) {
+                const e1 = d.base ? {...env0, [d.j]: BigInt(Math.floor(x / d.base)), [d.lo!]: BigInt(x % d.base)} : {...env0, [d.j]: BigInt(x)}
+                const n = keyInBig(evalEBig(d.below, e1, view, m), `count ${c} bound`)
+                let sum = 0n
+                for (let k = 0; k < n; k++) {
+                  if ((k & 255) === 0) { runtimeWall.check?.('derived count'); checkpoint?.() }
+                  sum += evalEBig(d.body, {...e1, [d.key]: BigInt(k)}, view, m)
+                }
+                target.set(x, (v = sum))
+              }
+              return v
+            }
+            return Reflect.get(target, prop)
+          },
+        })
+        defaults[c] = 0n
+      }
+    }
+    return {...st, maps, defaults}
+  }
+  const live = (env: BigEnv, st: BigState): BigEnv[] => {
+    const records = st.history!
+    if (!h!.prune) return records
+    const {order, after} = h!.prune, by = evalEBig(after, env, emptyBig, m)
+    let first = 0
+    while (first < records.length && records[first]![order]! + by <= env[order]!) first++
+    return first ? records.slice(first) : records
+  }
+  const queriesOf = (env: BigEnv, records: BigEnv[]): BigEnv => {
+    const out: BigEnv = {}
+    for (const [q, g] of Object.entries(h!.queries)) {
+      let total = 0n
+      for (const r of records) { for (const f of h!.record) env[`r.${f}`] = r[f]!; total += evalEBig(g, env, emptyBig, m) }
+      out[q] = total
+    }
+    return out
+  }
+  const ordered = (env: BigEnv, st: BigState) => {
+    if (h?.prune && st.last !== undefined && env[h.prune.order]! < st.last) throw new RangeError(`${m.name}: requests come in nondecreasing ${h.prune.order} (${env[h.prune.order]} after ${st.last})`)
+  }
+  return {
+    init: (params: Record<string, unknown>): BigState => {
+      const env = args(params)
+      return {
+        scalars: Object.fromEntries(Object.entries(plain.state).map(([name, e]) => [name, evalEBig(e, env, emptyBig, plain)])),
+        maps: Object.fromEntries(Object.keys(plain.maps ?? {}).map(name => [name, new Map<number, bigint>()])),
+        ...(h ? {history: []} : {}),
+      }
+    },
+    queries: (params: Record<string, unknown>, st: BigState, input: Record<string, unknown>): BigEnv => {
+      const env = args(params, input)
+      if (!h) return m.leasts ? leastsInBig(m, env, viewed(st, input, env)) : {}
+      ordered(env, st)
+      const qs = queriesOf(env, live(env, st))
+      return m.leasts ? {...qs, ...leastsInBig(m, {...env, ...qs}, viewed(st, input, env))} : qs
+    },
+    step: (params: Record<string, unknown>, given: BigState, input: Record<string, unknown>): BigState => {
+      const env = args(params, input), st = viewed(given, input, env)
+      let records: BigEnv[] = []
+      if (h) { ordered(env, st); records = live(env, st); Object.assign(env, queriesOf(env, records)) }
+      if (m.leasts) Object.assign(env, leastsInBig(m, env, st))
+      for (const [name, c] of Object.entries(plain.step.flags ?? {})) env[`?${name}`] = evalCBig(c, env, st, plain) ? 1n : 0n
+      if (m.assume && !evalCBig(m.assume, env, st, plain)) throw new RangeError(refused(m))
+      if (plain.primitiveFailure && evalCBig(plain.primitiveFailure, env, st, plain)) {
+        const error = new RangeError(`${m.name}: fixed-width primitive failed`); error.name = 'PrimitiveFailure'; throw error
+      }
+      const scalars = {...st.scalars}
+      for (const [name, e] of Object.entries(plain.step.state ?? {})) if (!recompute.has(name)) scalars[name] = evalEBig(e, env, st, plain)
+      const writes = Object.entries(plain.step.maps ?? {}).map(([name, w]) => [name, 'each' in w ? writeEveryBig(w, env, st, plain) : {key: keyInBig(evalEBig(w.key, env, st, plain), `a key of ${name}`), value: evalEBig(w.value, env, st, plain)}] as const)
+      const maps = Object.fromEntries(Object.entries(given.maps).map(([name, cells]) => [name, new Map(cells)]))
+      const defaults = {...given.defaults}
+      for (const [name, w] of writes) if ('cells' in w) { maps[name] = w.cells; defaults[name] = w.default } else maps[name]!.set(w.key, w.value)
+      const withDefaults = Object.keys(defaults).length ? {defaults} : {}
+      if (recompute.size) {
+        const post: BigState = {scalars, maps, ...withDefaults}
+        for (const name of recompute) scalars[name] = exactMapSumBig(m, name, m.sums![name]!, post)
+      }
+      if (!h) return {scalars, maps, ...withDefaults}
+      const kept = evalCBig(h.keep, env, st, plain)
+      return {scalars, maps, history: kept ? [...records, Object.fromEntries(h.record.map(f => [f, env[f]!]))] : records, ...(h.prune ? {last: env[h.prune.order]} : {})}
+    },
+  }
+}
+
+export function compileBigJs(m: Machine): string {
+  const {h, plain, queries, carried} = runnable(m), recompute = recomputedSums(m)
+  const atEvery = [...Object.values(plain.step.flags ?? {}).filter(c => c.op === 'all' && c.finite === undefined), ...Object.values(plain.step.maps ?? {}).filter(w => 'each' in w)]
+  const arity = mapArities(plain)
+  if (JSON.stringify(atEvery).includes('"op":"tup"') || Object.entries(plain.step.maps ?? {}).some(([map, w]) => 'each' in w && (arity[map] ?? 1) > 1))
+    throw new Error(`${m.name}: compileBigJs takes no tuple key at every key (interpretBig runs it)`)
+  const id = (name: string) => JSON.stringify(name)
+  const flags = Object.keys(plain.step.flags ?? {}), carriedMaps = m.inputMaps ?? [], fns = Object.keys(m.fns ?? {})
+  let bound: Record<string, string> = {}
+  const {printE: ex, printC: cx} = createPrinter({
+    bigint: true,
+    preExpr: e => { const c = exactBigConst(e); return c !== undefined ? `${c}n` : undefined },
+    wrapArith: s => `(${s})`,
+    onVar: name => bound[name] ?? (name.startsWith('r.') ? `r[${id(name.slice(2))}]` : plain.params.includes(name) || plain.inputs.includes(name) ? `env[${id(name)}]` : `s[${id(name)}]`),
+    onPair: (a, b) => `BigInt($p($bk(${a}, 'a tuple key'), $bk(${b}, 'a tuple key')))`,
+    onProj: (a, k) => `BigInt($u($bk(${a}, 'a tuple key'))[${k}])`,
+    onGet: (map, key, printE) => {
+      const intrinsic = parseWordDivisionName(map)
+      if (intrinsic) {
+        const args = wordDivisionArgs(key, intrinsic.width)
+        if (!args) throw new Error(`${map} needs a right-nested word division tuple key`)
+        return `BigInt($wordDivisionValue(${intrinsic.width}, ${id(intrinsic.part)}, ${intrinsic.index}, [${args.map(a => `$bk(${printE(a)}, ${id(map)})`).join(', ')}]))`
+      }
+      const fn = m.fns && Object.hasOwn(m.fns, map) ? m.fns[map] : undefined, args = fn?.call ? pairedArgs(key, fn.arity!) : undefined
+      if (args) return `$bn(fnc${fns.indexOf(map)}(${args.map(a => `$bk(${printE(a)}, ${id(map)})`).join(', ')}), ${id(`${map}()`)})`
+      if (fns.includes(map)) return `$bn(fn${fns.indexOf(map)}(${printE(key)}), ${id(`${map}()`)})`
+      return `(maps[${id(map)}].get($bk(${printE(key)}, ${id(`a key of ${map}`)})) ?? ${carriedMaps.includes(map) ? '0n' : `dft[${id(map)}] ?? ${plain.maps![map]}n`})`
+    },
+    onFlag: name => `flag${flags.indexOf(name)}`,
+    onAll: (c, printE, printC) => {
+      const finite = finiteBound(c)
+      if (finite) {
+        const size = printE(finite), outer = bound
+        bound = {...bound, [c.key]: 'BigInt(fk)'}
+        const body = printC(c.c)
+        bound = outer
+        return `(fn => { $finite(); for (let fk = 0; fk < fn; fk++) { if ((fk & 255) === 0) $finite(); if (!${body}) return false; } return true; })($bk(${size}, ${id(`size of ${c.finite}`)}))`
+      }
+      const names = boundOf(c), ks = names.map((_, i) => (i ? `k${i}` : 'k')), keys = names.length === 1 ? keysJs(c.c, c.key) : tupleJs(c), outer = bound
+      bound = {...bound, ...Object.fromEntries(names.map((n, i) => [n, `BigInt(${ks[i]!})`]))}
+      const body = printC(c.c)
+      bound = outer
+      return names.length === 1 ? `${keys}.every(k => ${body})` : `(ks => ${ks.map(k => `ks.every(${k} => `).join('')}${body}${')'.repeat(ks.length)})(${keys})`
+    },
+  })
+  const keysJs = (t: E | C, key: string): string => (plainKey(t, key) ? `$keys(maps, ${JSON.stringify(mapsIn(t).filter(mp => !fns.includes(mp)))})` : breaksJs(breaksOf(t, key)))
+  const breaksJs = (b: Breaks): string => {
+    const off = (o?: E) => (o ? `$bk(${ex(o)}, 'a breakpoint')` : '0')
+    return `$breaks(maps, [${b.reads.map(r => `[${id(r.map)}, ${off(r.off)}, ${r.minus}]`).join(', ')}], [${b.cmps.map(c => `[$bk(${ex(c.value)}, 'a breakpoint'), ${off(c.off)}, ${c.minus}]`).join(', ')}])`
+  }
+  const tupleJs = (c: Extract<C, {op: 'all'}>): string => {
+    const names = boundOf(c)
+    if (names.every(n => plainKey(c.c, n))) return `$keys(maps, ${JSON.stringify(mapsIn(c.c).filter(mp => !fns.includes(mp)))})`
+    const body = crossFree(c.c, names)
+    if (names.every(n => plainKey(body, n))) return `$spread([0, ...$keys(maps, ${JSON.stringify(mapsIn(c.c).filter(mp => !fns.includes(mp)))})], ${names.length + 1})`
+    const parts = names.map(n => breaksOf(body, n))
+    return `$spread(${breaksJs({reads: parts.flatMap(b => b.reads), cmps: parts.flatMap(b => b.cmps)})}, ${names.length})`
+  }
+  const every = (w: {each: string, value: E}) => { const dense = !plainKey(w.value, w.each), keys = keysJs(w.value, w.each), outer = bound; bound = {[w.each]: 'BigInt(k)'}; const body = ex(w.value); bound = outer; return `${dense ? '$dense' : '$every'}(${keys}, k => ${body})` }
+  const writes = Object.entries(plain.step.maps ?? {})
+  const env = (input: boolean) => `{${[...m.params.map(p => `${id(p)}: $bn(params[${id(p)}], ${id(`param ${p}`)})`), ...(input ? carried.map(i => `${id(i)}: $bn(input[${id(i)}], ${id(`input ${i}`)})`) : [])].join(', ')}}`
+  const lines = [`const env = ${env(true)}, s = state.scalars, dft = {...state.defaults}, maps = ${carriedMaps.length ? `{...state.maps, ${carriedMaps.map(mp => `${id(mp)}: $bm(input[${id(mp)}], ${id(`input ${mp}`)})`).join(', ')}}` : 'state.maps'};`]
+  if (h) {
+    lines.push('const records = state.history;', 'let head = state.head;')
+    if (h.prune) {
+      const order = id(h.prune.order)
+      lines.push(`const order = env[${order}];`,
+        `if (state.last !== undefined && order < state.last) throw new RangeError(${id(`${m.name}: requests come in nondecreasing ${h.prune.order}`)} + \` (\${order} after \${state.last})\`);`,
+        `const after = ${ex(h.prune.after)};`,
+        `while (head < records.length && records[head][${order}] + after <= order) head++;`)
+    }
+    lines.push(`let ${queries.map((_, i) => `q${i} = 0n`).join(', ')};`,
+      `for (let i = head; i < records.length; i++) { const r = records[i]; ${queries.map((q, i) => `q${i} = q${i} + ${ex(h.queries[q]!)};`).join(' ')} }`,
+      ...queries.map((q, i) => `env[${id(q)}] = q${i};`))
+  }
+  for (const [name, l] of Object.entries(m.leasts ?? {})) {
+    const outer = bound
+    bound = {...bound, [l.key]: 'BigInt(lk)'}
+    const where = cx(l.where), by = l.by.map(b => (b.neg ? `(${ex(b.e)} - ${ex(b.neg)})` : ex(b.e)))
+    bound = outer
+    const ms = mapsIn(observeAst(()=>({op: 'and', xs: [l.where, ...l.by.flatMap(b => [b.e, ...(b.neg ? [b.neg] : [])].map(e => (observeAst(()=>({op: '=', a: e, b: e}))) as C))]}))).filter(mp => !fns.includes(mp))
+    const better = l.by.map((b, i) => `by[${i}] !== bb[${i}] ? by[${i}] ${b.desc ? '>' : '<'} bb[${i}] : `).join('') + 'false'
+    lines.push(`{ const ks = $keys(maps, ${JSON.stringify(ms)}), past = ks.pop(); let lk = past; if (${where}) throw new RangeError(${id(`${m.name}: ${name} has no least (its condition holds at every key past the cells)`)}); let bk, bb; for (lk of ks.sort((a, b) => a - b)) { if (!(${where})) continue; const by = [${by.join(', ')}]; if (bk === undefined || (${better})) { bk = lk; bb = by; } } env[${id(name)}] = BigInt(bk ?? 0); env[${id(l.some)}] = bk === undefined ? 0n : 1n; }`)
+  }
+  const sumEx = (e: E, keyVar?: string): string => createPrinter({
+    bigint: true,
+    preExpr: t => { const c = exactBigConst(t); return c !== undefined ? `${c}n` : undefined },
+    wrapArith: s => `(${s})`,
+    onVar: () => { throw new Error(`${m.name}: unexpected expression var in sum term`) },
+    onPair: () => { throw new Error(`${m.name}: unexpected expression tup in sum term`) },
+    onProj: () => { throw new Error(`${m.name}: unexpected expression proj in sum term`) },
+    onGet: map => (keyVar ? `(state.maps[${id(map)}].get(${keyVar}) ?? dft[${id(map)}] ?? ${plain.maps![map]!}n)` : `(dft[${id(map)}] ?? ${plain.maps![map]!}n)`),
+    onFlag: () => { throw new Error(`${m.name}: unexpected condition flag in sum term`) },
+    onAll: () => { throw new Error(`${m.name}: unexpected condition all in sum term`) },
+  }).printE(e)
+  const stepScalars = Object.entries(plain.step.state ?? {}).filter(([name]) => !recompute.has(name))
+  lines.push(...flags.map((name, i) => `const flag${i} = ${cx(plain.step.flags![name]!)};`),
+    ...(m.assume ? [`if (!${cx(m.assume)}) throw new RangeError(${id(refused(m))});`] : []),
+    ...(plain.primitiveFailure ? [`if (${cx(plain.primitiveFailure)}) { const e = new RangeError(${id(`${m.name}: fixed-width primitive failed`)}); e.name = "PrimitiveFailure"; throw e; }`] : []),
+    `const scalars = {${['...s', ...stepScalars.map(([name, e]) => `${id(name)}: ${ex(e)}`)].join(', ')}};`,
+    ...writes.map(([name, w], i) => ('each' in w ? `const write${i} = ${every(w)};` : `const key${i} = $bk(${ex(w.key)}, ${id(`a key of ${name}`)}), value${i} = ${ex(w.value)};`)))
+  if (h) lines.push(`const keep = ${cx(h.keep)};`)
+  lines.push(...writes.map(([name, w], i) => ('each' in w ? `state.maps[${id(name)}] = write${i}.cells; dft[${id(name)}] = write${i}.d;` : `state.maps[${id(name)}].set(key${i}, value${i});`)))
+  for (const name of recompute) {
+    const sum = m.sums![name]!, read = mapsIn(sum.term), dfltExpr = sumEx(sum.term), atKeyExpr = sumEx(sum.term, '$k')
+    const errMsg = id(`${m.name}: the sum ${name} is infinite (its term is `)
+    if (!read.length) lines.push(`{ const $d = ${dfltExpr}; if ($d !== 0n) throw new RangeError(${errMsg} + $d + " past the stored cells)"); scalars[${id(name)}] = 0n; }`)
+    else if (read.length === 1) lines.push(`{ const $d = ${dfltExpr}; if ($d !== 0n) throw new RangeError(${errMsg} + $d + " past the stored cells)"); let $sum = 0n; for (const $k of state.maps[${id(read[0]!)}].keys()) $sum = $sum + ${atKeyExpr}; scalars[${id(name)}] = $sum; }`)
+    else lines.push(`{ const $d = ${dfltExpr}; if ($d !== 0n) throw new RangeError(${errMsg} + $d + " past the stored cells)"); const $ks = new Set(); ${read.map(mp => `for (const $k of state.maps[${id(mp)}].keys()) $ks.add($k);`).join(' ')} let $sum = 0n; for (const $k of $ks) $sum = $sum + ${atKeyExpr}; scalars[${id(name)}] = $sum; }`)
+  }
+  if (h) lines.push(`if (keep) records.push({${h.record.map(f => `${id(f)}: env[${id(f)}]`).join(', ')}});`,
+    'if (head > 1024 && 2 * head > records.length) { records.splice(0, head); head = 0; }',
+    `return {scalars, maps: state.maps, history: records, head${h.prune ? ', last: order' : ''}};`)
+  else lines.push('return Object.keys(dft).length ? {scalars, maps: state.maps, defaults: dft} : {scalars, maps: state.maps};')
+  const fnDefs = fns.map((name, i) => {
+    const fn = m.fns![name]!, d = directOf(fn), am = arithRe.exec(name)
+    const js = d?.kind === 'div' ? `x => BigInt(x) / ${d.divisor}n`
+      : d?.kind === 'mod' ? `x => BigInt(x) % ${d.divisor}n`
+      : d?.kind === 'const' ? `() => ${d.value}n`
+      : am ? (am[1] === 'div' ? `x => BigInt(x) / ${am[2]!}n` : `x => BigInt(x) % ${am[2]!}n`)
+      : fn.js
+    return `const fn${i} = (${js});\n${fn.call ? `const fnc${i} = (${fn.call});\n` : ''}`
+  }).join('')
+  const code = `export function init(params) {
+  const env = ${env(false)}, s = {};
+  return {scalars: {${Object.entries(plain.state).map(([name, e]) => `${id(name)}: ${ex(e)}`).join(', ')}}, maps: {${Object.keys(plain.maps ?? {}).map(name => `${id(name)}: new Map()`).join(', ')}}${h ? ', history: [], head: 0' : ''}};
+}
+export function fork(state) {
+  return {scalars: {...state.scalars}, maps: Object.fromEntries(Object.entries(state.maps).map(([name, cells]) => [name, new Map(cells)])), ...(state.defaults ? {defaults: {...state.defaults}} : {})${h ? ', history: state.history.slice(state.head), head: 0, last: state.last' : ''}};
+}
+export function step(params, state, input${hasFinite(plain) ? ', $finite = () => { throw new Error("finite sort step requires a cancellation callback"); }' : ''}) {
+  ${lines.join('\n  ')}
+}
+`
+  return `// Generated from the machine ${m.name} (bigint mode). step consumes its state: keep the one it returns (fork to branch).
+${runtimeFor(fnDefs + code)}const $wordDivisionValue = ${wordDivisionValue.toString()};
+${fnDefs}${code}`
+}
+
+export const loadBigJs = (m: Machine): CompiledBig => {
+  const js = compileFunction<() => CompiledBig>([], `${compileBigJs(m).replace(/^export function/gm, 'function')}\nreturn {init, fork, step}`)()
+  if (hasFinite(m)) {
+    const step = js.step
+    js.step = (params, st, input, check = () => runtimeWall.check?.('finite quantifier')) => step(params, st, input, check)
+  }
+  return js
 }

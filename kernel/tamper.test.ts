@@ -12,12 +12,12 @@
 import {expect, test} from 'bun:test'
 import {type C, type E, type Law, type Machine, type State, cpair, cunpair, evalC, interpret, seeded} from '../core/machine.ts'
 import {admitFlagged, boundedLoss, capLaws, inflight, inflightLoss, loss, windowCeiling, windowLimit} from '../core/models.ts'
-import {type Constraint, type Lin, type Step, add, k, scale, sub, v} from '../core/solver.ts'
-import {checkRefutation, checkWitness} from '../core/check.ts'
-import {type Goal, type Instances, type Loop, type QMachine, type StepLaw, type Tree, canon, check, checkLaws, checkQMachine, checkQTree, checkRecur, checkStepLaws, columnTerm, factorsOf, leafConstraints, loopObligations, obligations,
+import {type BigConstraint, type BigLin, type BigStep, type Constraint, type Lin, type Step, add, k, scale, sub, v} from '../core/solver.ts'
+import {checkRefutation, checkRefutationBig, checkWitness, checkWitnessBig} from '../core/check.ts'
+import {type BigTree, type Goal, type Instances, type Loop, type QMachine, type StepLaw, type Tree, canon, check, checkBig, checkLaws, checkLawsBig, checkQMachine, checkQTree, checkRecur, checkStepLaws, columnTerm, factorsOf, leafConstraints, loopObligations, obligations,
   progressObligations, qObligations, stepLawObligations, substE, sumMachine, termColumn} from './kernel.ts'
 import {growQ} from './qprove.ts'
-import {grow, parseKey, proveLaws, proveStepLaws, withWall} from './prove.ts'
+import {grow, growBig, parseKey, proveLaws, proveStepLaws, withWall} from './prove.ts'
 
 // A count a test expects fails as COVERAGE: the harness's, not the kernel's (the treadmill files it apart from a
 // soundness failure).
@@ -433,3 +433,91 @@ test('names every object has, at random: renamed proofs check alike, and nothing
   covered('renamed step laws', laws, 20)
   covered('trees offered for false renamed claims', offered, 20)
 }, 300_000)
+
+test('bigint checker & kernel (10^38 scale): accepts valid proofs and rejects every structural or semantic tamper', () => {
+  const BIG = 10n ** 38n
+  // Valid direct BigInt refutation: x <= BIG and -(x) + (BIG + 1) <= 0 -> 1 <= 0
+  const cs: BigConstraint[] = [
+    {lin: {x: 1n, '1': -BIG}},
+    {lin: {x: -1n, '1': BIG + 1n}},
+  ]
+  const validSteps: BigStep[] = [
+    {kind: 'input', index: 0},
+    {kind: 'input', index: 1},
+    {kind: 'combine', a: 0, b: 1, ma: 1n, mb: 1n},
+  ]
+  expect(checkRefutationBig(cs, validSteps)).toBe(true)
+  // Tampered multipliers, non-bigint values, out-of-range indices, forward refs, missing steps.
+  expect(checkRefutationBig(cs, [])).toBe(false)
+  expect(checkRefutationBig(cs, [{kind: 'input', index: 5}])).toBe(false)
+  expect(checkRefutationBig(cs, [{kind: 'input', index: 0}, {kind: 'input', index: 1}, {kind: 'combine', a: 0, b: 1, ma: 0n, mb: 1n}])).toBe(false)
+  expect(checkRefutationBig(cs, [{kind: 'input', index: 0}, {kind: 'input', index: 1}, {kind: 'combine', a: 0, b: 1, ma: -1n, mb: 1n}])).toBe(false)
+  expect(checkRefutationBig(cs, [{kind: 'input', index: 0}, {kind: 'input', index: 1}, {kind: 'combine', a: 0, b: 2, ma: 1n, mb: 1n}])).toBe(false)
+  expect(checkRefutationBig(cs, [{kind: 'input', index: 0}, {kind: 'input', index: 1}, {kind: 'combine', a: 0, b: 1, ma: 1 as unknown as bigint, mb: 1n}])).toBe(false)
+  expect(checkRefutationBig([{lin: {x: 1 as unknown as bigint, '1': 1n}}], [{kind: 'input', index: 0}])).toBe(false)
+
+  // Valid integral cut at 10^38 scale: 2x <= 2*BIG + 1 and -2x <= -2*BIG - 1 (both odd!) -> cut by 2 -> x <= BIG and -x <= -(BIG + 1) -> 1 <= 0
+  const cutCs: BigConstraint[] = [
+    {lin: {x: 2n, '1': -(2n * BIG + 1n)}},
+    {lin: {x: -2n, '1': 2n * BIG + 1n}},
+  ]
+  const cutSteps: BigStep[] = [
+    {kind: 'input', index: 0},
+    {kind: 'cut', of: 0, g: 2n},
+    {kind: 'input', index: 1},
+    {kind: 'cut', of: 2, g: 2n},
+    {kind: 'combine', a: 1, b: 3, ma: 1n, mb: 1n},
+  ]
+  expect(checkRefutationBig(cutCs, cutSteps, true)).toBe(true)
+  expect(checkRefutationBig(cutCs, cutSteps, false)).toBe(false)
+  // Tampered cut divisor: g doesn't divide 2x -> rejected!
+  expect(checkRefutationBig(cutCs, [{kind: 'input', index: 0}, {kind: 'cut', of: 0, g: 3n}])).toBe(false)
+  expect(checkRefutationBig(cutCs, [{kind: 'input', index: 0}, {kind: 'cut', of: 0, g: 1n}])).toBe(false)
+
+  // Witness checker
+  expect(checkWitnessBig([{lin: {x: 1n, '1': -BIG}}, {lin: {x: -1n, '1': BIG}}], {x: BIG})).toBe(true)
+  expect(checkWitnessBig([{lin: {x: 1n, '1': -BIG}}, {lin: {x: -1n, '1': BIG}}], {x: BIG + 1n})).toBe(false)
+  expect(checkWitnessBig([{lin: {x: 1n, '1': -BIG}}], {x: 0 as unknown as bigint})).toBe(false)
+
+  // End-to-end BigInt machine + checkBig / checkLawsBig tamper checks.
+  const ten18: E = {op: 'mul', k: 1_000_000_000, a: {op: 'const', value: 1_000_000_000}}
+  const mBig: Machine = {
+    name: 'big-cap',
+    params: [],
+    inputs: ['a'],
+    state: {s: ten18},
+    step: {state: {s: {op: 'if', c: {op: '<=', a: {op: 'var', name: 'a'}, b: {op: 'var', name: 's'}}, then: {op: 'sub', a: {op: 'var', name: 's'}, b: {op: 'var', name: 'a'}}, else: {op: 'var', name: 's'}}}},
+    bigint: true,
+  }
+  const bigLaw: Law = {name: 's <= 10^18', holds: {op: '<=', a: {op: 'var', name: 's'}, b: ten18}}
+  const rBig = proveLaws(mBig, [bigLaw])
+  expect(rBig.proven).toBe(true)
+  expect(rBig.checked).toBe(true)
+  expect(rBig.bigProof).toBeDefined()
+  expect(checkLawsBig(mBig, [bigLaw], rBig.bigProof!)).toBe(true)
+
+  // Weakened law (s <= 10^18 - 1) must be rejected by both checkLawsBig (with original proof) and proveLaws!
+  const ten18m1: E = {op: 'add', a: {op: 'mul', k: 1_000_000_000, a: {op: 'const', value: 999_999_999}}, b: {op: 'const', value: 999_999_999}}
+  const badBigLaw: Law = {name: 's <= 10^18', holds: {op: '<=', a: {op: 'var', name: 's'}, b: ten18m1}}
+  expect(checkLawsBig(mBig, [badBigLaw], rBig.bigProof!)).toBe(false)
+  expect(proveLaws(mBig, [badBigLaw]).proven).toBe(false)
+
+  // Structurally tampered BigTree (constant split, dropped leaf step) must be rejected by checkBig!
+  const goals = obligations(mBig, [bigLaw], rBig.bigProof!.instances)
+  for (const g of goals) {
+    const tr = rBig.bigProof!.trees[g.name]!
+    expect(checkBig(g, tr)).toBe(true)
+    const badConstSplit: BigTree = {split: {'1': 1n}, yes: tr, no: tr}
+    expect(checkBig(g, badConstSplit)).toBe(false)
+    const dropLast = (t: BigTree): BigTree => ('leaf' in t ? {leaf: t.leaf.slice(0, -1)} : {...t, yes: dropLast(t.yes)})
+    expect(checkBig(g, dropLast(tr))).toBe(false)
+  }
+  // False goal at 10^18 scale never passes growBig.
+  const falseGoal: Goal = {name: 'false18', hyps: [{op: '<=', a: {op: 'var', name: 'x'}, b: ten18}, {op: 'not', x: {op: '<=', a: {op: 'var', name: 'x'}, b: ten18m1}}]}
+  const out = growBig(falseGoal)
+  expect('tree' in out).toBe(false)
+  if (!('tree' in out)) {
+    expect(out.stuck).toBe('sat')
+    expect(out.witness?.x).toBe(10n ** 18n)
+  }
+})

@@ -22,7 +22,7 @@
 // `the two runs refuse the same requests` holds at 0, marks it. `refusals: 'assumed'` only takes requests both allow.
 //
 // Two of the law's names are reserved in the rule built: a$ok and b$ok (each run allows the request), split$.
-import {type Cond, Rule, Term, type Kind, type StepLaw, type Verdict, type ProveOptions, all, any, forall, nat, no, not, proveSteps, same, when, yes} from './dsl.ts'
+import {type Cond, Rule, Term, type TermLike, type Kind, type StepLaw, type Verdict, type ProveOptions, all, any, forall, nat, no, not, proveSteps, same, when, yes} from './dsl.ts'
 import type {C, E, Law} from './machine.ts'
 import {proveLaws, proveStepLaws} from '../kernel/prove.ts'
 import {type Certificate, type Document, type Json, fromInterchange, toInterchange} from '../interchange/format.ts'
@@ -109,7 +109,7 @@ export function twoRuns(a: AnyRule, b: AnyRule = a, opts: TwoRunsOptions = {}): 
   const spec: Spec = {
     name: opts.name ?? (a === b ? `${sa.name}, two runs` : `${sa.name} | ${sb.name}`),
     params: once(renamed(s => s.params)), inputs: once(renamed(s => s.inputs)),
-    state: [...sides.flatMap(sd => sd.s.state.map(([n, init]) => [sd.p + n, typeof init === 'number' ? init : (pe: never) => init(view(pe, sd) as never)] as [string, number | ((p: never) => Term)])),
+    state: [...sides.flatMap(sd => sd.s.state.map(([n, init]) => [sd.p + n, typeof init === 'function' ? (pe: never) => init(view(pe, sd) as never) : init] as [string, number | bigint | ((p: never) => TermLike)])),
       ...(refusals === 'same' ? [['split$', 0] as [string, number]] : [])],
     maps: renamed(s => s.maps),
     lists: sides.flatMap(sd => (sd.s.lists ?? []).map(n => sd.p + n)),

@@ -26,7 +26,8 @@ import {
   inspectLoopMeta,
   inspectRuleMeta,
 } from './dsl.ts'
-import {type Rand, evalC, evalE, seeded, unreachable} from './machine.ts'
+import {type BigRequest, type BigState, type Machine, type Rand, type Request, type State, evalC, evalCBig, evalE, seeded, unreachable} from './machine.ts'
+import {formatDecimalBig} from './decimal-round.ts'
 import {allowed as ruleAllowed} from './watch.ts'
 import {type RatLaw, RatRule, inspectRatRule, interpretQ} from './rationals.ts'
 import {qparse, qshow} from './q.ts'
@@ -287,11 +288,61 @@ function sampleDecimalPool(places: number, hints: readonly number[]): number[] {
   return [...pool]
 }
 
+function showJson(v: unknown): string {
+  return JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? `${x}n` : x instanceof Map ? Object.fromEntries(x) : x))
+}
+
+function checkPre(m: Machine, ps: Record<string, number>): boolean {
+  if (!m.pre) return true
+  return m.bigint
+    ? evalCBig(m.pre, ps as unknown as Record<string, bigint>, {scalars: {}, maps: {}}, m)
+    : evalC(m.pre, ps, {scalars: {}, maps: {}}, m)
+}
+
+function checkAllowed(m: Machine, interp: {step: unknown}, ps: Record<string, number>, st: State, inp: Request): boolean {
+  if (!m.bigint) return ruleAllowed(m, interp as Parameters<typeof ruleAllowed>[1], ps, st, inp)
+  if (!m.assume) return true
+  const bSt = st as unknown as BigState
+  const bInp = inp as unknown as BigRequest
+  const env: Record<string, bigint> = {...(ps as unknown as Record<string, bigint>), ...bSt.scalars}
+  const maps: Record<string, Map<number, bigint>> = {...bSt.maps}
+  for (const [k, v] of Object.entries(bInp)) {
+    if (typeof v === 'bigint') env[k] = v
+    else if (v instanceof Map) maps[k] = new Map(v)
+  }
+  const view: BigState = {scalars: bSt.scalars, maps, ...(bSt.defaults ? {defaults: bSt.defaults} : {})}
+  if (m.step.flags) {
+    for (const [fn, fc] of Object.entries(m.step.flags)) env[`?${fn}`] = evalCBig(fc, env, view, m) ? 1n : 0n
+  }
+  return evalCBig(m.assume, env, view, m)
+}
+
 function sampleKind(k: KindInfo, rand: Rand, bound: number, hints: readonly number[]): Raw {
   switch (k.kind) {
     case 'nat': { const top = k.max ?? bound; return rand(8) === 0 ? 0 : rand(8) === 0 ? top : rand(top + 1) }
     case 'int': return rand(2 * bound + 1) - bound
     case 'decimal': {
+      if (k.repr === 'bigint') {
+        const unit = 10n ** BigInt(k.places)
+        const special = [0n, 1n, -1n, unit, unit + 1n, -unit, 2n * unit]
+        if (rand(3) === 0) return special[rand(special.length)]!
+        const whole = BigInt(rand(2 * bound + 1) - bound)
+        const frac = k.places === 0 ? 0n : BigInt(rand(10 ** Math.min(k.places, 6)))
+        return whole * unit + (whole < 0n ? -frac : frac)
+      }
+      if (k.repr === 'string' || k.places > 8) {
+        const zeros = '0'.repeat(Math.max(0, k.places - 1))
+        if (k.round === 'half-even' && rand(3) === 0) {
+          const halfs = [`0.${zeros}05`, `0.${zeros}15`, `0.${zeros}25`, `-0.${zeros}05`, `-0.${zeros}15`, `1.${zeros}2500001`]
+          return halfs[rand(halfs.length)]!
+        }
+        const unit = 10n ** BigInt(k.places)
+        const special = ['0', `0.${zeros}1`, `-0.${zeros}1`, '1', `1.${zeros}1`, '0.5', '-0.5']
+        if (rand(3) === 0) return special[rand(special.length)]!
+        const whole = BigInt(rand(2 * bound + 1) - bound)
+        const frac = k.places === 0 ? 0n : BigInt(rand(10 ** Math.min(k.places, 6)))
+        return formatDecimalBig(whole * unit + (whole < 0n ? -frac : frac), k.places)
+      }
       if (k.round === 'half-even' && rand(3) === 0) return rand(2) === 0 ? DEC_HALF_EVEN_POOL[rand(DEC_HALF_EVEN_POOL.length)]! : rand(1_000_001) / 1_000_000
       const pool = sampleDecimalPool(k.places, hints), scale = 10 ** k.places
       return rand(2) === 0 ? pool[rand(pool.length)]! : rand(scale + 1) / scale
@@ -318,7 +369,8 @@ function sampleKind(k: KindInfo, rand: Rand, bound: number, hints: readonly numb
 
 function emptyVal(k: KindInfo): Raw {
   switch (k.kind) {
-    case 'nat': case 'int': case 'decimal': case 'unknown': return 0
+    case 'nat': case 'int': case 'unknown': return 0
+    case 'decimal': return k.repr === 'bigint' ? 0n : k.repr === 'string' ? '0' : 0
     case 'bool': return false
     case 'oneOf': return k.values[0]!
     case 'maybe': return null
@@ -363,7 +415,7 @@ export async function verifyEmittedFile(
       ...(defaultP ? [{...defaultP}] : []),
       ...Array.from({length: 4}, () => Object.fromEntries(meta.params.map(([n, , k]) => [n, sampleKind(k, rand, 12, hints)]))).filter(cand => {
         const enc = tryCall(() => fRule.encodeParams(cand as never))
-        return enc.ok && (!fMachine.pre || evalC(fMachine.pre, enc.val, {scalars: {}, maps: {}}, fMachine))
+        return enc.ok && checkPre(fMachine, enc.val)
       }),
     ]
     if (!paramSets.length) paramSets.push(Object.fromEntries(meta.params.map(([n, k]) => [n, k.empty()])))
@@ -372,19 +424,19 @@ export async function verifyEmittedFile(
     const checkOne = (args: Record<string, Raw>, params: Record<string, Raw>): string | undefined => {
       const want = tryCall(() => {
         const ps = fRule.encodeParams(params as never)
-        if (fMachine.pre && !evalC(fMachine.pre, ps, {scalars: {}, maps: {}}, fMachine)) throw new Error('pre')
+        if (!checkPre(fMachine, ps)) throw new Error('pre')
         const st0 = interp.init(ps), inp = fRule.encodeInput(args as never, params as never)
-        if (!ruleAllowed(fMachine, interp, ps, st0, inp)) throw new Error('assume')
+        if (!checkAllowed(fMachine, interp, ps, st0, inp)) throw new Error('assume')
         const st1 = fRule.decode(interp.step(ps, st0, inp))
         return Object.fromEntries(meta.outputs.map(([n]) => [n, st1[`out.${n}`]!]))
       })
       const got = tryCall(() => (hasParams ? fn(args, params) : fn(args)))
       checked++
       if (want.ok !== got.ok) {
-        return `at args=${JSON.stringify(args)}, params=${JSON.stringify(params)}: ${want.ok ? `interpreter returned ${JSON.stringify(want.val)}, emitted threw (${(got as {err: string}).err})` : `interpreter refused (${(want as {err: string}).err}), emitted returned ${JSON.stringify((got as {val: unknown}).val)}`}`
+        return `at args=${showJson(args)}, params=${showJson(params)}: ${want.ok ? `interpreter returned ${showJson(want.val)}, emitted threw (${(got as {err: string}).err})` : `interpreter refused (${(want as {err: string}).err}), emitted returned ${showJson((got as {val: unknown}).val)}`}`
       }
       if (!want.ok || !got.ok) { throwsMatched++; return undefined }
-      return deepEq(got.val, want.val) ? undefined : `at args=${JSON.stringify(args)}, params=${JSON.stringify(params)}: emitted ${JSON.stringify(got.val)} !== interpreter ${JSON.stringify(want.val)}`
+      return deepEq(got.val, want.val) ? undefined : `at args=${showJson(args)}, params=${showJson(params)}: emitted ${showJson(got.val)} !== interpreter ${showJson(want.val)}`
     }
 
     const trials = opts.trials ?? 250
@@ -393,7 +445,13 @@ export async function verifyEmittedFile(
       for (const args of draws) { const diff = checkOne(args, p); if (diff) return fail1(diff) }
       for (const [n, , k] of meta.inputs) {
         const base = Object.fromEntries(meta.inputs.map(([fn0, fk0]) => [fn0, fk0.empty()]))
-        const probes: readonly Raw[] = k.kind === 'decimal' ? DEC_PROBES : k.kind === 'nat' ? [-1, 1.5, ...(k.max !== undefined ? [k.max + 1] : [])] : []
+        const probes: readonly Raw[] = k.kind === 'decimal'
+          ? (k.repr === 'bigint'
+            ? [0n, 1n, -1n, 10n ** BigInt(k.places), -(10n ** BigInt(k.places)), 1.5]
+            : (k.repr === 'string' || k.places > 8)
+              ? ['0', '1', '-0.5', `0.${'0'.repeat(Math.max(0, k.places - 1))}1`, `0.${'0'.repeat(k.places)}5`, `0.${'0'.repeat(Math.max(0, k.places - 1))}15`, 'not-a-number']
+              : DEC_PROBES)
+          : k.kind === 'nat' ? [-1, 1.5, ...(k.max !== undefined ? [k.max + 1] : [])] : []
         for (const probe of probes) { const diff = checkOne({...base, [n]: probe}, p); if (diff) return fail1(diff) }
       }
     }
@@ -411,8 +469,8 @@ export async function verifyEmittedFile(
     const sumNames = Object.keys(m.sums ?? {}).filter(sn => !meta.state.some(([n]) => n === sn))
     const compareState = (stE: Record<string, unknown>, stI: ReturnType<typeof interp.init>, keysTouched: Set<number>): string | undefined => {
       const dec = r.decode(stI)
-      for (const [n] of meta.state) if (!deepEq(stE[n], dec[n])) return `state.${n}: emitted ${JSON.stringify(stE[n])} !== interpreter ${JSON.stringify(dec[n])}`
-      for (const sn of sumNames) if (!deepEq(stE[sn], stI.scalars[sn])) return `state.${sn}: emitted ${JSON.stringify(stE[sn])} !== interpreter ${JSON.stringify(stI.scalars[sn])}`
+      for (const [n] of meta.state) if (!deepEq(stE[n], dec[n])) return `state.${n}: emitted ${showJson(stE[n])} !== interpreter ${showJson(dec[n])}`
+      for (const sn of sumNames) if (!deepEq(stE[sn], stI.scalars[sn])) return `state.${sn}: emitted ${showJson(stE[sn])} !== interpreter ${showJson(stI.scalars[sn])}`
       for (const [mapName, dflt, cellKind, cellInit] of meta.maps) {
         const emMap = stE[mapName] as Map<number, unknown>
         const emDef = Object.hasOwn(stE, `${mapName}_default`) ? stE[`${mapName}_default`] : (cellKind ? (cellInit ?? emptyVal(cellKind)) : dflt)
@@ -420,7 +478,7 @@ export async function verifyEmittedFile(
         const intDef = cellKind
           ? (meta.maps.find(([mn]) => mn === mapName)?.[3] ?? emptyVal(cellKind))
           : (stI.defaults?.[mapName] ?? dflt)
-        const allKeys = new Set<number>([...keysTouched, ...emMap.keys(), ...(stI.maps[mapName]?.keys() ?? []), 0, 1, ...Object.keys(decMap ?? {}).map(Number)])
+        const allKeys = new Set<number>([...keysTouched, ...emMap.keys(), ...[...(stI.maps[mapName]?.keys() ?? [])].map(Number), 0, 1, ...Object.keys(decMap ?? {}).map(Number)])
         for (const k of allKeys) {
           const got = emMap.get(k) ?? emDef
           let want: unknown
@@ -429,14 +487,19 @@ export async function verifyEmittedFile(
             else {
               // Decode default cell from interpreter's defaults if broadcast-updated
               const cellRef = r.kindsOfCells().find(([cn]) => cn === mapName)?.[1]
-              want = cellRef
-                ? cellRef.decode(mapName, Object.fromEntries(cellRef.vars(mapName).map(part => [part, stI.maps[part]?.get(k) ?? stI.defaults?.[part] ?? m.maps?.[part] ?? 0])))
-                : intDef
+              if (cellRef && m.bigint) {
+                const bSt = stI as unknown as BigState
+                want = cellRef.decodeBig(mapName, Object.fromEntries(cellRef.vars(mapName).map(part => [part, bSt.maps[part]?.get(k) ?? bSt.defaults?.[part] ?? BigInt(m.maps?.[part] ?? 0)])))
+              } else {
+                want = cellRef
+                  ? cellRef.decode(mapName, Object.fromEntries(cellRef.vars(mapName).map(part => [part, stI.maps[part]?.get(k) ?? stI.defaults?.[part] ?? m.maps?.[part] ?? 0])))
+                  : intDef
+              }
             }
           } else {
             want = stI.maps[mapName]?.get(k) ?? stI.defaults?.[mapName] ?? dflt
           }
-          if (!deepEq(got, want)) return `state.${mapName}[${k}]: emitted ${JSON.stringify(got)} !== interpreter ${JSON.stringify(want)}`
+          if (!deepEq(got, want)) return `state.${mapName}[${k}]: emitted ${showJson(got)} !== interpreter ${showJson(want)}`
         }
       }
       for (const listName of meta.lists) {
@@ -454,17 +517,17 @@ export async function verifyEmittedFile(
       for (let attempt = 0; attempt < 40; attempt++) {
         pRaw = Object.fromEntries(meta.params.map(([n, , k]) => [n, sampleKind(k, rand, 12, [])]))
         const enc = tryCall(() => r.encodeParams(pRaw as never))
-        if (enc.ok && (!m.pre || evalC(m.pre, enc.val, {scalars: {}, maps: {}}, m))) { ps = enc.val; validP = true; break }
+        if (enc.ok && checkPre(m, enc.val)) { ps = enc.val; validP = true; break }
       }
       if (!validP) continue
       let stI = interp.init(ps)
       const stE0 = tryCall(() => initFn(pRaw))
       checked++
-      if (!stE0.ok) return fail1(`init(${JSON.stringify(pRaw)}) threw: ${stE0.err}`)
+      if (!stE0.ok) return fail1(`init(${showJson(pRaw)}) threw: ${stE0.err}`)
       let stE = stE0.val
       const keysTouched = new Set<number>([0, 1, 2])
       const initDiff = compareState(stE, stI, keysTouched)
-      if (initDiff) return fail1(`init(${JSON.stringify(pRaw)}): ${initDiff}`)
+      if (initDiff) return fail1(`init(${showJson(pRaw)}): ${initDiff}`)
 
       const trace: Record<string, unknown>[] = []
       let monoClock = 0
@@ -485,18 +548,18 @@ export async function verifyEmittedFile(
         for (const v of Object.values(iRaw)) if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < 1000) keysTouched.add(v)
         const nextI = tryCall(() => {
           const enc = r.encodeInput(iRaw as never, pRaw as never)
-          if (!ruleAllowed(m, interp, ps, stI, enc)) throw new Error('not allowed')
+          if (!checkAllowed(m, interp, ps, stI, enc)) throw new Error('not allowed')
           return interp.step(ps, stI, enc)
         })
         const nextE = tryCall(() => stepFn(pRaw, stE, iRaw))
         checked++
         if (nextI.ok !== nextE.ok) {
-          return fail1(`params=${JSON.stringify(pRaw)}, step ${s}, input=${JSON.stringify(iRaw, (_k, v) => v instanceof Map ? Object.fromEntries(v) : v)}: ${nextI.ok ? `interpreter succeeded, emitted threw (${(nextE as {err: string}).err})` : `interpreter refused (${(nextI as {err: string}).err}), emitted succeeded`}`)
+          return fail1(`params=${showJson(pRaw)}, step ${s}, input=${showJson(iRaw)}: ${nextI.ok ? `interpreter succeeded, emitted threw (${(nextE as {err: string}).err})` : `interpreter refused (${(nextI as {err: string}).err}), emitted succeeded`}`)
         }
         if (!nextI.ok || !nextE.ok) { throwsMatched++; continue }
         stI = nextI.val; stE = nextE.val; trace.push(iRaw)
         const diff = compareState(stE, stI, keysTouched)
-        if (diff) return fail1(`params=${JSON.stringify(pRaw)}, step ${s}: ${diff}`)
+        if (diff) return fail1(`params=${showJson(pRaw)}, step ${s}: ${diff}`)
       }
     }
     return {ok: true, exit: 0, checked, exhaustive: false, throwsMatched}

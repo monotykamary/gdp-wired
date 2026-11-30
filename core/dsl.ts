@@ -22,7 +22,8 @@ import {searchNow as countedSearchNow} from './wall.ts'
 // both runtimes do.
 import {FixedWord, fixedFailure, fixedSelect} from './fixed-integers.ts'
 import {captureFixed} from './fixed-division.ts'
-import {scaleDecimalHalfEven} from './decimal-round.ts'
+import {formatDecimalBig, scaleDecimalBig, scaleDecimalHalfEven, scaleDecimalHalfEvenBig} from './decimal-round.ts'
+export {formatDecimalBig, scaleDecimalBig, scaleDecimalHalfEvenBig} from './decimal-round.ts'
 export {fixedInt, FixedWord, fixedFailure, fixedSelect} from './fixed-integers.ts'
 import {binder, copyVariable, encodeBinders, generatedVariable, guardReserved, internalName, plainDeclaration, variable} from './dsl-binders.ts'
 import {type Tried, candidates, cone, searchCounted} from './counts.ts'
@@ -34,11 +35,11 @@ import {proveCountedCandidateSeeds} from './counted-candidate-seeds.ts'
 import {stepSeedFamilies, tryStepSeed} from './step-seeds.ts'
 import {type TranslationFields, bindSourceMachine, inheritSource, isSourceBound, translationVerdict} from './source-check.ts'
 import {env as knobs} from './solver.ts'
-import {type C, type E, type Fn, argsKey, bindDirect, directOf, type Law, type Least, type Recurrence, type Machine, type MapUpdate, type Rand, type Request, type State, type Sum, machineTerms, part, tuple, carriedView, compileFunction, divName, divisor, divisorsIn, evalC, evalE, exactMapSum, fnCall, hasFinite, interpret, isArithmetic, loadJs, modName, numbersOf, pairedArgs, seeded, sourceFreeFn, walk, withArithmetic} from './machine.ts'
+import {type BigRequest, type BigState, type C, type CompiledBig, type E, type Fn, argsKey, bigConstE, bigDivisor, bigDivisorsIn, bigMulE, bindDirect, directOf, type Law, type Least, type Recurrence, type Machine, type MapUpdate, type Rand, type Request, type State, type Sum, machineTerms, part, tuple, carriedView, compileFunction, divName, divisor, divisorsIn, evalC, evalCBig, evalE, exactMapSum, fnCall, hasFinite, interpret, interpretBig, isArithmetic, loadBigJs, loadJs, modName, numbersOf, pairedArgs, seeded, sourceFreeFn, walk, withArithmetic} from './machine.ts'
 import {WatchUndecided, allowed, keysOf, requestEnv, watch, watchWork} from './watch.ts'
 import {ghostOf, proveSome, skolemOf, smallOfChecked, someHolds, substVars, substVarsE, witnessSupport} from './exists.ts'
-import {type Fold, type Ghosted, type Goal, type Liveness, type Loop, type Recur, type StepLaw, type Tree, check, mapArities, checkRecur, foldObligations, ghostedMachine, loopObligations, sideGoals, someOfGhostsOk, substC, sumMachine} from '../kernel/kernel.ts'
-import {type Report, certLoop, clock, counted, factsFor, fullRate, grow, pastWall, proveLaw, proveLaws, proveLiveness, proveSetFast, proveStepLaws, usualProof, withModelRounds, type ModelRoundPolicy, withWall} from '../kernel/prove.ts'
+import {type BigTree, type Fold, type Ghosted, type Goal, type Liveness, type Loop, type Recur, type StepLaw, type Tree, check, checkBig, mapArities, checkRecur, foldObligations, ghostedMachine, loopObligations, sideGoals, someOfGhostsOk, substC, sumMachine} from '../kernel/kernel.ts'
+import {type Report, certLoop, clock, counted, factsFor, fullRate, goalNeedsBig, grow, growBig, machineNeedsBig, pastWall, proveLaw, proveLaws, proveLiveness, proveSetFast, proveStepLaws, usualProof, withModelRounds, type ModelRoundPolicy, withWall} from '../kernel/prove.ts'
 import {WallExpired, checkWall, checkBudget, checkWorkEndpoint, searchWall, withBudget, inBudget, BudgetExpired} from './wall.ts'
 import {completeWorkProfile} from './work-profile.ts'
 import {stepWorkProfile} from './step-work.ts'
@@ -67,13 +68,19 @@ import {type EmitFunOptions, type EmitResult, type EmitRuleOptions, emitFold, em
 
 // --- terms and conditions -------------------------------------------------------------------------------------------
 
+const SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER)
 const naturalConst = (v: number): number => {
   if (!Number.isSafeInteger(v) || v < 0) throw new RangeError(`${v} is not a natural`)
   return v
 }
-export type TermLike = Term | number
+const naturalConstBig = (v: bigint): bigint => {
+  if (v < 0n) throw new RangeError(`${v} is not a natural`)
+  return v
+}
+export type TermLike = Term | number | bigint
 export const termOf = (t: TermLike): E => {
   if (typeof t === 'number') return {op: 'const', value: naturalConst(t)}
+  if (typeof t === 'bigint') return bigConstE(naturalConstBig(t))
   if (!(t instanceof Term)) throw new TypeError('a natural is expected here; an integer or a decimal compares from its own side (x.atMost(n))')
   return t.e
 }
@@ -91,27 +98,50 @@ export class Term {
   constructor(readonly e: E, readonly val?: number) {}
   plus(b: TermLike): Term { return new Term({op: 'add', a: this.e, b: termOf(b)}, both(this.val, valOf(b), (x, y) => x + y)) }
   minus(b: TermLike): Term { return new Term({op: 'sub', a: this.e, b: termOf(b)}, both(this.val, valOf(b), (x, y) => Math.max(0, x - y))) }
-  times(k: number): Term { return new Term({op: 'mul', k: naturalConst(k), a: this.e}, both(this.val, k, (x, y) => x * y)) }
+  times(k: number | bigint): Term {
+    if (typeof k === 'bigint') {
+      naturalConstBig(k)
+      if (k <= SAFE_BIG) return new Term({op: 'mul', k: Number(k), a: this.e}, both(this.val, Number(k), (x, y) => x * y))
+      return new Term(bigMulE(k, this.e))
+    }
+    return new Term({op: 'mul', k: naturalConst(k), a: this.e}, both(this.val, k, (x, y) => x * y))
+  }
   mul(b: TermLike): Term { return new Term({op: 'prod', a: this.e, b: termOf(b)}, both(this.val, valOf(b), (x, y) => x * y)) }
   // x div k and x mod k, rounded down, for a constant k >= 1: the rule's functions div$k and mod$k at x, which the
   // kernel knows by x = k·(x div k) + x mod k and x mod k < k (machine.ts's arithmetic). Division by a term that isn't a
   // constant has no such fact in linear arithmetic (x = y·q + r is a product of two unknowns), so it isn't offered.
-  modBy(k: number): Term { divisor(k, 'modBy'); return new Term({op: 'get', map: modName(k), key: this.e}, this.val === undefined ? undefined : this.val % k) }
-  divBy(k: number): Term { divisor(k, 'divBy'); return new Term({op: 'get', map: divName(k), key: this.e}, this.val === undefined ? undefined : Math.floor(this.val / k)) }
+  modBy(k: number | bigint): Term {
+    if (typeof k === 'bigint') { bigDivisor(k, 'modBy'); return new Term({op: 'get', map: modName(k), key: this.e}, this.val !== undefined && k <= SAFE_BIG ? this.val % Number(k) : undefined) }
+    divisor(k, 'modBy'); return new Term({op: 'get', map: modName(k), key: this.e}, this.val === undefined ? undefined : this.val % k)
+  }
+  divBy(k: number | bigint): Term {
+    if (typeof k === 'bigint') { bigDivisor(k, 'divBy'); return new Term({op: 'get', map: divName(k), key: this.e}, this.val !== undefined && k <= SAFE_BIG ? Math.floor(this.val / Number(k)) : undefined) }
+    divisor(k, 'divBy'); return new Term({op: 'get', map: divName(k), key: this.e}, this.val === undefined ? undefined : Math.floor(this.val / k))
+  }
   // On a tick of k (a constant k >= 1, a price's tick, a lot size): the multiple of k below (floorTo), above (ceilTo) or
   // nearest (roundTo, a half by the mode: 'halfEven' Python's round, 'halfUp' JavaScript's and Java's Math.round,
   // 'halfDown', 'halfAway' Go's and Rust's round; a natural's halfAway is its halfUp), each from divBy and modBy, so the
   // kernel knows them by the same facts; and whether it is on one (onTick).
-  floorTo(k: number): Term { return this.divBy(k).times(k) }
-  ceilTo(k: number): Term { divisor(k, 'ceilTo'); return this.plus(k - 1).divBy(k).times(k) }
-  roundTo(k: number, mode: Rounding = 'halfEven'): Term {
+  floorTo(k: number | bigint): Term { return this.divBy(k).times(k) }
+  ceilTo(k: number | bigint): Term {
+    if (typeof k === 'bigint') { bigDivisor(k, 'ceilTo'); return this.plus(k - 1n).divBy(k).times(k) }
+    divisor(k, 'ceilTo'); return this.plus(k - 1).divBy(k).times(k)
+  }
+  roundTo(k: number | bigint, mode: Rounding = 'halfEven'): Term {
+    if (typeof k === 'bigint') {
+      bigDivisor(k, 'roundTo')
+      if (mode === 'halfUp' || mode === 'halfAway') return this.times(2).plus(k).divBy(2n * k).times(k)
+      if (mode === 'halfDown') return this.times(2).plus(k - 1n).divBy(2n * k).times(k)
+      const q = this.divBy(k), r2 = this.modBy(k).times(2)
+      return when(r2.lt(k), q, when(lit(k).lt(r2), q.plus(1), q.plus(q.modBy(2)))).times(k)
+    }
     divisor(k, 'roundTo')
     if (mode === 'halfUp' || mode === 'halfAway') return this.times(2).plus(k).divBy(2 * k).times(k)
     if (mode === 'halfDown') return this.times(2).plus(k - 1).divBy(2 * k).times(k)
     const q = this.divBy(k), r2 = this.modBy(k).times(2)
     return when(r2.lt(k), q, when(lit(k).lt(r2), q.plus(1), q.plus(q.modBy(2)))).times(k)
   }
-  onTick(k: number): Cond { return this.modBy(k).eq(0) }
+  onTick(k: number | bigint): Cond { return this.modBy(k).eq(0) }
   lt(b: TermLike): Cond { return new Cond({op: '<', a: this.e, b: termOf(b)}, both(this.val, valOf(b), (x, y) => x < y)) }
   atMost(b: TermLike): Cond { return new Cond({op: '<=', a: this.e, b: termOf(b)}, both(this.val, valOf(b), (x, y) => x <= y)) }
   gt(b: TermLike): Cond { return new Cond({op: '<', a: termOf(b), b: this.e}, both(this.val, valOf(b), (x, y) => x > y)) }
@@ -119,7 +149,7 @@ export class Term {
   eq(b: TermLike): Cond { return new Cond({op: '=', a: this.e, b: termOf(b)}, both(this.val, valOf(b), (x, y) => x === y)) }
   ne(b: TermLike): Cond { return this.eq(b).not() }
 }
-const valOf = (t: TermLike): number | undefined => (typeof t === 'number' ? t : t instanceof Term ? t.val : undefined)
+const valOf = (t: TermLike): number | undefined => (typeof t === 'number' ? t : typeof t === 'bigint' ? (t <= SAFE_BIG ? Number(t) : undefined) : t instanceof Term ? t.val : undefined)
 const both = <T>(a: number | undefined, b: number | undefined, f: (a: number, b: number) => T): T | undefined => (a === undefined || b === undefined ? undefined : f(a, b))
 // Every value known, or undefined.
 const known = <T>(xs: (T | undefined)[]): T[] | undefined => (xs.every(x => x !== undefined) ? xs as T[] : undefined)
@@ -135,7 +165,7 @@ export class Cond {
   iff(b: Cond): Cond { return all(this.implies(b), b.implies(this)) }
 }
 
-export const lit = (v: number): Term => new Term(termOf(v), v)
+export const lit = (v: number | bigint): Term => typeof v === 'bigint' ? new Term(bigConstE(naturalConstBig(v)), v <= SAFE_BIG ? Number(v) : undefined) : new Term(termOf(v), v)
 export const yes = new Cond({op: '<=', a: {op: 'const', value: 0}, b: {op: 'const', value: 0}}, true)
 export const no = new Cond({op: '<', a: {op: 'const', value: 0}, b: {op: 'const', value: 0}}, false)
 const exOf = (cs: Cond[]): readonly Bound[] | undefined => (cs.some(c => c.ex?.length) ? cs.flatMap(c => c.ex ?? []) : undefined)
@@ -147,8 +177,8 @@ export const max = (a: TermLike, b: TermLike): Term => new Term({op: 'max', a: t
 // By cases. For a value made of several (an integer, a decimal, a choice, a string, an optional value, a condition)
 // each part goes by the same case.
 export function when(c: Cond, then: TermLike, otherwise: TermLike): Term
-export function when(c: Cond, then: Decimal, otherwise: Decimal | number): Decimal
-export function when(c: Cond, then: Decimal | number, otherwise: Decimal): Decimal
+export function when<R extends DecimalRepr>(c: Cond, then: Decimal<R>, otherwise: DecimalLike): Decimal<R>
+export function when<R extends DecimalRepr>(c: Cond, then: DecimalLike, otherwise: Decimal<R>): Decimal<R>
 export function when(c: Cond, then: IntLike, otherwise: IntLike): Int
 export function when<K extends string>(c: Cond, then: Choice<K> | NoInfer<K>, otherwise: Choice<K>): Choice<K>
 export function when<K extends string>(c: Cond, then: Choice<K>, otherwise: Choice<K> | NoInfer<K>): Choice<K>
@@ -179,18 +209,18 @@ export function when(c: Cond, then: unknown, otherwise: unknown): unknown {
   if (then instanceof Str && typeof otherwise === 'string') return then.choose(c, then.literal(otherwise))
   if (typeof then === 'string' && otherwise instanceof Str) return otherwise.literal(then).choose(c, otherwise)
   if (then instanceof Maybe && otherwise instanceof Maybe) return new Maybe(when(c, then.present, otherwise.present), when(c, then.inner as never, otherwise.inner as never))
-  return pickNumbers(c, then as IntLike | Decimal, otherwise as IntLike | Decimal)
+  return pickNumbers(c, then as DecimalLike, otherwise as DecimalLike)
 }
-function pickNumbers(c: Cond, then: IntLike | Decimal, otherwise: IntLike | Decimal): Term | Int | Decimal {
+function pickNumbers(c: Cond, then: DecimalLike, otherwise: DecimalLike): Term | Int | Decimal {
   if (then instanceof Decimal || otherwise instanceof Decimal) {
-    const places = (then instanceof Decimal ? then : otherwise as Decimal).places, d = new Decimal(Int.of(0), places)
-    return new Decimal(when(c, d.lift(then), d.lift(otherwise)), places)
+    const ref = (then instanceof Decimal ? then : otherwise as Decimal), d = new Decimal(Int.of(0), ref.places, ref.repr)
+    return new Decimal(when(c, d.lift(then), d.lift(otherwise)), ref.places, ref.repr)
   }
-  if (then instanceof Int || otherwise instanceof Int || (typeof then === 'number' && then < 0) || (typeof otherwise === 'number' && otherwise < 0)) {
-    const a = Int.of(then), b = Int.of(otherwise)
+  if (then instanceof Int || otherwise instanceof Int || (typeof then === 'number' && then < 0) || (typeof otherwise === 'number' && otherwise < 0) || (typeof then === 'bigint' && then < 0n) || (typeof otherwise === 'bigint' && otherwise < 0n)) {
+    const a = Int.of(then as IntLike), b = Int.of(otherwise as IntLike)
     return new Int(when(c, a.pos, b.pos), when(c, a.neg, b.neg))
   }
-  return new Term({op: 'if', c: c.c, then: termOf(then), else: termOf(otherwise)}, c.ok === undefined ? undefined : valOf(c.ok ? then : otherwise))
+  return new Term({op: 'if', c: c.c, then: termOf(then as TermLike), else: termOf(otherwise as TermLike)}, c.ok === undefined ? undefined : valOf((c.ok ? then : otherwise) as TermLike))
 }
 // A condition by cases: `then` where c holds, `otherwise` elsewhere.
 export const choose = (c: Cond, then: Cond, otherwise: Cond): Cond => any(all(c, then), all(c.not(), otherwise))
@@ -217,17 +247,17 @@ export function same(a: unknown, b: unknown): Cond {
     if (Object.keys(a).sort().join() !== Object.keys(b).sort().join()) throw new Error('same: records of other fields')
     return all(...Object.keys(a).map(f => same(a[f], b[f])))
   }
-  if ((a instanceof Term || typeof a === 'number') && (b instanceof Term || typeof b === 'number')) return (typeof a === 'number' ? lit(a) : a).eq(b)
+  if ((a instanceof Term || typeof a === 'number' || typeof a === 'bigint') && (b instanceof Term || typeof b === 'number' || typeof b === 'bigint')) return (typeof a === 'number' || typeof a === 'bigint' ? lit(a) : a).eq(b)
   throw new Error('same: two values of one kind')
 }
 // 1 where c holds, else 0: what a sum over a history adds per record.
 export const count = (c: Cond): Term => when(c, 1, 0)
-export const sum = (first: TermLike, ...rest: TermLike[]): Term => rest.reduce<Term>((acc, t) => acc.plus(t), typeof first === 'number' ? lit(first) : first)
+export const sum = (first: TermLike, ...rest: TermLike[]): Term => rest.reduce<Term>((acc, t) => acc.plus(t), typeof first === 'number' || typeof first === 'bigint' ? lit(first) : first)
 
 // --- kinds: what a param or input may be ------------------------------------------------------------------------------
 
-// A runtime value: a number, a boolean, a string, null for a missing value, or an object (a record, a variant's case).
-export type Raw = number | boolean | string | null | undefined | RawObject | readonly Raw[]
+// A runtime value: a number, a bigint, a boolean, a string, null for a missing value, or an object (a record, a variant's case).
+export type Raw = number | bigint | boolean | string | null | undefined | RawObject | readonly Raw[]
 export type RawObject = {readonly [field: string]: Raw}
 
 // A kind names the variables a value is encoded in, what is assumed of them, the value the builders hand out, and how
@@ -255,6 +285,14 @@ export abstract class Kind<V> {
   abstract random(name: string, rand: Rand, bound: number): Record<string, number>
   abstract store(name: string, value: unknown): Record<string, TermLike>
   abstract decode(name: string, vars: Record<string, number>): Raw
+  // Whether this kind requires arbitrary-precision bigint encoding/runtime (e.g. decimal(9..38) or repr: 'bigint').
+  usesBigInt(): boolean { return false }
+  encodeBig(name: string, raw: Raw): Record<string, bigint> {
+    return Object.fromEntries(Object.entries(this.encode(name, raw)).map(([k, val]) => [k, BigInt(val)]))
+  }
+  decodeBig(name: string, vars: Record<string, bigint>): Raw {
+    return this.decode(name, Object.fromEntries(this.vars(name).map(k => [k, Number(vars[k]!)])))
+  }
   // The value a fresh state variable of the kind holds (0, false, the first choice, "", none).
   abstract empty(): Raw
   // A runtime value of the kind (what encode takes), for comparing a rule with the code it describes (compare).
@@ -293,13 +331,14 @@ const everyOk = (ks: number[] | undefined, f: (k: number) => boolean | undefined
 // An integer, kept as two naturals: its value is pos − neg. Sums and differences add the parts, a comparison compares
 // pos + b.neg with b.pos + neg, so the kernel sees only naturals and nothing new is trusted. Every operation reads only
 // the value, whichever two naturals hold it; one written to the state is normalized (pos ∸ neg, neg ∸ pos).
-export type IntLike = Int | Term | number
+export type IntLike = Int | Term | number | bigint
 const isZero = (t: Term) => t.e.op === 'const' && t.e.value === 0
 const add = (a: Term, b: Term) => (isZero(b) ? a : isZero(a) ? b : a.plus(b))
 export class Int {
   constructor(readonly pos: Term, readonly neg: Term) {}
   static of(x: IntLike): Int {
     if (x instanceof Int) return x
+    if (typeof x === 'bigint') return x >= 0n ? new Int(lit(x), lit(0)) : new Int(lit(0), lit(-x))
     if (typeof x !== 'number') return new Int(x, lit(0))
     if (!Number.isSafeInteger(x)) throw new RangeError(`${x} is not an integer`)
     return x >= 0 ? new Int(lit(x), lit(0)) : new Int(lit(0), lit(-x))
@@ -307,7 +346,8 @@ export class Int {
   plus(b: IntLike): Int { const o = Int.of(b); return new Int(add(this.pos, o.pos), add(this.neg, o.neg)) }
   minus(b: IntLike): Int { const o = Int.of(b); return new Int(add(this.pos, o.neg), add(this.neg, o.pos)) }
   negate(): Int { return new Int(this.neg, this.pos) }
-  times(k: number): Int {
+  times(k: number | bigint): Int {
+    if (typeof k === 'bigint') return k >= 0n ? new Int(this.pos.times(k), this.neg.times(k)) : new Int(this.neg.times(-k), this.pos.times(-k))
     if (!Number.isSafeInteger(k)) throw new RangeError(`${k} is not an integer`)
     return k >= 0 ? new Int(this.pos.times(k), this.neg.times(k)) : new Int(this.neg.times(-k), this.pos.times(-k))
   }
@@ -323,13 +363,29 @@ export class Int {
   // x mod k and x div k for a constant k >= 1, as SMT-LIB and Lean's Int read them for k > 0: x = k·(x div k) + x mod k
   // with 0 <= x mod k < k (so -7 div 2 is -4 and -7 mod 2 is 1). Over the naturals: pos + (k − 1)·neg is x + k·neg,
   // the same remainder, and its quotient is x div k + neg, so both are the natural division of that one natural.
-  modBy(k: number): Term { divisor(k, 'modBy'); return add(this.pos, this.neg.times(k - 1)).modBy(k) }
-  divBy(k: number): Int { divisor(k, 'divBy'); return new Int(add(this.pos, this.neg.times(k - 1)).divBy(k), this.neg) }
+  modBy(k: number | bigint): Term {
+    if (typeof k === 'bigint') { bigDivisor(k, 'modBy'); return add(this.pos, this.neg.times(k - 1n)).modBy(k) }
+    divisor(k, 'modBy'); return add(this.pos, this.neg.times(k - 1)).modBy(k)
+  }
+  divBy(k: number | bigint): Int {
+    if (typeof k === 'bigint') { bigDivisor(k, 'divBy'); return new Int(add(this.pos, this.neg.times(k - 1n)).divBy(k), this.neg) }
+    divisor(k, 'divBy'); return new Int(add(this.pos, this.neg.times(k - 1)).divBy(k), this.neg)
+  }
   // On a tick of k, as a natural's (Term.floorTo, ceilTo, roundTo, onTick), below 0 too: halfAway rounds a half away
   // from 0 (up above it, down below it), halfUp toward +∞, halfDown toward −∞.
-  floorTo(k: number): Int { return this.divBy(k).times(k) }
-  ceilTo(k: number): Int { return this.negate().floorTo(k).negate() }
-  roundTo(k: number, mode: Rounding = 'halfEven'): Int {
+  floorTo(k: number | bigint): Int { return this.divBy(k).times(k) }
+  ceilTo(k: number | bigint): Int { return this.negate().floorTo(k).negate() }
+  roundTo(k: number | bigint, mode: Rounding = 'halfEven'): Int {
+    if (typeof k === 'bigint') {
+      bigDivisor(k, 'roundTo')
+      const up = (): Int => this.times(2).plus(k).divBy(2n * k).times(k)
+      const down = (): Int => Int.of(k).minus(this.times(2)).divBy(2n * k).times(k).negate()
+      if (mode === 'halfUp') return up()
+      if (mode === 'halfDown') return down()
+      if (mode === 'halfAway') return when(this.isNegative, down(), up())
+      const q = this.divBy(k), r2 = this.modBy(k).times(2)
+      return when(r2.lt(k), q, when(lit(k).lt(r2), q.plus(1), q.plus(q.modBy(2)))).times(k)
+    }
     divisor(k, 'roundTo')
     // (a half up: ⌊(2x + k) / 2k⌋·k; a half down: ⌈(2x − k) / 2k⌉·k, that is −⌊(k − 2x) / 2k⌋·k)
     const up = (): Int => this.times(2).plus(k).divBy(2 * k).times(k), down = (): Int => Int.of(k).minus(this.times(2)).divBy(2 * k).times(k).negate()
@@ -339,15 +395,17 @@ export class Int {
     const q = this.divBy(k), r2 = this.modBy(k).times(2)
     return when(r2.lt(k), q, when(lit(k).lt(r2), q.plus(1), q.plus(q.modBy(2)))).times(k)
   }
-  onTick(k: number): Cond { return this.modBy(k).eq(0) }
+  onTick(k: number | bigint): Cond { return this.modBy(k).eq(0) }
   // |value|, and the value where it is not negative (0 below).
   get abs(): Term { return this.pos.minus(this.neg).plus(this.neg.minus(this.pos)) }
   get clamped(): Term { return this.pos.minus(this.neg) }
 }
 
-// A decimal with a fixed number of places: an integer counting 10^-places (cents, at 2). Numbers written in it are
-// scaled (12.5 at 2 places is 1250; one that needs more places is refused), and whole values are scaled up.
-export type DecimalLike = Decimal | IntLike
+// A decimal with a fixed number of places: an integer counting 10^-places (cents, at 2; wei, at 18). Numbers or decimal
+// strings written in it are scaled (12.5 at 2 places is 1250; one that needs more places is refused), and whole values
+// are scaled up.
+export type DecimalRepr = 'number' | 'string' | 'bigint'
+export type DecimalLike = Decimal | IntLike | string
 // The same value with at most one part nonzero (what a state variable holds).
 const normal = (i: Int): Int => (isZero(i.neg) || isZero(i.pos) ? i : new Int(i.pos.minus(i.neg), i.neg.minus(i.pos)))
 const scaledOf = (x: number | string, places: number, what = 'a decimal'): number => {
@@ -360,35 +418,54 @@ const scaledOf = (x: number | string, places: number, what = 'a decimal'): numbe
   if (!Number.isSafeInteger(n)) throw new RangeError(`${String(x)} is too large`)
   return m[1] && n !== 0 ? -n : n
 }
-export class Decimal {
-  constructor(readonly int: Int, readonly places: number) {}
+export class Decimal<R extends DecimalRepr = DecimalRepr> {
+  readonly repr: R
+  constructor(readonly int: Int, readonly places: number, repr?: R) {
+    this.repr = (repr ?? (places <= 8 ? 'number' : 'string')) as R
+  }
   lift(b: DecimalLike): Int {
     if (b instanceof Decimal) {
       if (b.places !== this.places) throw new Error(`decimals with ${this.places} and ${b.places} places don't mix`)
       return b.int
     }
-    return typeof b === 'number' ? Int.of(scaledOf(b, this.places)) : Int.of(b).times(10 ** this.places)
+    if (typeof b === 'string') return Int.of(scaleDecimalBig(b, this.places, 'a decimal'))
+    if (typeof b === 'number') return Int.of(this.places <= 8 ? scaledOf(b, this.places) : scaleDecimalBig(b, this.places, 'a decimal'))
+    if (typeof b === 'bigint') return this.repr === 'bigint' ? Int.of(b) : Int.of(b * (10n ** BigInt(this.places)))
+    return Int.of(b).times(this.places <= 8 ? 10 ** this.places : 10n ** BigInt(this.places))
   }
-  private with(i: Int): Decimal { return new Decimal(i, this.places) }
-  plus(b: DecimalLike): Decimal { return this.with(this.int.plus(this.lift(b))) }
-  minus(b: DecimalLike): Decimal { return this.with(this.int.minus(this.lift(b))) }
-  negate(): Decimal { return this.with(this.int.negate()) }
-  times(k: number): Decimal { return this.with(this.int.times(k)) }
+  private with(i: Int): Decimal<R> { return new Decimal(i, this.places, this.repr) }
+  plus(b: DecimalLike): Decimal<R> { return this.with(this.int.plus(this.lift(b))) }
+  minus(b: DecimalLike): Decimal<R> { return this.with(this.int.minus(this.lift(b))) }
+  negate(): Decimal<R> { return this.with(this.int.negate()) }
+  times(k: number | bigint): Decimal<R> { return this.with(this.int.times(k)) }
   lt(b: DecimalLike): Cond { return this.int.lt(this.lift(b)) }
   atMost(b: DecimalLike): Cond { return this.int.atMost(this.lift(b)) }
   gt(b: DecimalLike): Cond { return this.int.gt(this.lift(b)) }
   atLeast(b: DecimalLike): Cond { return this.int.atLeast(this.lift(b)) }
   eq(b: DecimalLike): Cond { return this.int.eq(this.lift(b)) }
   ne(b: DecimalLike): Cond { return this.int.ne(this.lift(b)) }
-  min(b: DecimalLike): Decimal { return this.with(this.int.min(this.lift(b))) }
-  max(b: DecimalLike): Decimal { return this.with(this.int.max(this.lift(b))) }
+  min(b: DecimalLike): Decimal<R> { return this.with(this.int.min(this.lift(b))) }
+  max(b: DecimalLike): Decimal<R> { return this.with(this.int.max(this.lift(b))) }
   get isNegative(): Cond { return this.int.isNegative }
   // On a tick written in the decimal's own units (0.05 at 2 places is 5 cents): Int's floorTo, ceilTo, roundTo, onTick.
-  private tick(t: number): number { const n = scaledOf(t, this.places, 'a tick'); if (n < 1) throw new RangeError(`a tick is positive, not ${t}`); return n }
-  floorTo(t: number): Decimal { return this.with(this.int.floorTo(this.tick(t))) }
-  ceilTo(t: number): Decimal { return this.with(this.int.ceilTo(this.tick(t))) }
-  roundTo(t: number, mode: Rounding = 'halfEven'): Decimal { return this.with(this.int.roundTo(this.tick(t), mode)) }
-  onTick(t: number): Cond { return this.int.onTick(this.tick(t)) }
+  private tick(t: number | string | bigint): number | bigint {
+    if (this.repr === 'bigint' && typeof t === 'bigint') {
+      if (t < 1n) throw new RangeError(`a tick is positive, not ${t}`)
+      return t
+    }
+    if (typeof t === 'number' && this.places <= 8) {
+      const n = scaledOf(t, this.places, 'a tick')
+      if (n < 1) throw new RangeError(`a tick is positive, not ${t}`)
+      return n
+    }
+    const n = typeof t === 'bigint' ? t * (10n ** BigInt(this.places)) : scaleDecimalBig(t, this.places, 'a tick')
+    if (n < 1n) throw new RangeError(`a tick is positive, not ${t}`)
+    return n <= SAFE_BIG ? Number(n) : n
+  }
+  floorTo(t: number | string | bigint): Decimal<R> { return this.with(this.int.floorTo(this.tick(t))) }
+  ceilTo(t: number | string | bigint): Decimal<R> { return this.with(this.int.ceilTo(this.tick(t))) }
+  roundTo(t: number | string | bigint, mode: Rounding = 'halfEven'): Decimal<R> { return this.with(this.int.roundTo(this.tick(t), mode)) }
+  onTick(t: number | string | bigint): Cond { return this.int.onTick(this.tick(t)) }
 }
 const asNat = (name: string, raw: Raw): number => {
   if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) throw new RangeError(`${name} must be a natural, not ${shown(raw)}`)
@@ -461,7 +538,7 @@ export class Choice<K extends string> {
     if (results.every(([, r]) => r instanceof Cond)) return any(...results.map(([k, r]) => all(this.is(k), r as Cond)))
     if (results.some(([, r]) => r instanceof Cond)) throw new Error('every case of a match is a condition, or every case is a term')
     // The last case is what's left: the kind's assumption says the index is below the number of values.
-    return results.slice(0, -1).reduceRight<Term>((acc, [k, r]) => when(this.is(k), r as TermLike, acc), typeof results.at(-1)![1] === 'number' ? lit(results.at(-1)![1] as number) : results.at(-1)![1] as Term)
+    return results.slice(0, -1).reduceRight<Term>((acc, [k, r]) => when(this.is(k), r as TermLike, acc), typeof results.at(-1)![1] === 'number' || typeof results.at(-1)![1] === 'bigint' ? lit(results.at(-1)![1] as number | bigint) : results.at(-1)![1] as Term)
   }
 }
 class OneOfKind<K extends string> extends Kind<Choice<K>> {
@@ -516,6 +593,12 @@ class MaybeKind<V> extends Kind<Maybe<V>> {
     return {[this.has(name)]: 1, ...this.of.store(name, value)}
   }
   decode(name: string, vars: Record<string, number>) { return vars[this.has(name)] === 1 ? this.of.decode(name, vars) : null }
+  override usesBigInt() { return this.of.usesBigInt() }
+  override encodeBig(name: string, raw: Raw): Record<string, bigint> {
+    if (raw === null || raw === undefined) return {[this.has(name)]: 0n, ...Object.fromEntries(this.of.vars(name).map(n => [n, 0n]))}
+    return {[this.has(name)]: 1n, ...this.of.encodeBig(name, raw)}
+  }
+  override decodeBig(name: string, vars: Record<string, bigint>) { return vars[this.has(name)] === 1n ? this.of.decodeBig(name, vars) : null }
   empty() { return null }
   encode(name: string, raw: Raw) {
     if (raw === null || raw === undefined) return {[this.has(name)]: 0, ...Object.fromEntries(this.of.vars(name).map(n => [n, 0]))}
@@ -547,7 +630,7 @@ const sameRaw = (a: unknown, b: unknown): boolean => {
   const ka = Object.keys(a), kb = Object.keys(b)
   return ka.length === kb.length && ka.every(k => sameRaw((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
 }
-const shown = (x: unknown): string => (typeof x === 'object' && x !== null ? JSON.stringify(x) : String(x))
+const shown = (x: unknown): string => (typeof x === 'object' && x !== null ? JSON.stringify(x, (_k, val) => (typeof val === 'bigint' ? `${val}n` : val)) : String(x))
 // r.<field> is a history record's field to the runtimes.
 const composite = (name: string) => { if (name === 'r') throw new Error('r names a history record; give the record or variant another name') }
 const merged = (parts: Record<string, number>[]): Record<string, number> => Object.assign({}, ...parts)
@@ -571,6 +654,13 @@ class RecordKind<K extends Fields> extends Kind<ValuesOf<K>> {
     return Object.assign({}, ...this.each((f, k) => { if (!(f in o)) throw new Error(`${name}: the write leaves out the field ${f}`); return k.store(fieldName(name, f), o[f]) })) as Record<string, TermLike>
   }
   decode(name: string, vars: Record<string, number>) { return Object.fromEntries(this.each((f, k) => [f, k.decode(fieldName(name, f), vars)])) }
+  override usesBigInt() { return this.each((_f, k) => k.usesBigInt()).some(Boolean) }
+  override encodeBig(name: string, raw: Raw): Record<string, bigint> {
+    const o = rawObject(name, raw, `an object with the fields ${this.names.join(', ')}`)
+    for (const f of Object.keys(o)) if (!(f in this.fields)) throw new RangeError(`${name} has no field ${f}`)
+    return Object.assign({}, ...this.each((f, k) => k.encodeBig(fieldName(name, f), o[f])))
+  }
+  override decodeBig(name: string, vars: Record<string, bigint>) { return Object.fromEntries(this.each((f, k) => [f, k.decodeBig(fieldName(name, f), vars)])) }
   empty() { return Object.fromEntries(this.each((f, k) => [f, k.empty()])) }
   encode(name: string, raw: Raw) {
     const o = rawObject(name, raw, `an object with the fields ${this.names.join(', ')}`)
@@ -632,7 +722,7 @@ export class VariantKind<C extends Cases, T extends string = 'tag'> extends Kind
   override invariant(x: Variant<C, T>) { return [x.tag.lt(this.names.length), ...this.names.filter(k => this.filled(k)).flatMap(k => this.payload(k).invariant(x.cases[k] as never))] }
   make(write: VariantWrite<C, T>): Variant<C, T> {
     const parts = this.store('$', write)
-    return this.build('$', part => { const t = parts[part]!; return typeof t === 'number' ? lit(t) : t })
+    return this.build('$', part => { const t = parts[part]!; return typeof t === 'number' || typeof t === 'bigint' ? lit(t) : t })
   }
   // A Variant of this kind as it is, or {tag: case, ...fields} (fields as values or runtime values): the other cases'
   // fields are written empty.
@@ -649,6 +739,19 @@ export class VariantKind<C extends Cases, T extends string = 'tag'> extends Kind
   decode(name: string, vars: Record<string, number>) {
     const k = this.names[vars[name]!]!
     return {[this.tagKey]: k, ...(this.filled(k) ? this.payload(k).decode(this.at(name, k), vars) : {})}
+  }
+  override usesBigInt() { return this.names.some(k => this.filled(k) && this.payload(k).usesBigInt()) }
+  override encodeBig(name: string, raw: Raw): Record<string, bigint> {
+    const o = rawObject(name, raw, `an object whose ${this.tagKey} is one of ${this.names.join(', ')}`), k = o[this.tagKey]
+    if (typeof k !== 'string' || !this.names.includes(k)) throw new RangeError(`${name}.${this.tagKey} is one of ${this.names.join(', ')}, not ${shown(k)}`)
+    const {[this.tagKey]: _, ...fields} = o
+    if (!this.filled(k) && Object.keys(fields).length) throw new RangeError(`${name}: the case ${k} has no fields`)
+    const zeros = (c: string) => Object.fromEntries(this.payload(c).vars(this.at(name, c)).map(n => [n, 0n]))
+    return {[name]: BigInt(this.index(k)), ...Object.assign({}, ...this.names.filter(c => this.filled(c)).map(c => (c === k ? this.payload(c).encodeBig(this.at(name, c), fields) : zeros(c))))}
+  }
+  override decodeBig(name: string, vars: Record<string, bigint>) {
+    const k = this.names[Number(vars[name]!)]!
+    return {[this.tagKey]: k, ...(this.filled(k) ? this.payload(k).decodeBig(this.at(name, k), vars) : {})}
   }
   empty() { const k = this.names[0]!; return {[this.tagKey]: k, ...(this.filled(k) ? this.payload(k).empty() : {})} }
   encode(name: string, raw: Raw) {
@@ -774,36 +877,91 @@ class IntKind extends Kind<Int> {
   sample(rand: Rand, bound: number) { return rand(2 * bound + 1) - bound }
 }
 export const int: Kind<Int> = new IntKind()
-// A decimal with `places` places, encoded as its integer count of 10^-places: given as a number or a string ("12.50").
-// By default inputs needing more than `places` decimal places throw RangeError; `{round: 'half-even'}` rounds from
-// the shortest round-trip decimal string (`String(x)`) using exact digit-level half-even rounding.
+// A decimal with `places` places (0 to 38), encoded as its integer count of 10^-places: given as a number or a string
+// ("12.50"), or as exact scaled minor units when `{repr: 'bigint'}`. For 0..8 places the default runtime representation
+// is JS `number` (backwards-compatible); for 9..38 places the default is exact canonical decimal `string` backed by
+// `bigint` arithmetic. By default inputs needing more than `places` decimal places throw RangeError; `{round: 'half-even'}`
+// rounds from the shortest round-trip decimal string using exact digit-level half-even rounding.
 export type DecimalRound = 'half-even'
-export type DecimalOptions = {readonly round?: DecimalRound}
-class DecimalKind extends Kind<Decimal> {
-  constructor(readonly places: number, readonly round?: DecimalRound) { super() }
+export type DecimalOptions<R extends DecimalRepr = DecimalRepr> = {readonly round?: DecimalRound, readonly repr?: R}
+type SmallPlaces = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
+type BigPlaces = 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38
+class DecimalKind<R extends DecimalRepr = DecimalRepr> extends Kind<Decimal<R>> {
+  constructor(readonly places: number, readonly round?: DecimalRound, readonly repr: R = (places <= 8 ? 'number' : 'string') as R) { super() }
   vars(name: string) { return [name, `${name}$neg`] }
   assume() { return [] }
-  build(name: string, get: (part: string) => Term) { return new Decimal(new Int(get(name), get(`${name}$neg`)), this.places) }
+  build(name: string, get: (part: string) => Term) { return new Decimal<R>(new Int(get(name), get(`${name}$neg`)), this.places, this.repr) }
+  override usesBigInt(): boolean { return this.places > 8 || this.repr !== 'number' }
   store(name: string, value: unknown) {
+    if (this.repr === 'bigint' && typeof value === 'bigint') {
+      const i = normal(Int.of(value))
+      return {[name]: i.pos, [`${name}$neg`]: i.neg}
+    }
     const i = normal(typeof value === 'string'
-      ? Int.of(this.round === 'half-even' ? scaleDecimalHalfEven(value, this.places, name) : scaledOf(value, this.places))
-      : new Decimal(Int.of(0), this.places).lift(value as DecimalLike))
+      ? Int.of(this.round === 'half-even' ? scaleDecimalHalfEvenBig(value, this.places, name) : scaleDecimalBig(value, this.places, `a decimal (${name})`))
+      : new Decimal(Int.of(0), this.places, this.repr).lift(value as DecimalLike))
     return {[name]: i.pos, [`${name}$neg`]: i.neg}
   }
-  decode(name: string, vars: Record<string, number>) { return (vars[name]! - vars[`${name}$neg`]!) / 10 ** this.places }
-  empty() { return 0 }
-  encode(name: string, raw: Raw) {
+  decode(name: string, vars: Record<string, number>): Raw {
+    if (this.repr === 'bigint') return BigInt(vars[name]!) - BigInt(vars[`${name}$neg`]!)
+    if (this.repr === 'string') return formatDecimalBig(BigInt(vars[name]!) - BigInt(vars[`${name}$neg`]!), this.places)
+    return (vars[name]! - vars[`${name}$neg`]!) / 10 ** this.places
+  }
+  override decodeBig(name: string, vars: Record<string, bigint>): Raw {
+    const diff = vars[name]! - vars[`${name}$neg`]!
+    if (this.repr === 'bigint') return diff
+    if (this.repr === 'string') return formatDecimalBig(diff, this.places)
+    return Number(diff) / 10 ** this.places
+  }
+  empty(): Raw { return this.repr === 'bigint' ? 0n : this.repr === 'string' ? '0' : 0 }
+  override encodeBig(name: string, raw: Raw): Record<string, bigint> {
+    if (this.repr === 'bigint') {
+      if (typeof raw !== 'bigint') throw new RangeError(`${name} must be a bigint, not ${shown(raw)}`)
+      return {[name]: raw >= 0n ? raw : 0n, [`${name}$neg`]: raw < 0n ? -raw : 0n}
+    }
     if (typeof raw !== 'number' && typeof raw !== 'string') throw new RangeError(`${name} must be a decimal, not ${shown(raw)}`)
-    const x = this.round === 'half-even' ? scaleDecimalHalfEven(raw, this.places, name) : scaledOf(raw, this.places, `a decimal (${name})`)
-    return {[name]: Math.max(x, 0), [`${name}$neg`]: Math.max(-x, 0)}
+    const x = this.round === 'half-even' ? scaleDecimalHalfEvenBig(raw, this.places, name) : scaleDecimalBig(raw, this.places, `a decimal (${name})`)
+    return {[name]: x >= 0n ? x : 0n, [`${name}$neg`]: x < 0n ? -x : 0n}
+  }
+  encode(name: string, raw: Raw) {
+    if (this.repr === 'number') {
+      if (typeof raw !== 'number' && typeof raw !== 'string') throw new RangeError(`${name} must be a decimal, not ${shown(raw)}`)
+      const x = this.round === 'half-even' ? scaleDecimalHalfEven(raw, this.places, name) : scaledOf(raw, this.places, `a decimal (${name})`)
+      return {[name]: Math.max(x, 0), [`${name}$neg`]: Math.max(-x, 0)}
+    }
+    const big = this.encodeBig(name, raw)
+    const p = big[name]!, n = big[`${name}$neg`]!
+    if (p > SAFE_BIG || n > SAFE_BIG) throw new RangeError(`${String(raw)} exceeds safe integer range; use encodeBig`)
+    return {[name]: Number(p), [`${name}$neg`]: Number(n)}
   }
   random(name: string, rand: Rand, bound: number) { return new IntKind().random(name, rand, bound) }
-  sample(rand: Rand, bound: number) { return (rand(2 * bound * 10 ** this.places + 1) - bound * 10 ** this.places) / 10 ** this.places }
+  sample(rand: Rand, bound: number): Raw {
+    if (this.repr === 'bigint' || this.repr === 'string') {
+      const unit = 10n ** BigInt(this.places)
+      const whole = BigInt(rand(2 * bound + 1) - bound)
+      const frac = this.places === 0 ? 0n : BigInt(rand(10 ** Math.min(this.places, 6)))
+      const val = whole * unit + (whole < 0n ? -frac : frac)
+      return this.repr === 'bigint' ? val : formatDecimalBig(val, this.places)
+    }
+    const scale = 10 ** this.places
+    const span = 2 * bound * scale + 1
+    if (span <= 0x7fffffff) return (rand(span) - bound * scale) / scale
+    const whole = rand(2 * bound + 1) - bound
+    const frac = rand(scale)
+    return (whole * scale + (whole < 0 ? -frac : frac)) / scale
+  }
 }
-export const decimal = (places: number, opts?: DecimalOptions): Kind<Decimal> => {
-  if (!Number.isInteger(places) || places < 0 || places > 8) throw new RangeError('a decimal has 0 to 8 places')
+export function decimal<R extends DecimalRepr>(places: number, opts: {readonly round?: DecimalRound, readonly repr: R}): Kind<Decimal<R>>
+export function decimal(places: SmallPlaces, opts?: {readonly round?: DecimalRound}): Kind<Decimal<'number'>>
+export function decimal(places: BigPlaces, opts?: {readonly round?: DecimalRound}): Kind<Decimal<'string'>>
+export function decimal(places: number, opts?: DecimalOptions): Kind<Decimal>
+export function decimal(places: number, opts?: DecimalOptions): Kind<Decimal> {
+  if (!Number.isInteger(places) || places < 0 || places > 38) throw new RangeError('a decimal has 0 to 38 places')
   if (opts?.round !== undefined && opts.round !== 'half-even') throw new RangeError(`unknown decimal rounding mode: ${String(opts.round)}`)
-  return new DecimalKind(places, opts?.round)
+  if (opts?.repr !== undefined && opts.repr !== 'number' && opts.repr !== 'string' && opts.repr !== 'bigint') throw new RangeError(`unknown decimal representation: ${String(opts.repr)}`)
+  const repr: DecimalRepr = opts?.repr ?? (places <= 8 ? 'number' : 'string')
+  if (repr === 'number' && places > 8) throw new RangeError(`decimal(${places}) exceeds safe JS number precision; use repr: 'string' (default) or repr: 'bigint'`)
+  return new DecimalKind(places, opts?.round, repr)
 }
 
 // --- maps, laws, relations ------------------------------------------------------------------------------------------
@@ -992,7 +1150,7 @@ export class ListRef {
 // them (`carriesSeqs`), its positions read from its row's offset in the table's one map.
 export class SeqRef {
   constructor(private readonly map: MapRef, readonly len: Term, private readonly base?: Term) {}
-  at(i: TermLike): Term { return this.map.at(!this.base ? i : typeof i === 'number' ? this.base.plus(i) : i.plus(this.base)) }
+  at(i: TermLike): Term { return this.map.at(!this.base ? i : typeof i === 'number' || typeof i === 'bigint' ? this.base.plus(i) : i.plus(this.base)) }
   // The same values at every position below `upTo` (both have them).
   private agree(o: SeqRef, upTo: Term): Cond { return everyKey(k => k.lt(upTo).implies(this.at(k).eq(o.at(k)))) }
   // This one is where o starts; o is where this one starts; the same; o followed by `by` more; x at some position.
@@ -1744,7 +1902,7 @@ type Spec = {
   ghost?: (m: Machine) => Machine
   params: [string, Kind<unknown>][]
   inputs: [string, Kind<unknown>][]
-  state: [string, number | ((p: never) => TermLike)][]
+  state: [string, number | bigint | ((p: never) => TermLike)][]
   maps: [string, number][]
   // Relations over sorts (in `maps`, each starting empty): each with the sort of each of its places.
   rels?: [string, string[]][]
@@ -1769,6 +1927,7 @@ type Spec = {
   // The divisors the rule's laws, step laws, liveness and decisions divide by (modBy, divBy): the machine declares
   // div$k and mod$k for each, beside those its own terms read. Shared by every rule made from this one.
   arith?: Set<number>
+  bigArith?: Set<bigint>
   // Sums over a map's keys the machine declares beside those its own terms read: the ones a prover entry's laws, step
   // laws, liveness or decision read (withSumsOf), and those the search adds (withMapSums). Defining a law adds none: a
   // law that reads M.sum() leaves its rule, and every rule made from it, as they were (up to 0.30.0 it added the sum to
@@ -1792,7 +1951,7 @@ type Spec = {
 // values the builders hand out, grown by each call.
 export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M extends Obj = {}, F extends Obj = {}, R extends Obj = {}, Su extends Obj = {}, Q extends Obj = {}> {
   constructor(private readonly spec: Spec) { inheritSource(spec, this) }
-  private with(more: Partial<Spec>): never { const next = new Rule({...this.spec, ...more}); inheritSource(this, next, Object.keys(more).every(k => k === 'arith' || k === 'sumsRead')); return next as never }
+  private with(more: Partial<Spec>): never { const next = new Rule({...this.spec, ...more}); inheritSource(this, next, Object.keys(more).every(k => k === 'arith' || k === 'bigArith' || k === 'sumsRead')); return next as never }
   get name() { return this.spec.name }
   // For core/discover.ts: the functions and carried lists the rule reads, and the same rule with functions made again
   // and lemmas added to its lists' folds (each proven here, as carriesList proves its own).
@@ -1834,13 +1993,14 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
   inputs<K extends Kinds>(kinds: K): Rule<P, I & ValuesOf<K>, S, M, F, R, Su, Q> { return this.with({inputs: [...this.spec.inputs, ...Object.entries(kinds)]}) }
   // Each variable starts at a natural or at a term over the params, or is declared by a kind and starts where `from`
   // says: `.state({balance: int.from(-5), status: oneOf('open', 'closed').from('open'), note: maybe(nat).from(null)})`.
-  state<T extends Record<string, number | ((p: P) => TermLike) | Init<unknown>>>(init: T): Rule<P, I, S & {[k in keyof T]: T[k] extends Init<infer V> ? V : Term}, M, F, R, Su, Q> {
-    const entries: [string, number | ((p: never) => TermLike)][] = [], kinded: [string, Kind<unknown>][] = []
+  state<T extends Record<string, number | bigint | ((p: P) => TermLike) | Init<unknown>>>(init: T): Rule<P, I, S & {[k in keyof T]: T[k] extends Init<infer V> ? V : Term}, M, F, R, Su, Q> {
+    const entries: [string, number | bigint | ((p: never) => TermLike)][] = [], kinded: [string, Kind<unknown>][] = []
     for (const [n, x] of Object.entries(init)) {
-      if (typeof x === 'number' || typeof x === 'function') { entries.push([n, x as number | ((p: never) => TermLike)]); continue }
+      if (typeof x === 'number' || typeof x === 'bigint' || typeof x === 'function') { entries.push([n, x as number | bigint | ((p: never) => TermLike)]); continue }
       const {kind, init: start} = x as Init<unknown>
       kinded.push([n, kind])
       if (typeof start === 'function') { const parts = (p: never) => { const value = (start as (p: never) => unknown)(p); const stored = kind.store(n, value); if (Object.values(stored).some(t => { const f = fixedFailure(t); return f && f.ok !== false })) throw new Error(`primitive traps in initializer ${n} are not supported`); return stored }; for (const part of kind.vars(n)) entries.push([part, p => parts(p)[part]!]) }
+      else if (kind.usesBigInt()) { const enc = kind.encodeBig(n, start); for (const part of kind.vars(n)) entries.push([part, enc[part]!]) }
       else { const enc = kind.encode(n, start); for (const part of kind.vars(n)) entries.push([part, enc[part]!]) }
     }
     return this.with({state: [...this.spec.state, ...entries], kinded: [...(this.spec.kinded ?? []), ...kinded]})
@@ -1852,9 +2012,18 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
       if (typeof x === 'number') { maps.push([n, x]); continue }
       const {kind, init: start} = x as Init<unknown>
       if (typeof start === 'function') throw new Error(`map ${n}: every cell starts at one value (not a term over the params)`)
-      const enc = kind.encode(n, start)
       cells.push([n, kind])
-      for (const part of kind.vars(n)) maps.push([part, enc[part]!])
+      if (kind.usesBigInt()) {
+        const enc = kind.encodeBig(n, start)
+        for (const part of kind.vars(n)) {
+          const val = enc[part]!
+          if (val > SAFE_BIG) throw new RangeError(`map ${n}: default cell value ${val} exceeds safe integer range; start maps at 0`)
+          maps.push([part, Number(val)])
+        }
+      } else {
+        const enc = kind.encode(n, start)
+        for (const part of kind.vars(n)) maps.push([part, enc[part]!])
+      }
     }
     return this.with({maps: [...this.spec.maps, ...maps], cells: [...(this.spec.cells ?? []), ...cells]})
   }
@@ -1873,9 +2042,21 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
   ints<T extends Record<string, number | ((p: P) => IntLike)>>(init: T): Rule<P, I, S & {[k in keyof T]: Int}, M, F, R, Su, Q> {
     return this.state(Object.fromEntries(Object.entries(init).map(([n, x]) => [n, int.from(x as Raw)]))) as never
   }
-  // Decimals with `places` places (Decimal), each starting at a number, a string ("12.50") or one over the params.
-  decimals<T extends Record<string, number | string | ((p: P) => DecimalLike)>>(places: number, init: T): Rule<P, I, S & {[k in keyof T]: Decimal}, M, F, R, Su, Q> {
-    const kind = decimal(places)
+  // Decimals with `places` places (Decimal), each starting at a number, a string ("12.50"), a bigint (for repr: 'bigint'), or one over the params.
+  decimals<T extends Record<string, number | string | bigint | ((p: P) => DecimalLike)>, DR extends DecimalRepr>(
+    places: number, init: T, opts: {readonly round?: DecimalRound, readonly repr: DR}
+  ): Rule<P, I, S & {[k in keyof T]: Decimal<DR>}, M, F, R, Su, Q>
+  decimals<T extends Record<string, number | string | bigint | ((p: P) => DecimalLike)>>(
+    places: SmallPlaces, init: T, opts?: {readonly round?: DecimalRound}
+  ): Rule<P, I, S & {[k in keyof T]: Decimal<'number'>}, M, F, R, Su, Q>
+  decimals<T extends Record<string, number | string | bigint | ((p: P) => DecimalLike)>>(
+    places: BigPlaces, init: T, opts?: {readonly round?: DecimalRound}
+  ): Rule<P, I, S & {[k in keyof T]: Decimal<'string'>}, M, F, R, Su, Q>
+  decimals<T extends Record<string, number | string | bigint | ((p: P) => DecimalLike)>>(
+    places: number, init: T, opts?: DecimalOptions
+  ): Rule<P, I, S & {[k in keyof T]: Decimal}, M, F, R, Su, Q>
+  decimals<T extends Record<string, number | string | bigint | ((p: P) => DecimalLike)>>(places: number, init: T, opts?: DecimalOptions): Rule<P, I, S & {[k in keyof T]: Decimal}, M, F, R, Su, Q> {
+    const kind = decimal(places, opts)
     return this.state(Object.fromEntries(Object.entries(init).map(([n, x]) => [n, kind.from(x as Raw)]))) as never
   }
   // Lists, each empty at the start: a map of positions and its length <name>_len (ListRef).
@@ -2006,9 +2187,10 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     const witness = {...(Object.keys(terms).length ? {terms} : {}), ...(Object.keys(ghost).length ? {ghost} : {})}
     return {...law, some: vars, ...(Object.keys(witness).length ? {witness} : {})}
   }
-  // What a law, a step law or a decision divides by, noted so the machine declares it (Spec.arith).
+  // What a law, a step law or a decision divides by, noted so the machine declares it (Spec.arith / Spec.bigArith).
   private divides<T extends object>(x: T): T {
     if (this.spec.arith) divisorsIn([x as never], this.spec.arith)
+    if (this.spec.bigArith) bigDivisorsIn([x as never], this.spec.bigArith)
     const names = this.names().map(([n]) => n)
     return encodeBinders(x, names, 'then' in x ? names.map(n => `${n}'`) : [])
   }
@@ -2019,7 +2201,14 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     return names.length ? this.with({sumsRead: new Set([...had, ...names])}) : this
   }
   // Divide by these too (inferLaws' candidates): the machine declares div$k and mod$k for each.
-  dividesBy(...ks: number[]): this { for (const k of ks) (this.spec.arith ??= new Set()).add(divisor(k, 'dividesBy')); this.carriedBounds = undefined; return this }
+  dividesBy(...ks: (number | bigint)[]): this {
+    for (const k of ks) {
+      if (typeof k === 'bigint') (this.spec.bigArith ??= new Set()).add(bigDivisor(k, 'dividesBy'))
+      else (this.spec.arith ??= new Set()).add(divisor(k, 'dividesBy'))
+    }
+    this.carriedBounds = undefined
+    return this
+  }
   // The same rule dividing by these too, its own divisors left as they are.
   withDivisors(...ks: number[]): this { return this.with({arith: new Set([...(this.spec.arith ?? []), ...ks.map(k => divisor(k, 'withDivisors'))])}) }
 
@@ -2139,7 +2328,7 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     const lists = (this.spec.lists2 ?? []).map(([n]) => (env as Record<string, unknown>)[n] as CarriedList<unknown>)
     const listed = lists.flatMap(l => l.equationsAt(uniqueTerms([l.len, l.len.minus(1), ...keysRead([...hyps, t], l.maps)])).map(c => c.c))
     const goal: Goal = this.divides({name, hyps: [...listed, ...hyps, {op: 'not', x: t}]})
-    const facts = this.spec.fns?.length || this.spec.facts?.length || this.spec.arith?.size ? factsFor(this.machine, goal) : []
+    const facts = this.spec.fns?.length || this.spec.facts?.length || this.spec.arith?.size || this.spec.bigArith?.size ? factsFor(this.machine, goal) : []
     const d: Decision = {name, rule: this.withSumsOf(goal) as Rule<Obj>, given: hyps, then: t, goal: {name, hyps: [...facts, ...goal.hyps]}}
     if ([...(Array.isArray(g) ? g : [g]).map(c => c.c), t].some(quantifiedIn)) {
       const conds = (e: never) => { const own = given(e); return {given$: all(...(Array.isArray(own) ? own : [own])), then$: then(e)} }
@@ -2341,7 +2530,7 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     const m: Machine = {
       name: s.name, params, inputs,
       ...(primitiveFailure ? {primitiveFailure} : {}),
-      state: Object.fromEntries(s.state.map(([n, init]) => [n, typeof init === 'number' ? termOf(init) : termOf(init(pEnv as never))])),
+      state: Object.fromEntries(s.state.map(([n, init]) => [n, typeof init === 'function' ? termOf(init(pEnv as never)) : termOf(init)])),
       ...(s.maps.length ? {maps: Object.fromEntries(s.maps)} : {}),
       ...(s.carried?.length ? {inputMaps: s.carried} : {}),
       ...(s.counts?.length ? {counts: Object.fromEntries(s.counts.map(([n, f]) => {
@@ -2374,7 +2563,8 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     }
     // (each sum a state variable from 0 the step never sets: sumMachine sets it, exact)
     const sums = withSumResets(m, sumsIn(machineTerms(m), s.sumsRead ?? []))
-    const out = withArithmetic(sums ? {...m, state: {...m.state, ...Object.fromEntries(Object.keys(sums).map(n => [n, {op: 'const', value: 0} as E]))}, sums} : m, [], s.arith ?? [])
+    const out = withArithmetic(sums ? {...m, state: {...m.state, ...Object.fromEntries(Object.keys(sums).map(n => [n, {op: 'const', value: 0} as E]))}, sums} : m, [], s.arith ?? [], s.bigArith ?? [])
+    if (this.usesBigInt || bigDivisorsIn(machineTerms(out)).size > 0 || machineNeedsBig(out, [])) out.bigint = true
     const encoded = encodeBinders(out, this.names().map(([n]) => n))
     const machine = s.ghost ? s.ghost(encoded) : encoded
     bindSourceMachine(this, machine)
@@ -2565,8 +2755,27 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
   }
 
   // --- running it -----------------------------------------------------------------------------------------------------
+  // Whether this rule requires arbitrary-precision bigint encoding/runtime (e.g. decimal(9..38) or repr: 'bigint').
+  get usesBigInt(): boolean {
+    const s = this.spec
+    return s.params.some(([, k]) => k.usesBigInt())
+      || s.inputs.some(([, k]) => k.usesBigInt())
+      || (s.kinded ?? []).some(([, k]) => k.usesBigInt())
+      || (s.cells ?? []).some(([, k]) => k.usesBigInt())
+      || (s.items ?? []).some(([, k]) => k.usesBigInt())
+      || (s.nodes ?? []).some(([, k]) => k.usesBigInt())
+      || (s.lists2 ?? []).some(([, k]) => k.usesBigInt())
+      || (s.bigArith?.size ?? 0) > 0
+      || s.state.some(([, init]) => typeof init === 'bigint' && init > SAFE_BIG)
+  }
   // Runtime values (numbers, booleans, choice names, null for a missing value) to the variables the machine reads.
-  encodeParams(values: {[k in keyof P]: Raw}): Record<string, number> { return this.withSkolems('params', encode(this.spec.params, values as Record<string, Raw>)) }
+  encodeParams(values: {[k in keyof P]: Raw}): Record<string, number> {
+    if (this.usesBigInt) return this.encodeParamsBig(values) as unknown as Record<string, number>
+    return this.withSkolems('params', encode(this.spec.params, values as Record<string, Raw>))
+  }
+  encodeParamsBig(values: {[k in keyof P]: Raw}): Record<string, bigint> {
+    return encodeBig(this.spec.params, values as Record<string, Raw>)
+  }
   // The values the params or a request bring for the existentials of a precondition or the assumption: each a witness
   // found (exact for one natural or integer read linearly), or 0 where none is (the precondition or the assumption then
   // fails, so the params or the request are refused).
@@ -2587,6 +2796,7 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
   // folds that read the params are computed with.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   encodeInput(values: {[k in keyof I]: I[k] extends MapRef ? ReadonlySet<number> | readonly number[] | ReadonlyMap<number, number> : I[k] extends SeqRef ? readonly number[] : I[k] extends SeqTable ? readonly (readonly number[])[] : I[k] extends CarriedList<any, any> ? readonly Raw[] : Raw}, params?: {[k in keyof P]: Raw}): Request {
+    if (this.usesBigInt) return this.encodeInputBig(values) as unknown as Request
     const at = params && this.paramValues(this.encodeParams(params))
     const lists = Object.fromEntries((this.spec.lists2 ?? []).map(([n, k, fs]) => [n, new CarriedList(n, k, v(`${n}_len`), fs, part => new MapRef(part, 0), {}, at).encode((values as Record<string, Raw>)[n])]))
     // A sequence: its values at their positions (no 0 cell), its length; a table: the rows one after another in one map,
@@ -2611,6 +2821,22 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
       out[n] = given instanceof Map ? new Map(given as Map<number, number>) : new Map([...(given as Iterable<number>)].map(key => [key, 1] as const))
     }
     return this.withSkolems('inputs', out, params && this.encodeParams(params))
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  encodeInputBig(values: {[k in keyof I]: I[k] extends MapRef ? ReadonlySet<number> | readonly number[] | ReadonlyMap<number, number | bigint> : I[k] extends SeqRef ? readonly number[] : I[k] extends SeqTable ? readonly (readonly number[])[] : I[k] extends CarriedList<any, any> ? readonly Raw[] : Raw}): BigRequest {
+    const out: BigRequest = encodeBig(this.spec.inputs, values as Record<string, Raw>)
+    for (const n of this.spec.carried ?? []) {
+      if (n in out) continue
+      const given = (values as Record<string, unknown>)[n]
+      if (given instanceof Map) {
+        const mp = new Map<number, bigint>()
+        for (const [k, val] of given as Map<number | bigint, number | bigint>) mp.set(Number(k), BigInt(val))
+        out[n] = mp
+      } else {
+        out[n] = new Map([...(given as Iterable<number | bigint>)].map(key => [Number(key), 1n] as const))
+      }
+    }
+    return out
   }
   // Each carried list's folds at its end (what `L.fold.<f>` reads), computed from its items as encodeInput computes
   // them, without running the rule: `foldsOf({Lines: [...]})` → {Lines: {total: 30}}. Only the lists given.
@@ -2688,21 +2914,39 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     return this.withSkolems('inputs', out, ps)
   }
   // The state's scalars as runtime values: each kinded variable as its kind decodes it (an integer as one signed
-  // number, a decimal as its number, a choice by name, a string as itself, none as null).
-  decode(st: State): Record<string, Raw> {
-    const out: Record<string, Raw> = {...st.scalars}
-    for (const [n, k] of this.spec.kinded ?? []) { for (const part of k.vars(n)) delete out[part]; out[n] = k.decode(n, st.scalars) }
+  // number, a decimal as its number/string/bigint, a choice by name, a string as itself, none as null).
+  decode(st: State | BigState): Record<string, Raw> {
+    const isBig = this.usesBigInt || Object.values(st.scalars).some(x => typeof x === 'bigint')
+    if (isBig) {
+      const bst = st as BigState
+      const out: Record<string, Raw> = {...bst.scalars}
+      for (const [n, k] of this.spec.kinded ?? []) { for (const part of k.vars(n)) delete out[part]; out[n] = k.decodeBig(n, bst.scalars) }
+      const cell = (n: string, k: Kind<unknown>, key: number) => k.decodeBig(n, Object.fromEntries(k.vars(n).map(part => [part, bst.maps[part]?.get(key) ?? bst.defaults?.[part] ?? BigInt(new Map(this.spec.maps).get(part) ?? 0)])))
+      for (const [n, k] of this.spec.cells ?? []) {
+        const keys = [...new Set(k.vars(n).flatMap(part => [...(bst.maps[part]?.keys() ?? [])]))].sort((a, b) => a - b)
+        out[n] = Object.fromEntries(keys.map(key => [String(key), cell(n, k, key)]))
+      }
+      for (const [n, k] of this.spec.items ?? []) out[n] = Array.from({length: Number(bst.scalars[`${n}_len`]!)}, (_, i) => cell(n, k, i)) as never
+      for (const [n, k, cs] of this.spec.nodes ?? []) {
+        const at = (part: string, key: number) => bst.maps[part]?.get(key) ?? 0n
+        out[n] = Array.from({length: Number(bst.scalars[`${n}_size`]!)}, (_, i) => ({value: cell(n, k, i + 1), ...Object.fromEntries(cs.map(c => [c, Number(at(`${n}^${c}`, i + 1))]))})) as never
+      }
+      return out
+    }
+    const nst = st as State
+    const out: Record<string, Raw> = {...nst.scalars}
+    for (const [n, k] of this.spec.kinded ?? []) { for (const part of k.vars(n)) delete out[part]; out[n] = k.decode(n, nst.scalars) }
     // A map of a kind: the keys any of its parts holds a cell at, each with its value; a list of a kind: its items.
-    const cell = (n: string, k: Kind<unknown>, key: number) => k.decode(n, Object.fromEntries(k.vars(n).map(part => [part, st.maps[part]?.get(key) ?? st.defaults?.[part] ?? new Map(this.spec.maps).get(part)!])))
+    const cell = (n: string, k: Kind<unknown>, key: number) => k.decode(n, Object.fromEntries(k.vars(n).map(part => [part, nst.maps[part]?.get(key) ?? nst.defaults?.[part] ?? new Map(this.spec.maps).get(part)!])))
     for (const [n, k] of this.spec.cells ?? []) {
-      const keys = [...new Set(k.vars(n).flatMap(part => [...(st.maps[part]?.keys() ?? [])]))].sort((a, b) => a - b)
+      const keys = [...new Set(k.vars(n).flatMap(part => [...(nst.maps[part]?.keys() ?? [])]))].sort((a, b) => a - b)
       out[n] = Object.fromEntries(keys.map(key => [key, cell(n, k, key)]))
     }
-    for (const [n, k] of this.spec.items ?? []) out[n] = Array.from({length: st.scalars[`${n}_len`]!}, (_, i) => cell(n, k, i)) as never
+    for (const [n, k] of this.spec.items ?? []) out[n] = Array.from({length: nst.scalars[`${n}_len`]!}, (_, i) => cell(n, k, i)) as never
     // A table of nodes: node 1 first, each its value and its children.
     for (const [n, k, cs] of this.spec.nodes ?? []) {
-      const at = (part: string, key: number) => st.maps[part]?.get(key) ?? 0
-      out[n] = Array.from({length: st.scalars[`${n}_size`]!}, (_, i) => ({value: cell(n, k, i + 1), ...Object.fromEntries(cs.map(c => [c, at(`${n}^${c}`, i + 1)]))})) as never
+      const at = (part: string, key: number) => nst.maps[part]?.get(key) ?? 0
+      out[n] = Array.from({length: nst.scalars[`${n}_size`]!}, (_, i) => ({value: cell(n, k, i + 1), ...Object.fromEntries(cs.map(c => [c, at(`${n}^${c}`, i + 1)]))})) as never
     }
     return out
   }
@@ -2710,10 +2954,21 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
   get orderedBy(): string | undefined { return this.spec.prune ? new Map(this.spec.inputs).get(this.spec.prune.order)!.vars(this.spec.prune.order)[0] : undefined }
   interpreter(options: {compileHelpers?: boolean} = {}) {
     if (this.spec.fns?.some(([, d]) => !sourceFreeDef(d)) && !options.compileHelpers) throw new Error(`${this.name}: interpreter() does not compile declared helper source; use compiled() or explicitly pass {compileHelpers: true}`)
-    return interpret(this.machine)
+    const m = this.machine
+    if (m.bigint) return interpretBig(m) as unknown as ReturnType<typeof interpret>
+    return interpret(m)
+  }
+  interpreterBig(options: {compileHelpers?: boolean} = {}): ReturnType<typeof interpretBig> {
+    if (this.spec.fns?.some(([, d]) => !sourceFreeDef(d)) && !options.compileHelpers) throw new Error(`${this.name}: interpreterBig() does not compile declared helper source; use compiledBig() or explicitly pass {compileHelpers: true}`)
+    return interpretBig(this.machine)
   }
   compiled(): {init: (params: object) => State & {head?: number}, fork: (st: State) => State, step: (params: object, st: State, input: object) => State & {head?: number}} {
-    return loadJs(this.machine)
+    const m = this.machine
+    if (m.bigint) return loadBigJs(m) as unknown as ReturnType<typeof loadJs>
+    return loadJs(m)
+  }
+  compiledBig(): CompiledBig {
+    return loadBigJs(this.machine)
   }
   emit(opts?: EmitRuleOptions): EmitResult { return emitRule(this as never, opts) }
 }
@@ -2723,8 +2978,9 @@ const expandParts = <T extends Record<string, unknown>>(updates: T): T => {
   return updates
 }
 const encode = (kinds: [string, Kind<unknown>][], values: Record<string, Raw>): Record<string, number> => Object.assign({}, ...kinds.map(([n, k]) => k.encode(n, values[n])))
+const encodeBig = (kinds: [string, Kind<unknown>][], values: Record<string, Raw>): Record<string, bigint> => Object.assign({}, ...kinds.map(([n, k]) => k.encodeBig(n, values[n])))
 
-export const rule = (name: string): Rule => new Rule({name, params: [], inputs: [], state: [], maps: [], flags: [], pre: [], assume: [], sums: [], queries: [], arith: new Set(), sumsRead: new Set()})
+export const rule = (name: string): Rule => new Rule({name, params: [], inputs: [], state: [], maps: [], flags: [], pre: [], assume: [], sums: [], queries: [], arith: new Set(), bigArith: new Set(), sumsRead: new Set()})
 
 // The values a rule's callbacks receive, for helpers written outside the chain (a decision's condition, a shared law):
 // `(env: DecisionEnv<typeof r>) => ...`.
@@ -2747,9 +3003,9 @@ const quantifiedIn = (c: C): boolean => c.op === 'all' || (c.op === 'not' ? quan
 //   const reserve = fun('reserve').inputs({left: nat, used: nat}).returns(({left, used}) => ({granted: left.gt(0), left: left.minus(1), used: used.plus(1)}))
 //   reserve.law('an empty budget grants nothing', ({left}) => left.eq(0), out => out.granted.not())
 // (A field of no known kind, `any`, is a term.)
-type ResultOf<V> = 0 extends 1 & V ? Term : [V] extends [Cond] ? Cond : [V] extends [Decimal] ? Decimal : [V] extends [Int] ? Int : [V] extends [Choice<infer K>] ? Choice<K> : [V] extends [Str] ? Str : [V] extends [Variant<infer C, infer T>] ? Variant<C, T> : [V] extends [Maybe<infer W>] ? Maybe<ResultOf<W>> : [V] extends [Term | number] ? Term : [V] extends [Record<string, unknown>] ? {[f in keyof V]: ResultOf<V[f]>} : Term
+type ResultOf<V> = 0 extends 1 & V ? Term : [V] extends [Cond] ? Cond : [V] extends [Decimal<infer R>] ? Decimal<R> : [V] extends [Int] ? Int : [V] extends [Choice<infer K>] ? Choice<K> : [V] extends [Str] ? Str : [V] extends [Variant<infer C, infer T>] ? Variant<C, T> : [V] extends [Maybe<infer W>] ? Maybe<ResultOf<W>> : [V] extends [Term | number] ? Term : [V] extends [Record<string, unknown>] ? {[f in keyof V]: ResultOf<V[f]>} : Term
 type Result<T> = {[k in keyof T]: ResultOf<T[k]>}
-type ValueOf<V> = 0 extends 1 & V ? number : [V] extends [Cond] ? boolean : [V] extends [Choice<infer K>] ? K : [V] extends [Str] ? string : [V] extends [Variant<infer C, infer T>] ? CaseRaw<C, T> : [V] extends [Maybe<infer W>] ? ValueOf<W> | null : [V] extends [Term | number | Int | Decimal] ? number : [V] extends [Record<string, unknown>] ? {[f in keyof V]: ValueOf<V[f]>} : number
+type ValueOf<V> = 0 extends 1 & V ? number : [V] extends [Cond] ? boolean : [V] extends [Choice<infer K>] ? K : [V] extends [Str] ? string : [V] extends [Variant<infer C, infer T>] ? CaseRaw<C, T> : [V] extends [Maybe<infer W>] ? ValueOf<W> | null : [V] extends [Decimal<'string'>] ? string : [V] extends [Decimal<'bigint'>] ? bigint : [V] extends [Decimal<'number'>] ? number : [V] extends [Decimal<infer R>] ? (R extends 'string' ? string : R extends 'bigint' ? bigint : number) : [V] extends [Term | number | Int] ? number : [V] extends [Record<string, unknown>] ? {[f in keyof V]: ValueOf<V[f]>} : number
 type CaseRaw<C extends Cases, T extends string = 'tag'> = {[k in keyof C]: {[t in T]: k} & {[f in keyof C[k]]: C[k][f] extends Kind<infer V> ? ValueOf<V> : never}}[keyof C]
 type Value<T> = {[k in keyof T]: ValueOf<T[k]>}
 // A request's runtime values: a carried map as a set of keys (or an array of them, or a map of key to natural), a carried
@@ -2758,7 +3014,7 @@ type RawInputs<T> = {[k in keyof T]: T[k] extends MapRef ? ReadonlySet<number> |
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Field = Term | Cond | Int | Decimal | Choice<string> | Str | Variant<any, any> | Maybe<any> | {[f: string]: Field | number}
 // The kind a result field is kept in.
-const kindOf = (t: Field | number): Kind<unknown> => (t instanceof Cond ? bool : t instanceof Int ? int : t instanceof Decimal ? decimal(t.places) : t instanceof Choice ? oneOf(...t.values) : t instanceof Str ? str({like: t.patterns})
+const kindOf = (t: Field | number | bigint): Kind<unknown> => (t instanceof Cond ? bool : t instanceof Int ? int : t instanceof Decimal ? decimal(t.places, {repr: t.repr}) : t instanceof Choice ? oneOf(...t.values) : t instanceof Str ? str({like: t.patterns})
   : t instanceof Variant ? t.kind : t instanceof Maybe ? maybe(kindOf(t.inner as Field)) : isRecord(t) ? record(Object.fromEntries(Object.entries(t).map(([f, x]) => [f, kindOf(x as Field)]))) : nat)
 type FunRunner<P extends Obj, I extends Obj, O extends Obj> = (values: {[k in keyof I]: Raw}, params?: {[k in keyof P]?: Raw}) => Value<O>
 export class Fun<P extends Obj = {}, I extends Obj = {}, O extends Obj = {}> {
@@ -2775,7 +3031,7 @@ export class Fun<P extends Obj = {}, I extends Obj = {}, O extends Obj = {}> {
 
   private result(env: unknown): Record<string, Field> {
     if (!this.out) throw new Error(`${this.name}: no result (returns)`)
-    return Object.fromEntries(Object.entries(this.out(env as never)).map(([k, t]) => [k, typeof t === 'number' ? lit(t) : t]))
+    return Object.fromEntries(Object.entries(this.out(env as never)).map(([k, t]) => [k, typeof t === 'number' || typeof t === 'bigint' ? lit(t) : t]))
   }
   // Whenever the arguments (and the result) meet `given`, the result meets `then`.
   law(name: string, given: (env: P & I, out: O) => Cond | Cond[], then: (out: O, env: P & I) => Cond): Decision {
@@ -2810,7 +3066,7 @@ export class Fun<P extends Obj = {}, I extends Obj = {}, O extends Obj = {}> {
       ...compareResult(checked, exhaustive && finiteParams, skipped, skippedParams, failure),
       ...(parameterKinds.length ? {parameterScope: {kind: 'fixed' as const, values: compareCopy(params) as Record<string, unknown>}} : {}),
     })
-    if (m.pre && !evalC(m.pre, ps, {scalars: {}, maps: {}}, m)) return finish(false, 1)
+    if (m.pre && !(m.bigint ? evalCBig(m.pre, ps as unknown as Record<string, bigint>, {scalars: {}, maps: {}}, m) : evalC(m.pre, ps, {scalars: {}, maps: {}}, m))) return finish(false, 1)
     const initial = run.init(ps), supplied = opts.edges ?? []
     const edges = domain ? supplied.filter((edge, i) => !supplied.slice(0, i).some(old => sameRaw(old, edge))) : supplied
     function* draws(): Generator<Value<I>> {
@@ -2820,11 +3076,15 @@ export class Fun<P extends Obj = {}, I extends Obj = {}, O extends Obj = {}> {
       } else for (let i = 0; i < trials; i++) yield opts.draw?.(rand) ?? Object.fromEntries(kinds.map(([n, k]) => [n, k.sample(rand, bound)])) as Value<I>
     }
     for (const values of draws()) {
-      if (!allowed(m, run, ps, initial, r.encodeInput(values as never, params as never))) { skipped++; continue }
+      const inp = r.encodeInput(values as never, params as never)
+      const ok = m.bigint
+        ? (!m.assume || evalCBig(m.assume, {...(ps as unknown as Record<string, bigint>), ...Object.fromEntries(Object.entries(inp as unknown as BigRequest).filter((e): e is [string, bigint] => typeof e[1] === 'bigint'))}, initial as unknown as BigState, m))
+        : allowed(m, run, ps, initial, inp)
+      if (!ok) { skipped++; continue }
       const ours = execute(values, params) as Record<string, unknown>, theirs = compareFields(reference(compareCopy(values), compareCopy(params)))
       checked++
       for (const [field, want] of Object.entries(theirs)) {
-        if (!sameRaw(ours[field], want)) return finish(false, 0, `${this.name}, params ${JSON.stringify(params)}, at ${JSON.stringify(values)}: ${field} is ${shown(ours[field])} here, ${shown(want)} in the code it describes`)
+        if (!sameRaw(ours[field], want)) return finish(false, 0, `${this.name}, params ${shown(params)}, at ${shown(values)}: ${field} is ${shown(ours[field])} here, ${shown(want)} in the code it describes`)
       }
     }
     return finish(!!domain)
@@ -2877,7 +3137,7 @@ export type KindInfo =
   | {kind: 'bool'}
   | {kind: 'oneOf', values: readonly string[]}
   | {kind: 'int'}
-  | {kind: 'decimal', places: number, round?: DecimalRound}
+  | {kind: 'decimal', places: number, round?: DecimalRound, repr?: DecimalRepr}
   | {kind: 'maybe', of: KindInfo}
   | {kind: 'record', fields: [string, KindInfo][]}
   | {kind: 'variant', tagKey: string, cases: [string, [string, KindInfo][]][]}
@@ -2891,7 +3151,7 @@ export function inspectKind(k: Kind<unknown>): KindInfo {
   if (k instanceof BoolKind) return {kind: 'bool'}
   if (k instanceof OneOfKind) return {kind: 'oneOf', values: [...k.values]}
   if (k instanceof IntKind) return {kind: 'int'}
-  if (k instanceof DecimalKind) return k.round ? {kind: 'decimal', places: k.places, round: k.round} : {kind: 'decimal', places: k.places}
+  if (k instanceof DecimalKind) return {kind: 'decimal', places: k.places, ...(k.round ? {round: k.round} : {}), ...(k.repr !== 'number' ? {repr: k.repr} : {})}
   if (k instanceof MaybeKind) return {kind: 'maybe', of: inspectKind(k.of)}
   if (k instanceof RecordKind) return {kind: 'record', fields: k.names.map(f => [f, inspectKind(k.fields[f]!)])}
   if (k instanceof VariantKind) return {kind: 'variant', tagKey: k.tagKey, cases: k.names.map(c => [c, Object.entries(k.cases[c]!).map(([f, fk]) => [f, inspectKind(fk as Kind<unknown>)])])}
@@ -3164,7 +3424,7 @@ export class LoopRule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}
     const assume = [...s.inputs.flatMap(([n, k]) => k.assume(n)).map(c => c.c), ...s.assume.map(f => f(env as never).c)]
     return {
       name: s.name, params: s.params.flatMap(([n, k]) => k.vars(n)), inputs: s.inputs.flatMap(([n, k]) => k.vars(n)),
-      state: Object.fromEntries(s.state.map(([n, init]) => [n, typeof init === 'number' ? termOf(init) : termOf(init(pEnv as never))])),
+      state: Object.fromEntries(s.state.map(([n, init]) => [n, typeof init === 'function' ? termOf(init(pEnv as never)) : termOf(init)])),
       while: s.while(env as never).c,
       body: Object.fromEntries(Object.entries(s.body(env as never)).filter(([, t]) => t !== undefined).map(([n, t]) => [n, termOf(t!)])),
       ...(pre.length ? {pre: pre.length === 1 ? pre[0]! : {op: 'and', xs: pre}} : {}),
@@ -3198,7 +3458,7 @@ export const loop = (name: string): LoopRule => new LoopRule({name, params: [], 
 // Absent, every step law holds from every state where the laws (and the rule's kinds) hold, reachable or not, and the
 // laws together are kept by every step from such a state. `{from: 'any'}` proves only so.
 export type {SearchTermination, SearchContext, SearchTerminationFields} from './search-termination.ts'
-export type Verdict = TranslationFields & import('./search-termination.ts').SearchTerminationFields & {proven: boolean, checked: boolean, stuck?: string, goal?: string, witness?: Record<string, number>, why?: string, trees?: Record<string, Tree>, run?: {params: Record<string, number>, trace: Record<string, unknown>[]}, found?: Found, witnesses?: Record<string, string>, k?: number, assumes?: Assumes, rank?: E | E[], levels?: number[], fairRing?: Ring, acceleratedRun?: AcceleratedRun}
+export type Verdict = TranslationFields & import('./search-termination.ts').SearchTerminationFields & {proven: boolean, checked: boolean, stuck?: string, goal?: string, witness?: Record<string, number>, bigWitness?: Record<string, bigint>, why?: string, trees?: Record<string, Tree>, bigTrees?: Record<string, BigTree>, run?: {params: Record<string, number>, trace: Record<string, unknown>[]}, found?: Found, witnesses?: Record<string, string>, k?: number, assumes?: Assumes, rank?: E | E[], levels?: number[], fairRing?: Ring, acceleratedRun?: AcceleratedRun}
 export type Assumes = {states: 'reachable', laws: string[]}
 // `facts`: lemmas about the rule's functions (those known by their facts) proven from those facts by a cyclic proof
 // (core/cycles.ts), the laws proven with them; `rank`: a loop's rank, found from its runs (`proveLoop` with none).
@@ -3227,11 +3487,24 @@ export type ProveOptions = {watchdogMs?: number, search?: boolean | {ms?: number
 // A verdict that isn't a checked proof, as the error a lemma, a guard or a gate is refused with (the verdict on `.verdict`).
 export class Unproven extends Error {
   constructor(what: string, readonly verdict: Verdict) {
-    const found = [verdict.goal && `goal ${verdict.goal}`, verdict.stuck, verdict.witness && `a counterexample: ${JSON.stringify(verdict.witness)}`, verdict.why].filter(Boolean).join('; ')
+    const found = [verdict.goal && `goal ${verdict.goal}`, verdict.stuck, (verdict.witness || verdict.bigWitness) && `a counterexample: ${shown(verdict.witness ?? verdict.bigWitness)}`, verdict.why].filter(Boolean).join('; ')
     super(`${what}: ${verdict.proven ? 'proven, but the kernel did not check the proof' : `not proven${found ? ` (${found})` : ''}`}`)
   }
 }
-const goalsVerdict = (goals: Goal[], checkIt = true): Verdict => {
+const goalsVerdict = (goals: Goal[], checkIt = true, forceBig = false): Verdict => {
+  if (forceBig || goals.some(goalNeedsBig)) {
+    const bigTrees: Record<string, BigTree> = {}
+    for (const g of goals) {
+      const out = growBig(g)
+      if (!('tree' in out)) {
+        const numW = out.witness && Object.values(out.witness).every(val => val >= -SAFE_BIG && val <= SAFE_BIG)
+          ? Object.fromEntries(Object.entries(out.witness).map(([key, val]) => [key, Number(val)])) : undefined
+        return {proven: false, checked: false, goal: g.name, stuck: out.stuck, ...(numW ? {witness: numW} : {}), ...(out.witness ? {bigWitness: out.witness} : {}), ...(out.why ? {why: out.why} : {})}
+      }
+      bigTrees[g.name] = out.tree
+    }
+    return {proven: true, checked: !checkIt || goals.every(g => checkBig(g, bigTrees[g.name]!)), bigTrees}
+  }
   const trees: Record<string, Tree> = {}
   for (const g of goals) {
     const out = grow(g)
@@ -3402,6 +3675,7 @@ export function refuteModelByRuns(r: Parameters<typeof refuteByRuns>[0], laws: L
 }
 function refuteByRuns(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], stepLaws: StepLaw[] = [], budget: RunBudget = refuteBudget, original: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj> = r): {goal: string, witness: Record<string, number>, run?: {params: Record<string, number>, trace: Record<string, unknown>[]}} | undefined {
   const m = r.machine
+  if (m.bigint) return undefined
   const run = interpret(m), rand = seeded(budget.seed ?? 13), bound = budget.bound, shown = shownRequest, guides = budget.mixed ? guidesOf(m) : []
   // (Division by a constant is a function too, its facts Euclid's, which its JavaScript meets: not checked.)
   const facts = (m.facts ?? []).filter(f => !isArithmetic(f.name.slice(0, f.name.indexOf(':'))))
@@ -3497,11 +3771,15 @@ function refuteByRuns(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law
   return undefined
 }
 // The kernel's report as a verdict: its first goal left unproven, with its counterexample and why.
-export const verdictOf = (out: Report): Verdict => retainFrom(({proven: out.proven && out.checked, checked: out.checked, ...(out.failed ? {goal: out.failed.goal, stuck: out.failed.stuck, ...(out.failed.witness ? {witness: out.failed.witness} : {}), ...(out.failed.why ? {why: out.failed.why} : {})} : {}), ...(out.proven && !out.checked ? {stuck: 'unknown', why: 'kernel rejected the candidate proof'} : {})}), [out])
+export const verdictOf = (out: Report): Verdict => retainFrom(({proven: out.proven && out.checked, checked: out.checked, ...(out.failed ? {goal: out.failed.goal, stuck: out.failed.stuck, ...(out.failed.witness ? {witness: out.failed.witness} : {}), ...(out.failed.bigWitness ? {bigWitness: out.failed.bigWitness} : {}), ...(out.failed.why ? {why: out.failed.why} : {})} : {}), ...(out.proven && !out.checked ? {stuck: 'unknown', why: 'kernel rejected the candidate proof'} : {})}), [out])
 const refutedVerdict = (out: NonNullable<ReturnType<typeof refuteByRuns>>): Verdict => ({proven: false, checked: false, goal: out.goal, stuck: 'sat', witness: out.witness, ...(out.run ? {run: out.run} : {})})
 // The divisors some laws read (modBy, divBy), noted on the rule so its machine declares them: a law may come from
 // another instance of the same rule (a factory called twice).
-const noting = <R extends Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>>(r: R, ...xs: object[]): R => { const ks = divisorsIn(xs as never); if (ks.size) r.dividesBy(...ks); return r }
+const noting = <R extends Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>>(r: R, ...xs: object[]): R => {
+  const ks = divisorsIn(xs as never); if (ks.size) r.dividesBy(...ks)
+  const bks = bigDivisorsIn(xs as never); if (bks.size) r.dividesBy(...bks)
+  return r
+}
 function workPlan(opts: ProveOptions): {work: number | WorkAmount | undefined, opts: ProveOptions} {
   const explicit = typeof opts.search === 'object' ? opts.search.work : undefined
   const ms = typeof opts.search === 'object' ? opts.search.ms : undefined
@@ -3645,7 +3923,7 @@ function proveRuleIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[
   // inference. A failed helper proof is not a verdict about the caller's law.
   const search = typeof opts.search === 'object' ? opts.search : undefined
   const seedMs = search?.ms ?? 10_000
-  if (opts.search !== false && opts.from !== 'any' && !opts.candidateSeeds && laws.length === 1 &&
+  if (opts.search !== false && opts.from !== 'any' && !opts.candidateSeeds && !captureMachine.bigint && laws.length === 1 &&
       !captureMachine.history && !Object.keys(captureMachine.sums ?? {}).length && !Object.keys(captureMachine.counts ?? {}).length &&
       !Object.keys(r.machine.sums ?? {}).length) {
     const law = laws[0]!
@@ -3673,13 +3951,13 @@ function proveRuleIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[
   }
   // A law that an aggregate total covers every item (core/covering.ts): the sums that tie the total to the items, as
   // candidates, within half of the search's time (25 s at most). Kept only as a checked proof of the law.
-  if (opts.search !== false && opts.from !== 'any' && !opts.candidateSeeds && laws.length === 1 && laws[0]!.forall &&
+  if (opts.search !== false && opts.from !== 'any' && !opts.candidateSeeds && !captureMachine.bigint && laws.length === 1 && laws[0]!.forall &&
       search?.work === undefined && !completeWorkProfile.enabled && seedMs > 0 && Number.isFinite(seedMs)) {
     const covered = tryCovering(r, laws[0]!, Math.min(seedMs / 2, 25_000), originalRule)
     if (covered) return covered
   }
   if (refuted) return searched(r, laws, [], refutedVerdict(refuted), opts, originalRule)
-  if (r === originalRule && !opts.candidateSeeds && opts.from !== 'any' && opts.search !== false &&
+  if (r === originalRule && !opts.candidateSeeds && !captureMachine.bigint && opts.from !== 'any' && opts.search !== false &&
       !completeWorkProfile.enabled && !(typeof opts.search === 'object' && opts.search.work !== undefined) && laws.length === 1) {
     const ms = typeof opts.search === 'object' ? opts.search.ms ?? 60_000 : 60_000
     // Rule.machine can allocate fresh write binders on each access. Check and
@@ -3794,7 +4072,7 @@ function proveStepsIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law
   const search = typeof opts.search === 'object' ? opts.search : undefined
   const ms = Math.min(55_000, (search?.ms ?? 10_000) * (11 / 12))
   let fallback = opts
-  const enabled = sl && opts.search !== false && opts.from !== 'any' &&
+  const enabled = sl && !m.bigint && opts.search !== false && opts.from !== 'any' &&
     search?.work === undefined && !inBudget() && !completeWorkProfile.enabled && ms > 0 && Number.isFinite(search?.ms ?? 10_000)
   const trySeeds = (law: StepLaw): Verdict | undefined => {
     const started = countedSearchNow()
@@ -3848,7 +4126,7 @@ function stepGhosts(m: Machine, stepLaws: StepLaw[]): {machine: Machine, laws: L
 // prover's on the laws with what was found; when nothing is found, the prover's own (with why).
 // A machine captured earlier is still the rule's for these laws when it already declares every divisor they read (the
 // divisors noted on the rule after the capture are its only change here).
-const declaresDivisors = (m: Machine, laws: Law[]): boolean => [...divisorsIn(laws as never)].every(k => !!m.fns?.[modName(k)])
+const declaresDivisors = (m: Machine, laws: Law[]): boolean => [...divisorsIn(laws as never)].every(k => !!m.fns?.[modName(k)]) && [...bigDivisorsIn(laws as never)].every(k => !!m.fns?.[modName(k)])
 let searchOriginalRule: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj> | undefined
 let searchCaptureMachine: Machine | undefined
 function searched(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], stepLaws: StepLaw[], v: Verdict, opts: ProveOptions, original: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj> = r, capture?: Machine): Verdict {
@@ -3871,6 +4149,7 @@ function searchedIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[]
   const original = searchOriginalRule ?? r
   const any = opts.from === 'any'
   if ((v.proven && v.checked) || v.run || v.acceleratedRun?.checked || v.stuck === 'sat' && (any || !/@step|@\d+ steps/.test(v.goal ?? ''))) return v
+  if (r.machine.bigint) return v
   if (opts.search === false) {
     if (opts.everystate && !any) {
       const ev = falsifyMachineWithEverystate(r, laws, opts.everystate, {stepLaws})
@@ -4256,7 +4535,7 @@ export function refuteLeadsTo(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, l
 // `ms`: the budget (the prover's own per goal, 20 s or a second a hypothesis, where none is given), on the clock the
 // prover reads (the counted one inside a counted search): past it the verdict is unknown.
 export const proveDecision = (d: Decision, opts: {ms?: number} = {}): Verdict => {
-  const go = () => (d.steps ? proveSteps(d.steps.rule as never, [], [d.steps.law], {search: false}) : goalsVerdict([d.goal]))
+  const go = () => (d.steps ? proveSteps(d.steps.rule as never, [], [d.steps.law], {search: false}) : goalsVerdict([d.goal], true, d.rule.usesBigInt))
   return translationVerdict(d.rule, [d.goal], opts.ms === undefined ? go() : withStageDeadline(clock() + opts.ms, go, () => ({proven: false, checked: false, stuck: 'unknown'})))
 }
 // A decision's callbacks against its condition, on random params and requests: `given` and `then` each run with every

@@ -373,6 +373,7 @@ const decFn = (x: unknown, at: string): Fn => {
 }
 export function encMachine(m: Machine, at = 'machine'): Json {
   if (!isObj(m)) fail(at, 'a machine')
+  if (m.bigint) fail(at, 'bigint machines are not supported by interchange 1.1')
   for (const key of Object.keys(m)) if (!['name', 'params', 'inputs', 'state', 'maps', 'inputMaps', 'step', 'pre', 'assume', 'history', 'fns', 'facts'].includes(key) && (m as Record<string, unknown>)[key] !== undefined) fail(at, `no field ${key}`)
   const s = m.step
   if (!isObj(s) || Object.keys(s).some(k => !['flags', 'state', 'maps'].includes(k) && (s as Record<string, unknown>)[k] !== undefined)) fail(`${at}.step`, 'a step: flags, state and maps')
