@@ -3,6 +3,43 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.65.0
+
+### Added
+
+- **BigInt-backed high-precision decimals up to 38 places (`decimal(0..38)`, `core/dsl.ts`, `core/decimal-round.ts`,
+  `core/solver.ts`, `core/check.ts`, `core/machine.ts`, `kernel/kernel.ts`, `kernel/prove.ts`, `lean-kernel/emit.ts`,
+  `core/emit.ts`):**
+  - Raises `decimal(places)` from 8 places up to **38 places**, covering nanoseconds/gwei/lamports (9), FX/Stripe (12),
+    ETH wei / ERC-20 / WAD (18), DeFi RAY (27), and SQL `NUMERIC(38, s)` (38), with ticks (`floorTo`, `ceilTo`,
+    `roundTo`, `onTick`), `round: 'half-even'`, and exact string or bigint literals in builders and laws.
+  - Adds `{repr?: 'number' | 'string' | 'bigint'}` on `decimal(places, opts)` and `.decimals(places, init, opts?)`:
+    `decimal(0..8)` defaults to `'number'` (100% backwards-compatible), `decimal(9..38)` defaults to exact canonical
+    decimal `'string'`, and `{repr: 'bigint'}` operates directly in exact scaled minor units (e.g. wei).
+  - Encodes constants and multipliers past `2^53 - 1` inside unchanged `E` via base-`10^9` Horner decomposition so the
+    Lean twin (`Kernel.lean` / `Cert.lean`) checks `decimal(9..38)` proof trees unchanged over Lean's arbitrary-precision
+    `Nat`/`Int`, backed by an additive exact `bigint` solver, trusted checker, kernel, prover, interpreter, compiled JS
+    runtime, and zero-dependency standalone TypeScript emitter (`emit` + `--verify`), with zero overhead or type changes
+    on existing `number` workloads.
+- **Readable, faster TLA+ emission & input-reading step laws (`core/tla.ts`, `core/worker.ts`):**
+  - **Per-action constant folding & dead-branch simplification:** evaluates bound action selectors (`op`/`event`) inside
+    each action's flags, assumptions, and updates to eliminate dead `0 = 0` / `0 < 0` predicates and collapse trivial
+    identity branches.
+  - **Per-action dead-input pruning:** drops `\E` quantifiers for inputs that an action does not read after folding,
+    avoiding unnecessary TLC / `everystate` input-domain blowups.
+  - **`UNCHANGED` emission & guard separation:** emits `UNCHANGED <<...>>` for variables an action leaves untouched,
+    lifts common action guards above per-variable `IF/THEN/ELSE` updates, and supports idiomatic guarded actions via
+    `guardActions: true` alongside the total-step default.
+  - **Readable enum representation (`enumStyle: 'strings' | 'constants' | 'integers'`):** emits `oneOf` choices, chart
+    state enums, and `maybe(oneOf(...))` as TLA+ strings by default (falling back automatically to named integer
+    constants when used arithmetically), making TLC / `everystate` traces directly human-readable.
+  - **1-step `stepLaws` that read request inputs or step flags (`stepLawMode: 'auto' | 'monitor' | 'action-property'`):**
+    default `'auto'` compiles input/flag-reading step laws into a zero-state-overhead latched monitor `INVARIANT` (with
+    exact trace replay); `'action-property'` records the step's inputs/toggle to check `[][P]_vars` directly.
+- **Automated `vX.Y.Z` GitHub release tagging (`.github/workflows/publish.yml`, `action.yml`):** tags each published
+  release commit automatically (`v0.64.0` backfilled and `v0.65.0` onward) so GitHub Actions consumers can pin
+  `monotykamary/gdp-wired@vX.Y.Z`.
+
 ## 0.64.0
 
 ### Added

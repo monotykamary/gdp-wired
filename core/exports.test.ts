@@ -69,6 +69,8 @@ test('CI package posture: no library runtime dependencies or install hooks; prov
   const publish = readFileSync(`${root}.github/workflows/publish.yml`, 'utf8')
   expect(publish).toContain('id-token: write')
   expect(publish).toContain('npm publish "$tarball" --access public --provenance')
+  expect(publish).toContain('git tag -a "${tag}"')
+  expect(publish).toContain('git push origin "refs/tags/${tag}"')
 })
 
 test('mutation runner: separate public subpath with no runtime dependencies', async () => {

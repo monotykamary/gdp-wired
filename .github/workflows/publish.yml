@@ -57,6 +57,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       mode: ${{ steps.release.outputs.mode }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v5
 
@@ -69,6 +70,8 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
+          version=$(node -p "require('./package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           specs=$(
           node -p "const p = require('./package.json'); p.name + '@' + p.version"
           node -p "const p = require('./packages/cli/package.json'); p.name + '@' + p.version"
@@ -231,3 +234,32 @@ jobs:
               npm publish "$tarball" --access public --provenance
             fi
           done
+
+  # Tag the published release commit on GitHub (`vX.Y.Z`) so GitHub Actions consumers can pin
+  # `monotykamary/gdp-wired@vX.Y.Z` instead of `@main` or a raw SHA. Kept separate from `publish` so
+  # `contents: write` is never granted alongside the OIDC `id-token: write` publish permission.
+  tag:
+    needs: [release, check, full-gate, publish]
+    if: needs.release.outputs.mode == 'publish' && github.repository == 'monotykamary/gdp-wired'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Create and push release tag
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          tag="v${VERSION}"
+          if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
+            echo "Tag ${tag} already exists on origin"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "${tag}" -m "chore(release): ${VERSION}"
+            git push origin "refs/tags/${tag}"
+            echo "::notice::Created and pushed tag ${tag}"
+          fi

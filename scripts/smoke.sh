@@ -22,7 +22,7 @@ printf '{"name":"smoke","private":true,"type":"module"}\n' > package.json
 npm install --no-audit --no-fund --silent "$tarball" "typescript@$(node -p "require('$root/package.json').devDependencies.typescript")" \
   "@gdp-ts/core@$(node -p "require('$root/package.json').devDependencies['@gdp-ts/core']")"
 cat > smoke.mjs <<'JS'
-import {everyKey, min, minimizeRun, nat, proveRule, recur, rule, variant, when} from 'gdp-wired'
+import {decimal, everyKey, min, minimizeRun, nat, proveRule, recur, rule, variant, when} from 'gdp-wired'
 import {conformTrace} from 'gdp-wired/trace'
 import {interpret} from 'gdp-wired/machine'
 import {minimizeRunDetailed} from 'gdp-wired/minimize'
@@ -115,8 +115,15 @@ let everystateThere = true
 try { await import('everystate') } catch { everystateThere = false }
 if (everystateThere) throw new Error('everystate is installed here: the smoke runs without it')
 const tla = await import('gdp-wired/tla')
-const emitted = tla.toTla(budget, {params: {b: 5, m: 2}, laws: [budget.law('within', ({s, b, m}) => s.atMost(b.plus(m)))]})
+const emitted = tla.toTla(budget, {params: {b: 5, m: 2}, laws: [budget.law('within', ({s, b, m}) => s.atMost(b.plus(m)))], enumStyle: 'strings', stepLawMode: 'auto'})
 if (!emitted.tla.includes('MODULE budget')) throw new Error('gdp-wired/tla: failed to emit TLA+')
+const eth = rule('eth').inputs({spend: decimal(18)}).decimals(18, {left: '10'})
+  .assume(({spend}) => spend.atLeast(0))
+  .step(({spend, left}) => ({left: when(spend.atMost(left), left.minus(spend), left)}))
+const ethV = proveRule(eth, [eth.law('solvent', ({left}) => left.atLeast(0))])
+if (!ethV.proven || !ethV.checked) throw new Error(`decimal(18): not proven: ${JSON.stringify(ethV)}`)
+const ethRun = eth.compiled(), ethSt = ethRun.step(eth.encodeParams({}), ethRun.init(eth.encodeParams({})), eth.encodeInput({spend: '0.000000000000000001'}))
+if (eth.decode(ethSt).left !== '9.999999999999999999') throw new Error(`decimal(18): wrong balance ${eth.decode(ethSt).left}`)
 const browserCore = await import('gdp-wired/browser')
 const workerCore = await import('gdp-wired/worker')
 const asyncVerdict = await workerCore.proveMachineAsync(budget, [budget.law('within', ({s, b, m}) => s.atMost(b.plus(m)))])
@@ -165,7 +172,7 @@ npx --no-install gdp-wired check wallet2.ts --no-propose > cli.log || code=$?
 grep -q 'broken   a credit adds one more' cli.log || { cat cli.log; exit 1; }
 echo "gdp-wired check: a proven law exits 0, a broken one 1"
 cat > consumer.ts <<'TS'
-import {bool, forall, fun, minimizeRun, minimizeRunDetailed, type MinimizeOptions, type Minimized, nat, proveRule, proveSteps, record, recur, rule, variant, type Verdict, yes} from 'gdp-wired'
+import {bool, decimal, forall, fun, minimizeRun, minimizeRunDetailed, type MinimizeOptions, type Minimized, nat, proveRule, proveSteps, record, recur, rule, variant, type Verdict, yes} from 'gdp-wired'
 import {minimizeRun as minimizeSubpath} from 'gdp-wired/minimize'
 import type {Machine} from 'gdp-wired/machine'
 import {check} from 'gdp-wired/kernel'
@@ -201,7 +208,9 @@ const pay = fun('pay').inputs({p: variant({card: {amount: nat}, cash: {}}), who:
   .returns(({p, who}) => ({ok: p.match({card: c => c.amount.atMost(who.limit), cash: () => p.is('cash')})}))
 const ok: boolean = pay.run({p: {tag: 'card', amount: 3}, who: {limit: 5}}).ok
 const steps = recur('steps', {zero: 0, next: (_, y) => y.plus(1)}, {'at most x': (x, y) => y.atMost(x)})
-const tlaSpec = toTla(caps, {params: {d: 2}})
+const tlaSpec = toTla(caps, {params: {d: 2}, enumStyle: 'strings', guardActions: true, stepLawMode: 'auto'})
+const d18 = fun('d18').inputs({a: decimal(18), w: decimal(18, {repr: 'bigint'})}).returns(({a, w}) => ({a, w}))
+const d18Out: {a: string, w: bigint} = d18.run({a: '1', w: 1n})
 const evHook: EverystateHook | undefined = undefined
 const workerClient: GdpWorkerClient | undefined = undefined
 const minOpts: MinimizeOptions = {ms: 1000}
@@ -213,7 +222,7 @@ const traceCheck: TraceResult = conformTrace(caps, JSON.stringify({params: {d: 2
 const traceMsg: string = formatTraceResult(traceCheck)
 const parsedTrace = parseTraceJsonl(JSON.stringify({input: {day: 0}}))
 const xstateEffects = enqueueAction(ifAction(() => yes, [assignAction(() => ({})), raiseAction('GO')]))
-export {v, s, m, check, text, mint, ok, steps, effectRead, service, pyRead, goRead, liftAPI, minimizeRun, minimizeSubpath, minDetail, capsLogic, capsEvents, capsKey, traceCheck, traceMsg, parsedTrace, xstateEffects, tlaSpec, evHook, workerClient, proveMachineAsync, proveBrowserRule}
+export {v, s, m, check, text, mint, ok, steps, effectRead, service, pyRead, goRead, liftAPI, minimizeRun, minimizeSubpath, minDetail, capsLogic, capsEvents, capsKey, traceCheck, traceMsg, parsedTrace, xstateEffects, tlaSpec, d18Out, evHook, workerClient, proveMachineAsync, proveBrowserRule}
 TS
 printf '{"compilerOptions":{"strict":true,"noEmit":true,"module":"nodenext","moduleResolution":"nodenext","target":"es2022","lib":["es2022"],"types":[],"skipLibCheck":false},"files":["consumer.ts"]}\n' > tsconfig.json
 npx tsc -p tsconfig.json
