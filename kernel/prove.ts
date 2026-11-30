@@ -3119,63 +3119,88 @@ export function proveBuilt(m: Machine, laws: Law[], build: (inst: Instances) => 
 
 const SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER)
 
-function exprNeedsBig(e: E, mult: bigint, seen: Map<object, bigint>): boolean {
-  const prev = seen.get(e)
-  if (prev !== undefined && prev >= mult) return false
-  seen.set(e, mult)
+function hornerBase(e: E): E {
+  let cur = e
+  while (cur.op === 'mul' || cur.op === 'add') cur = cur.a
+  return cur
+}
+
+function hornerFactor(e: E, base: E): bigint | undefined {
+  if (e === base) return 1n
+  if (e.op === 'mul') {
+    if (!Number.isSafeInteger(e.k) || e.k < 0) return undefined
+    const f = hornerFactor(e.a, base)
+    return f !== undefined ? BigInt(e.k) * f : undefined
+  }
+  if (e.op === 'add') {
+    const fa = hornerFactor(e.a, base), fb = hornerFactor(e.b, base)
+    return fa !== undefined && fb !== undefined ? fa + fb : undefined
+  }
+  return undefined
+}
+
+function exprNeedsBig(e: E, seen: Set<object>): boolean {
+  if (seen.has(e)) return false
+  seen.add(e)
   switch (e.op) {
-    case 'const': return BigInt(e.value) * mult > SAFE_BIG
-    case 'var': return mult > SAFE_BIG
+    case 'const': return !Number.isSafeInteger(e.value) || BigInt(e.value) > SAFE_BIG
+    case 'var': return false
     case 'mul': {
-      const next = mult * BigInt(e.k)
-      return next > SAFE_BIG || exprNeedsBig(e.a, next, seen)
+      if (!Number.isSafeInteger(e.k) || e.k < 0) return true
+      const c = exactBigConst(e)
+      if (c !== undefined && c > SAFE_BIG) return true
+      const f = hornerFactor(e, hornerBase(e))
+      if (f !== undefined && f > SAFE_BIG) return true
+      return exprNeedsBig(e.a, seen)
     }
     case 'add': {
       const c = exactBigConst(e)
-      if (c !== undefined && c * mult > SAFE_BIG) return true
-      return exprNeedsBig(e.a, mult, seen) || exprNeedsBig(e.b, mult, seen)
+      if (c !== undefined && c > SAFE_BIG) return true
+      const f = hornerFactor(e, hornerBase(e))
+      if (f !== undefined && f > SAFE_BIG) return true
+      return exprNeedsBig(e.a, seen) || exprNeedsBig(e.b, seen)
     }
     case 'sub': case 'min': case 'max': case 'prod': case 'tup':
-      return exprNeedsBig(e.a, mult, seen) || exprNeedsBig(e.b, mult, seen)
-    case 'proj': return exprNeedsBig(e.a, mult, seen)
+      return exprNeedsBig(e.a, seen) || exprNeedsBig(e.b, seen)
+    case 'proj': return exprNeedsBig(e.a, seen)
     case 'get': {
       const match = /^(?:div|mod)\$(\d+)$/.exec(e.map)
       if (match && BigInt(match[1]!) > SAFE_BIG) return true
-      return exprNeedsBig(e.key, 1n, seen)
+      return exprNeedsBig(e.key, seen)
     }
-    case 'if': return condNeedsBig(e.c, seen) || exprNeedsBig(e.then, mult, seen) || exprNeedsBig(e.else, mult, seen)
+    case 'if': return condNeedsBig(e.c, seen) || exprNeedsBig(e.then, seen) || exprNeedsBig(e.else, seen)
     default: return unreachable(e)
   }
 }
 
-function condNeedsBig(c: C, seen: Map<object, bigint>): boolean {
+function condNeedsBig(c: C, seen: Set<object>): boolean {
   if (seen.has(c)) return false
-  seen.set(c, 1n)
+  seen.add(c)
   switch (c.op) {
     case 'flag': return false
     case 'all': return condNeedsBig(c.c, seen)
     case 'not': return condNeedsBig(c.x, seen)
     case 'and': case 'or': return c.xs.some(x => condNeedsBig(x, seen))
-    case '<': case '<=': case '=': return exprNeedsBig(c.a, 1n, seen) || exprNeedsBig(c.b, 1n, seen)
+    case '<': case '<=': case '=': return exprNeedsBig(c.a, seen) || exprNeedsBig(c.b, seen)
     default: return unreachable(c)
   }
 }
 
 export function goalNeedsBig(goal: Goal): boolean {
-  const seen = new Map<object, bigint>()
+  const seen = new Set<object>()
   return goal.hyps.some(h => condNeedsBig(h, seen))
 }
 
 export function machineNeedsBig(m: Machine, laws: Law[], stepLaws: StepLaw[] = []): boolean {
   if (m.bigint) return true
-  const seen = new Map<object, bigint>()
+  const seen = new Set<object>()
   if (m.pre && condNeedsBig(m.pre, seen)) return true
   if (m.assume && condNeedsBig(m.assume, seen)) return true
-  for (const e of Object.values(m.state)) if (exprNeedsBig(e, 1n, seen)) return true
-  for (const e of Object.values(m.step.state ?? {})) if (exprNeedsBig(e, 1n, seen)) return true
+  for (const e of Object.values(m.state)) if (exprNeedsBig(e, seen)) return true
+  for (const e of Object.values(m.step.state ?? {})) if (exprNeedsBig(e, seen)) return true
   for (const w of Object.values(m.step.maps ?? {})) {
-    if ('each' in w) { if (exprNeedsBig(w.value, 1n, seen)) return true }
-    else if (exprNeedsBig(w.key, 1n, seen) || exprNeedsBig(w.value, 1n, seen)) return true
+    if ('each' in w) { if (exprNeedsBig(w.value, seen)) return true }
+    else if (exprNeedsBig(w.key, seen) || exprNeedsBig(w.value, seen)) return true
   }
   for (const fc of Object.values(m.step.flags ?? {})) if (condNeedsBig(fc, seen)) return true
   for (const f of m.facts ?? []) if (condNeedsBig(f.holds, seen)) return true
