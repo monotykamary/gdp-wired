@@ -3,6 +3,46 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.64.0
+
+### Added
+
+- **TLA+ / `everystate` integration (`core/tla.ts`, `gdp-wired/tla`):** emit native `Rule`, `Chart`, `Machine`,
+  `system()`, and `product()` models as TLC-compatible TLA+ (`toTla`) and connect optionally to an untrusted
+  caller-supplied `everystate` checker with zero runtime dependencies (built `.d.ts` declarations remain completely free
+  of `'everystate'` imports):
+  - **Replay-verified finite falsification (`falsifyWithEverystate`, `falsifyMachineWithEverystate`, `replayEverystateTrace`):**
+    wired as an opt-in `{everystate}` hook into `proveRule`, `proveSteps`, `inferLaws`, and `searchCounted` (targeting
+    machines where `core/bmc.ts` declines: maps, `inputMaps`, quantified flags, products, and `forall`/`exists` laws).
+    Strictly untrusted: violations only refute after `replayEverystateTrace` confirms them on `interpret(m)` + `watch`,
+    and finite `status: 'ok'` never proves an unbounded law.
+  - **Lasso seeding for liveness & nontermination (`findLassoWithEverystate`, `findLoopLassoWithEverystate`, `core/live.ts`,
+    `core/nonterm.ts`):** finite fair liveness lassos (`loopTo`, `stuttering`, stem + cycle) seed `findRing` /
+    `leadsByTerms` before rank synthesis (refuting only when the kernel's `refutedBy` certifies the ring), and loop
+    lassos seed `findNeverEnds` recurrent-set fitting before kernel `checkRecur`.
+  - **Partial production / external log conformance (`conformWithEverystate`, `conformLogWithEverystate`,
+    `createTraceRecorder`, `traceToObservations`, `traceToJsonl`, `encodePartialObservation`):** validate recorded
+    stepped runs or raw external JSONL / `Observation[]` logs (partial state observations, `hidden` unlogged internal
+    steps, `stutter`, `behavior`, and nearest-state diagnostics) directly against an emitted TLA+ spec or a hand-written
+    TLA+ spec.
+  - **Targeted deep / symmetry-reduced state sampling (`sampleStatesWithEverystate`, `vetCandidatesWithEverystate`):**
+    `VIEW GdpSymView` (multiset-of-key-profiles symmetry quotient) and `PrintT` state emission supplement `smallOf`'s
+    3k-state JS BFS in `core/counts.ts` candidate filtering alongside `finiteHoudini`.
+  - **Statechart reachability, runtime deadlock detection, and DOT export (`core/chart.ts`):** `chart.check({everystate,
+    deadlock, dot})` resolves `unknown` states with replay-verified runs, detects reachable non-final guard deadlocks,
+    and exports Graphviz DOT via `chart.toDot()`; `research/protocols/ic3syn/tlc.py` adds a no-JVM `--checker
+    everystate|tlc|both` mode while keeping Java TLC available as a reference mode.
+- **Pure browser & Web Worker core bundles (`core/browser.ts`, `core/worker.ts`, `core/worker-entry.ts`,
+  `scripts/build-browser.ts`):** new subpaths `gdp-wired/browser` (`dist/browser/gdp-wired.js`), `gdp-wired/worker`, and
+  `gdp-wired/browser-worker` (`dist/browser/gdp-wired-worker.js`) ship the zero-dep pure core (`dsl`, `machine`,
+  `chart`, `prove`, `infer`, `tla`, `interchange/check`) statically verified free of `node:*` imports and unguarded
+  `process` access, with an async Web Worker API (`createWorkerClient`, `attachWorker`, `proveMachineAsync`,
+  `checkWithEverystateAsync`) composable client-side with `everystate` WASM.
+- **Standalone single-binary CLI build (`scripts/build-cli.ts`, `bun run build:cli`):** compiles `core/cli.ts`, the
+  prover, bundled `typescript`, and all embedded `core/<lang>/*` runtime assets (lazily materialized into a
+  content-hashed temp directory via `registerEmbeddedAssets`) into a self-contained native executable
+  (`dist-cli/gdp-wired`) after verifying the trusted kernel git blob hashes.
+
 ## 0.63.0
 
 ### Added
