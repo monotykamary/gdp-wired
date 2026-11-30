@@ -438,8 +438,8 @@ test('bigint checker & kernel (10^38 scale): accepts valid proofs and rejects ev
   const BIG = 10n ** 38n
   // Valid direct BigInt refutation: x <= BIG and -(x) + (BIG + 1) <= 0 -> 1 <= 0
   const cs: BigConstraint[] = [
-    {lin: {x: 1n, '1': -BIG}},
-    {lin: {x: -1n, '1': BIG + 1n}},
+    {lin: {x: 1n, '1': -BIG}, label: 'c0'},
+    {lin: {x: -1n, '1': BIG + 1n}, label: 'c1'},
   ]
   const validSteps: BigStep[] = [
     {kind: 'input', index: 0},
@@ -454,12 +454,12 @@ test('bigint checker & kernel (10^38 scale): accepts valid proofs and rejects ev
   expect(checkRefutationBig(cs, [{kind: 'input', index: 0}, {kind: 'input', index: 1}, {kind: 'combine', a: 0, b: 1, ma: -1n, mb: 1n}])).toBe(false)
   expect(checkRefutationBig(cs, [{kind: 'input', index: 0}, {kind: 'input', index: 1}, {kind: 'combine', a: 0, b: 2, ma: 1n, mb: 1n}])).toBe(false)
   expect(checkRefutationBig(cs, [{kind: 'input', index: 0}, {kind: 'input', index: 1}, {kind: 'combine', a: 0, b: 1, ma: 1 as unknown as bigint, mb: 1n}])).toBe(false)
-  expect(checkRefutationBig([{lin: {x: 1 as unknown as bigint, '1': 1n}}], [{kind: 'input', index: 0}])).toBe(false)
+  expect(checkRefutationBig([{lin: {x: 1 as unknown as bigint, '1': 1n}, label: 'bad'}], [{kind: 'input', index: 0}])).toBe(false)
 
   // Valid integral cut at 10^38 scale: 2x <= 2*BIG + 1 and -2x <= -2*BIG - 1 (both odd!) -> cut by 2 -> x <= BIG and -x <= -(BIG + 1) -> 1 <= 0
   const cutCs: BigConstraint[] = [
-    {lin: {x: 2n, '1': -(2n * BIG + 1n)}},
-    {lin: {x: -2n, '1': 2n * BIG + 1n}},
+    {lin: {x: 2n, '1': -(2n * BIG + 1n)}, label: 'k0'},
+    {lin: {x: -2n, '1': 2n * BIG + 1n}, label: 'k1'},
   ]
   const cutSteps: BigStep[] = [
     {kind: 'input', index: 0},
@@ -475,9 +475,9 @@ test('bigint checker & kernel (10^38 scale): accepts valid proofs and rejects ev
   expect(checkRefutationBig(cutCs, [{kind: 'input', index: 0}, {kind: 'cut', of: 0, g: 1n}])).toBe(false)
 
   // Witness checker
-  expect(checkWitnessBig([{lin: {x: 1n, '1': -BIG}}, {lin: {x: -1n, '1': BIG}}], {x: BIG})).toBe(true)
-  expect(checkWitnessBig([{lin: {x: 1n, '1': -BIG}}, {lin: {x: -1n, '1': BIG}}], {x: BIG + 1n})).toBe(false)
-  expect(checkWitnessBig([{lin: {x: 1n, '1': -BIG}}], {x: 0 as unknown as bigint})).toBe(false)
+  expect(checkWitnessBig([{lin: {x: 1n, '1': -BIG}, label: 'w0'}, {lin: {x: -1n, '1': BIG}, label: 'w1'}], {x: BIG})).toBe(true)
+  expect(checkWitnessBig([{lin: {x: 1n, '1': -BIG}, label: 'w0'}, {lin: {x: -1n, '1': BIG}, label: 'w1'}], {x: BIG + 1n})).toBe(false)
+  expect(checkWitnessBig([{lin: {x: 1n, '1': -BIG}, label: 'w0'}], {x: 0 as unknown as bigint})).toBe(false)
 
   // End-to-end BigInt machine + checkBig / checkLawsBig tamper checks.
   const ten18: E = {op: 'mul', k: 1_000_000_000, a: {op: 'const', value: 1_000_000_000}}

@@ -46,7 +46,7 @@ const samples = (kind: Kind<unknown>, accepts: (raw: unknown) => boolean) => {
     expect(accepts(kind.decode('v', kind.random('v', rand, i % 10)))).toBe(true)
     const encoded = kind.encode('v', sample), known = kind.build('v', name => new Term({op: 'const', value: encoded[name]!}, encoded[name]!))
     expect(kind.invariant(known).every(c => c.ok === true)).toBe(true)
-    const stored = Object.fromEntries(Object.entries(kind.store('v', known)).map(([name, term]) => [name, typeof term === 'number' ? term : term.val!]))
+    const stored = Object.fromEntries(Object.entries(kind.store('v', known)).map(([name, term]) => [name, typeof term === 'number' ? term : typeof term === 'bigint' ? Number(term) : term.val!]))
     expect(kind.decode('v', stored)).toEqual(sample)
   }
 }
