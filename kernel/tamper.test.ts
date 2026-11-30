@@ -12,7 +12,7 @@
 import {expect, test} from 'bun:test'
 import {type C, type E, type Law, type Machine, type State, cpair, cunpair, evalC, interpret, seeded} from '../core/machine.ts'
 import {admitFlagged, boundedLoss, capLaws, inflight, inflightLoss, loss, windowCeiling, windowLimit} from '../core/models.ts'
-import {type BigConstraint, type BigLin, type BigStep, type Constraint, type Lin, type Step, add, k, scale, sub, v} from '../core/solver.ts'
+import {type BigConstraint, type BigStep, type Constraint, type Lin, type Step, add, k, scale, sub, v} from '../core/solver.ts'
 import {checkRefutation, checkRefutationBig, checkWitness, checkWitnessBig} from '../core/check.ts'
 import {type BigTree, type Goal, type Instances, type Loop, type QMachine, type StepLaw, type Tree, canon, check, checkBig, checkLaws, checkLawsBig, checkQMachine, checkQTree, checkRecur, checkStepLaws, columnTerm, factorsOf, leafConstraints, loopObligations, obligations,
   progressObligations, qObligations, stepLawObligations, substE, sumMachine, termColumn} from './kernel.ts'

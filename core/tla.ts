@@ -558,21 +558,6 @@ function assumedBounds(c: C | undefined, params: Record<string, number>): Map<st
   return out
 }
 
-function domainExpr(bound: DomainBound, what: string): string {
-  if (typeof bound === 'number') {
-    const hi = naturalNumber(bound, what)
-    return `0..${hi}`
-  }
-  if (Array.isArray(bound)) {
-    const vals = [...new Set(bound.map(v => naturalNumber(v, what)))].sort((a, b) => a - b)
-    return `{${vals.join(', ')}}`
-  }
-  const b = bound as {min: number, max: number}
-  const lo = naturalNumber(b.min, `${what}.min`), hi = naturalNumber(b.max, `${what}.max`)
-  if (lo > hi) throw new RangeError(`${what}: min (${lo}) exceeds max (${hi})`)
-  return `${lo}..${hi}`
-}
-
 function domainValues(bound: DomainBound, what: string): number[] {
   if (typeof bound === 'number') {
     const hi = naturalNumber(bound, what)
@@ -1634,7 +1619,6 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     const freeInputs = m.inputs.filter(i => (!fixed || i !== fixed.input) && !Object.hasOwn(pinnedReq, i))
     const freeInputMaps = m.inputMaps ?? []
     const freeInputSet = new Set<string>(freeInputs)
-    const freeInputMapSet = new Set<string>(freeInputMaps)
 
     // 1. Partially evaluate flags in order, propagating constants and inlining trivial / constant flags.
     const peFlags: Record<string, C> = {}
@@ -1951,7 +1935,7 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
         `${M}' = IF ${kExpr} \\in DOMAIN ${M} THEN [${M} EXCEPT ![${kExpr}] = ${vExpr}] ELSE ${M}`,
       ]
     }
-    const formatAuxConjuncts = (b: Record<string, string>): string[] => {
+    const formatAuxConjuncts = (): string[] => {
       const lines: string[] = []
       if (recordInputs) {
         for (const i of m.inputs) {
@@ -2019,7 +2003,7 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
       const allUntouched = [...untouched, ...unchangedMonitors]
       if (allUntouched.length) lines.push(unchangedExpr(allUntouched))
       lines.push(...monitorUpdates)
-      lines.push(...formatAuxConjuncts(b))
+      lines.push(...formatAuxConjuncts())
       return {lines, usedFlags: usedF}
     }
 
@@ -2069,7 +2053,7 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
       }
       const outerLetDefs: string[] = []
       const innerLetDefs: string[] = []
-      for (const [cn, def] of activeStepCounts) innerLetDefs.push(def)
+      for (const [, def] of activeStepCounts) innerLetDefs.push(def)
       for (const [f, fc] of activeFlags) {
         if (!neededFlags.has(f)) continue
         const def = `${flagNames[f]!} == ${stripOuterParens(emitC(fc, bound))}`

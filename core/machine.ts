@@ -305,7 +305,7 @@ export function exactBigConst(e: E): bigint | undefined {
     case 'const': return Number.isSafeInteger(e.value) && e.value >= 0 ? BigInt(e.value) : undefined
     case 'add': { const a = exactBigConst(e.a), b = exactBigConst(e.b); return a !== undefined && b !== undefined ? a + b : undefined }
     case 'mul': { if (!Number.isSafeInteger(e.k) || e.k < 0) return undefined; const a = exactBigConst(e.a); return a !== undefined ? BigInt(e.k) * a : undefined }
-    default: return undefined
+    case 'var': case 'sub': case 'prod': case 'min': case 'max': case 'if': case 'get': case 'tup': case 'proj': return undefined
   }
 }
 

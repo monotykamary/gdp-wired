@@ -931,7 +931,7 @@ class DecimalKind<R extends DecimalRepr = DecimalRepr> extends Kind<Decimal<R>> 
     }
     const big = this.encodeBig(name, raw)
     const p = big[name]!, n = big[`${name}$neg`]!
-    if (p > SAFE_BIG || n > SAFE_BIG) throw new RangeError(`${String(raw)} exceeds safe integer range; use encodeBig`)
+    if (p > SAFE_BIG || n > SAFE_BIG) throw new RangeError(`${shown(raw)} exceeds safe integer range; use encodeBig`)
     return {[name]: Number(p), [`${name}$neg`]: Number(n)}
   }
   random(name: string, rand: Rand, bound: number) { return new IntKind().random(name, rand, bound) }
