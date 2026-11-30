@@ -1,10 +1,12 @@
+import {traceNow as countedTraceNow} from './wall.ts'
 // A finite relative-CTI filter, never a proof. Unsupported evaluations are
 // unknown; only an actual enabled step from a state satisfying the WHOLE
 // current family may remove a non-caller. The checked prover sees survivors.
-import {type C, type E, type Law, type Machine, type Request, type State, carriedView, compileC, compileE, fastStep, interpret, seeded, walk} from './machine.ts'
-import {checkWall, searchWall, WallExpired} from './wall.ts'
+import {type C, type E, type Law, type Machine, type Request, type State, carriedView, compileC, compileE, fastStep, hasFinite, interpret, seeded, walk} from './machine.ts'
+import {checkWall, searchWall, WallExpired, BudgetExpired} from './wall.ts'
 import {boundaryState, lawFrontiers} from './finite-frontiers.ts'
-import {wallAt, withWall} from '../kernel/prove.ts'
+import {withReachabilityWork, reachState, reachEdge} from './work-observe.ts'
+import {wallAt, withWall,wallDeadline} from '../kernel/prove.ts'
 import {type TinyFiniteOptions, type TinyFiniteStatistics, type TinySeedStatistics, tinyFiniteCandidates, tinySeedCandidates} from './finite-tiny.ts'
 type Env = Record<string, number>
 type Samples = {p: Env, sts: State[]}[]
@@ -17,6 +19,7 @@ const conjuncts = (c: C): C[] => c.op === 'and' ? c.xs.flatMap(conjuncts) : [c]
 // the explicit cells plus one distinct fresh key per binder cover every case.
 export function finiteEvaluator(m: Machine, stop: () => boolean = () => false): (law: Law, p: Env, st: State) => Truth {
   const checkpoint = () => { checkWall('finite derived count'); if (stop()) throw new Error('finite evaluation stopped') }
+  const finiteMachine = hasFinite(m)
   const plans = new WeakMap<Law, ReturnType<typeof plan>>()
   const cache = new WeakMap<State, {params: Env, view: State, values: Map<Law, Truth>}>()
   function plan(law: Law) {
@@ -56,11 +59,12 @@ export function finiteEvaluator(m: Machine, stop: () => boolean = () => false): 
       return {key, safe, maps: [...maps], upper}
     })
     let nested = false; walk(law.holds, o => { if (o.op === 'all') nested = true })
-    return {keys, cover, guards: gs, test: compileC(law.holds, m), supported: !nested && !law.some?.length && !keys.some(k => k in m.state || m.params.includes(k)) && ![...variables(law.holds)].some(k => m.inputs.includes(k) && !keys.includes(k))}
+    return {keys, cover, guards: gs, test: compileC(law.holds, m), supported: !nested && !hasFinite(law) && !law.some?.length && !keys.some(k => k in m.state || m.params.includes(k)) && ![...variables(law.holds)].some(k => m.inputs.includes(k) && !keys.includes(k))}
   }
-  return (law, p, st) => {
+  return (law, p, st) => withReachabilityWork(() => {
     checkWall('finite law')
-    if (stop()) return undefined
+    // This specialized cover compiler has not been extended to sized domains.
+    if (stop() || finiteMachine) return undefined
     let entry = cache.get(st)
     if (!entry || entry.params !== p) { entry = {params: p, view: carriedView(m, st, Object.fromEntries((m.inputMaps ?? []).map(k => [k, new Map()])), undefined, p, checkpoint), values: new Map()}; cache.set(st, entry) }
     if (entry.values.has(law)) return entry.values.get(law)
@@ -91,30 +95,46 @@ export function finiteEvaluator(m: Machine, stop: () => boolean = () => false): 
       return undefined
     }
     let truth: Truth
-    try { truth = go(shape.cover) } catch (e) { if (e instanceof WallExpired) throw e; truth = undefined }
+    try { truth = go(shape.cover) } catch (e) { if (e instanceof WallExpired || e instanceof BudgetExpired) throw e; truth = undefined }
     entry.values.set(law, truth)
     return truth
-  }
+  })
 }
 export type FiniteDrop = {round: number, law: Law, params: Env, pre: State, request: Request, post: State}
 export const finiteDump: {onStart?: (value: {machine: Machine, caller: Law[], candidates: Law[]}) => void, onDrop?: (drop: FiniteDrop) => void} = {}
-export type FiniteOptions = {randomStates?: number, requests?: number, seed?: number, targeted?: boolean, wallMs?: number, onFinish?: (row: {timedOut: boolean, ms: number, dropped: number}) => void, onDrop?: (drop: FiniteDrop) => void, onRound?: (row: {round: number, alive: number, dropped: number, randomStates: number, steps: number}) => void}
+class FiniteWorkExpired extends Error {}
+export type FiniteOptions = {randomStates?: number, requests?: number, seed?: number, targeted?: boolean, wallMs?: number, workLimit?: number, onFinish?: (row: {timedOut: boolean, ms: number, dropped: number, work?: {used: number, limit: number, exhausted: boolean}}) => void, onDrop?: (drop: FiniteDrop) => void, onRound?: (row: {round: number, alive: number, dropped: number, randomStates: number, steps: number}) => void}
 export function finiteHoudini(source: Machine, m: Machine, caller: Law[], candidates: Law[], samples: Samples, options: FiniteOptions = {}): Law[] {
-  const start = performance.now(), end = Math.min(wallAt(), searchWall(Math.max(0, options.wallMs ?? 2_000)))
+  const limit = options.workLimit
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw new Error('finite work limit must be a nonnegative safe integer')
+  const work = limit === undefined ? undefined : {used: 0, limit, exhausted: false}
+  const start = countedTraceNow(), end = wallDeadline(work ? wallAt() : Math.min(wallAt(), searchWall(Math.max(0, options.wallMs ?? 2_000)).end))
+  const tick = () => {
+    if (!work) return
+    checkWall('finite sampling work')
+    if (work.used >= work.limit) { work.exhausted = true; throw new FiniteWorkExpired() }
+    work.used++
+  }
   let survivors = candidates.slice(), timedOut = false
   try {
-    return withWall(end, () => finiteHoudiniWithin(source, m, caller, candidates, samples, {...options, onDrop: drop => {
-      survivors = survivors.filter(law => law !== drop.law)
-      options.onDrop?.(drop)
-    }}))
+    return withWall(end, () => withReachabilityWork(() => {
+      if (work) checkWall('finite sampling start')
+      if (work?.limit === 0) { work.exhausted = true; return survivors }
+      return finiteHoudiniWithin(source, m, caller, candidates, samples, {...options, onDrop: drop => {
+        survivors = survivors.filter(law => law !== drop.law)
+        options.onDrop?.(drop)
+      }}, tick)
+    }))
   } catch (error) {
+    if (error instanceof FiniteWorkExpired) return survivors
     if (!(error instanceof WallExpired)) throw error
+    if (work) { timedOut = true; throw error }
     // An enclosing deadline must still cancel the caller. Only expiration of
     // this local sampling allowance returns the already-certified survivors.
     checkWall('finite sampling completion')
     timedOut = true
     return survivors
-  } finally { options.onFinish?.({timedOut, ms: performance.now() - start, dropped: candidates.length - survivors.length}) }
+  } finally { options.onFinish?.({timedOut, ms: countedTraceNow() - start, dropped: candidates.length - survivors.length, ...(work ? {work} : {})}) }
 }
 // What a law reads: its scalars and maps, a count map read as the scalars and maps of its body and bound. A law
 // reading nothing a step changed keeps its truth across that step (the pre-state satisfied it), so it is not evaluated
@@ -137,10 +157,10 @@ function lawReads(m: Machine, law: Law): {scalars: Set<string>, maps: Set<string
 // independent whole-family/source-interpreter boundary as sampled Houdini.
 // It is not wired into production generation until its bounded pilot passes.
 export function finiteTinyHoudini(source: Machine, m: Machine, caller: Law[], candidates: Law[], params: Env[], options: FiniteOptions & TinyFiniteOptions & {rounds?: number, onTiny?: (round: number, stats: TinyFiniteStatistics) => void, onSeed?: (round: number, stats: TinySeedStatistics) => void} = {}): Law[] {
-  const start = performance.now(), end = Math.min(wallAt(), searchWall(Math.max(0, options.wallMs ?? 2_000)))
+  const start = countedTraceNow(), end = wallDeadline(Math.min(wallAt(), searchWall(Math.max(0, options.wallMs ?? 2_000)).end))
   let survivors = candidates.slice(), timedOut = false
   try {
-    return withWall(end, () => {
+    return withWall(end, () => withReachabilityWork(() => {
       if (source.history || m.history || Object.keys(source.leasts ?? {}).length || Object.keys(m.leasts ?? {}).length || Object.keys(source.sums ?? {}).length || Object.keys(m.sums ?? {}).length) return survivors
       finiteDump.onStart?.({machine: m, caller, candidates})
       const evaluate = finiteEvaluator(m), run = interpret(source), protectedLaws = new Set(caller)
@@ -152,11 +172,11 @@ export function finiteTinyHoudini(source: Machine, m: Machine, caller: Law[], ca
         for (const p of params) {
           checkWall('tiny Houdini instance')
           const certify = (pre: State, request: Request): boolean => {
-            checkWall('tiny Houdini certification')
+            checkWall('tiny Houdini certification'); reachState()
             // The screen's constraints and reported post-laws are not trusted.
             if (!family.every(law => evaluate(law, p, pre) === true)) return false
             let post: State
-            try { post = run.step(p, pre, request) } catch (e) { if (e instanceof WallExpired) throw e; return false }
+            try { reachEdge(); post = run.step(p, pre, request) } catch (e) { if (e instanceof WallExpired || e instanceof BudgetExpired) throw e; return false }
             let accepted = false
             for (const law of survivors) {
               if (protectedLaws.has(law) || removed.has(law) || evaluate(law, p, post) !== false) continue
@@ -189,16 +209,16 @@ export function finiteTinyHoudini(source: Machine, m: Machine, caller: Law[], ca
         if (!removed.size) return survivors
       }
       return survivors
-    })
+    }))
   } catch (e) {
     if (!(e instanceof WallExpired)) throw e
     checkWall('tiny Houdini outer completion')
     timedOut = true
     return survivors
-  } finally { options.onFinish?.({timedOut, ms: performance.now() - start, dropped: candidates.length - survivors.length}) }
+  } finally { options.onFinish?.({timedOut, ms: countedTraceNow() - start, dropped: candidates.length - survivors.length}) }
 }
 
-function finiteHoudiniWithin(source: Machine, m: Machine, caller: Law[], candidates: Law[], samples: Samples, options: FiniteOptions): Law[] {
+function finiteHoudiniWithin(source: Machine, m: Machine, caller: Law[], candidates: Law[], samples: Samples, options: FiniteOptions, tick: () => void): Law[] {
   finiteDump.onStart?.({machine: m, caller, candidates})
   // Derived sum-state consistency is not reconstructed by this finite backend.
   if (Object.keys(m.sums ?? {}).length) return candidates
@@ -237,15 +257,18 @@ function finiteHoudiniWithin(source: Machine, m: Machine, caller: Law[], candida
     let accepted = 0, steps = 0
     const rejecting = (p: Env, st: State): Law | undefined => { for (const law of family) if (evaluate(law, p, st) !== true) { failures.set(law, (failures.get(law) ?? 0) + 1); return law } return undefined }
     const visit = (p: Env, pre: State): boolean => {
+      reachState()
+      tick()
       const by = rejecting(p, pre)
       if (by) { rejected.push({p, st: pre, by}); return false }
       const bound = Math.max(3, ...Object.values(p))
       for (let trial = 0; trial < (options.requests ?? 25); trial++) {
+        tick()
         checkWall('finite transitions')
         const request: Request = Object.fromEntries(numericInputs.map(({name, bound: b}) => [name, rng(b)]))
         for (const mp of source.inputMaps ?? []) request[mp] = new Map(Array.from({length: bound}, (_, i) => [i, 1] as [number, number]).filter(() => rng(2)))
         let post: State
-        try { post = step(p, pre, request) } catch (e) { if (e instanceof WallExpired) throw e; continue }
+        try { reachEdge(); post = step(p, pre, request) } catch (e) { if (e instanceof WallExpired || e instanceof BudgetExpired) throw e; continue }
         steps++
         // Laws are state-only. An enabled semantic no-op preserves the already
         // checked family, even if the interpreter allocated fresh map objects.
@@ -276,6 +299,7 @@ function finiteHoudiniWithin(source: Machine, m: Machine, caller: Law[], candida
     // one-sided boundary, a guard enabled, or a bounded field at its limit.
     const frontiers = options.targeted === false ? [] : alive.flatMap(law => lawFrontiers(law).map(conditions => ({law, conditions})))
     for (let i = 0; frontiers.length && i < Math.min(requested, frontiers.length * 8); i++) {
+      tick()
       checkWall('finite frontiers')
       const {p, st: old} = base[rng(base.length)]!, {law, conditions} = frontiers[i % frontiers.length]!
       const bound = Math.max(1, ...Object.values(p)), keys = Object.fromEntries([law.forall, ...law.keys ?? []].filter((k): k is string => !!k).map(k => [k, rng(bound)]))
@@ -284,6 +308,7 @@ function finiteHoudiniWithin(source: Machine, m: Machine, caller: Law[], candida
     }
     for (const {p, st} of base) visit(p, st)
     for (let tries = 0; accepted < requested && tries < Math.max(requested * 8, requested); tries++) {
+      tick()
       checkWall('finite neighbors')
       const {p, st: old} = base[rng(base.length)]!, st: State = {...old, scalars: {...old.scalars}, maps: {...old.maps}}
       const bound = Math.max(3, ...Object.values(p))

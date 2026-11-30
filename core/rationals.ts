@@ -1,3 +1,4 @@
+import {searchNow as countedSearchNow} from './wall.ts'
 // Rules over the rationals: params, inputs and state whose values are exact rationals (fees in fractions, tokens that
 // refill by a fraction, ledgers in decimals), laws over them proven by linear arithmetic over ℚ, a decidable theory
 // whose refutations are Farkas certificates. Nothing is scaled or encoded: 0.1 is 1/10, a third is 1/3, and the
@@ -18,6 +19,8 @@
 import {type QC, type QE, type QGoal, type QLaw, type QMachine, type Tree, checkQMachine, qObligations, qSubstC, qSubstE, qTrue} from '../kernel/kernel.ts'
 import {growQ} from '../kernel/qprove.ts'
 import {type Rat, Q0, q, qadd, qcmp, qeq, qmax, qmin, qmul, qparse, qshow, qsub} from './q.ts'
+import {type EmitRatOptions, type EmitResult, emitRatRule} from './emit.ts'
+import {createQPrinter} from './codegen.ts'
 
 export type {Rat}
 export type RatLike = RatTerm | number | string | bigint | Rat
@@ -106,7 +109,14 @@ export class RatRule<P extends string = never, I extends string = never, S exten
     return {name: this.name, params: this.paramNames, inputs: this.inputNames, state, step, pre: pre.c, assume: assume.c}
   }
   // A law over the state and the params.
-  law(name: string, fn: (x: Terms<P | S>) => RatCond): RatLaw<S, P> { return {name, holds: fn(terms([...this.paramNames, ...this.stateNames]) as Terms<P | S>).c} }
+  law(name: string, fn: (x: Terms<P | S>) => RatCond): RatLaw<S, P> {
+    const l: RatLaw<S, P> = {name, holds: fn(terms([...this.paramNames, ...this.stateNames]) as Terms<P | S>).c}
+    const list = ownedRatLaws.get(this as never) ?? []
+    list.push(l)
+    ownedRatLaws.set(this as never, list)
+    return l
+  }
+  emit(opts?: EmitRatOptions): EmitResult { return emitRatRule(this as never, opts) }
   // The rule run exactly: the states after each request, from params (each value a number, decimal text or fraction).
   run(params: Record<P, RatLike>, requests: Record<I, RatLike>[]): Record<S, string>[] {
     const r = interpretQ(this.machine), ps = Object.fromEntries(Object.entries(params).map(([n, x]) => [n, qparse(x as Exclude<RatLike, RatTerm>)]))
@@ -122,6 +132,24 @@ export class RatRule<P extends string = never, I extends string = never, S exten
   }
 }
 export const ratRule = (name: string): RatRule => new RatRule(name)
+const ownedRatLaws = new WeakMap<RatRule<string, string, string>, RatLaw<string, string>[]>()
+export function inspectRatRule(r: RatRule<string, string, string>): {
+  name: string
+  params: [string, RatKind][]
+  inputs: [string, RatKind][]
+  state: string[]
+  machine: QMachine
+  ownedLaws: RatLaw<string, string>[]
+} {
+  return {
+    name: r.name,
+    params: Object.entries(r['p']),
+    inputs: Object.entries(r['i']),
+    state: r.stateNames,
+    machine: r.machine,
+    ownedLaws: [...(ownedRatLaws.get(r) ?? [])],
+  }
+}
 
 // --- runtimes: exact, as the proofs read the terms --------------------------------------------------------------------
 
@@ -161,29 +189,15 @@ export function interpretQ(m: QMachine): QRuntime {
 }
 // The same machine as generated JavaScript over bigint fractions (each value [num, den], reduced).
 export function compileQJs(m: QMachine): string {
-  const lit = (r: Rat) => `[${r.num}n, ${r.den}n]`
-  const e = (t: QE): string => {
-    switch (t.op) {
-      case 'var': return `v[${JSON.stringify(t.name)}]`
-      case 'const': return lit(q(t.q.num, t.q.den))
-      case 'add': return `A(${e(t.a)}, ${e(t.b)})`
-      case 'sub': return `S(${e(t.a)}, ${e(t.b)})`
-      case 'mul': return `M(${lit(q(t.k.num, t.k.den))}, ${e(t.a)})`
-      case 'min': return `(x => (y => C(x, y) <= 0 ? x : y)(${e(t.b)}))(${e(t.a)})`
-      case 'max': return `(x => (y => C(x, y) <= 0 ? y : x)(${e(t.b)}))(${e(t.a)})`
-      case 'if': return `(${c(t.c)} ? ${e(t.then)} : ${e(t.else)})`
-    }
-  }
-  const c = (t: QC): string => {
-    switch (t.op) {
-      case '<=': return `(C(${e(t.a)}, ${e(t.b)}) <= 0)`
-      case '<': return `(C(${e(t.a)}, ${e(t.b)}) < 0)`
-      case '=': return `(C(${e(t.a)}, ${e(t.b)}) === 0)`
-      case 'and': return `(${c(t.a)} && ${c(t.b)})`
-      case 'or': return `(${c(t.a)} || ${c(t.b)})`
-      case 'not': return `!${c(t.x)}`
-    }
-  }
+  const {printQE: e, printQC: c} = createQPrinter({
+    onVar: name => `v[${JSON.stringify(name)}]`,
+    add: (a, b) => `A(${a}, ${b})`,
+    sub: (a, b) => `S(${a}, ${b})`,
+    mul: (kLit, a) => `M(${kLit}, ${a})`,
+    min: (a, b) => `(x => (y => C(x, y) <= 0 ? x : y)(${b}))(${a})`,
+    max: (a, b) => `(x => (y => C(x, y) <= 0 ? y : x)(${b}))(${a})`,
+    cmp: (a, b) => `C(${a}, ${b})`,
+  })
   const obj = (r: Record<string, QE>) => `{${Object.entries(r).map(([n, t]) => `${JSON.stringify(n)}: ${e(t)}`).join(', ')}}`
   return `const G = (a, b) => { a = a < 0n ? -a : a; b = b < 0n ? -b : b; while (b) [a, b] = [b, a % b]; return a }
 const N = (n, d) => { if (d < 0n) { n = -n; d = -d } const g = G(n, d) || 1n; return [n / g, d / g] }
@@ -229,7 +243,7 @@ function unrolled(m: QMachine, d: number): {hyps: QC[], at: Record<string, QE>} 
 }
 // A run from the start that breaks a law, within `depth` requests: each unrolled goal decided over ℚ (exactly, so a
 // model is a run), the run replayed by the interpreter, which must break the law too.
-export function refuteQ(m: QMachine, laws: QLaw[], depth = 3, until = performance.now() + 2_000): QVerdict | undefined {
+export function refuteQ(m: QMachine, laws: QLaw[], depth = 3, until = countedSearchNow() + 2_000): QVerdict | undefined {
   const run = interpretQ(m)
   for (let d = 0; d <= depth; d++) {
     const {hyps, at} = unrolled(m, d)
@@ -249,7 +263,7 @@ export function refuteQ(m: QMachine, laws: QLaw[], depth = 3, until = performanc
 }
 // Each law by induction: its start and step goals grown by the search, the trees checked by the kernel.
 export function proveQMachine(m: QMachine, laws: QLaw[], opts: {ms?: number} = {}): QVerdict {
-  const until = performance.now() + (opts.ms ?? 20_000), trees: QProof['trees'] = {}
+  const until = countedSearchNow() + (opts.ms ?? 20_000), trees: QProof['trees'] = {}
   for (const law of laws) {
     const goals = qObligations(m, laws, law), got: Partial<{start: Tree, step: Tree}> = {}
     for (const which of ['start', 'step'] as const) {

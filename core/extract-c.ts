@@ -32,8 +32,10 @@ import type {Sorts} from './extract-print.ts'
 import type {Coverage} from './extract-check.ts'
 import {type GoOptions, type GoPkg, type GoRead, goNames, readGo, unsignedDomains} from './extract-go.ts'
 import {type GoCheckOptions, type GoEvidence, type GoLeaf, speak} from './extract-go-check.ts'
-import {type CRead, clangDump, constantsOf, flagsFor, node, readC} from './c/reader.ts'
-export {proveRule, proveSteps} from './dsl.ts'
+import {type CRead, SafetyUncoveredRefusal, clangDump, constantsOf, flagsFor, node, readC, scrubbedClangEnv} from './c/reader.ts'
+import {analyzeCSafety, replaySafety, uncheckedCSafety, type CSafetyResult} from './c/safety.ts'
+export {cSafetyArtifactOf, verifyCSafetyProof, type CSafetyArtifact, type CSafetyIssue, type CSafetyKind, type CSafetyMacroConfig, type CSafetyProofBundle, type CSafetyReplay, type CSafetyResult, type CSafetyRun, type CSafetyStatus} from './c/safety.ts'
+export {minimizeRun, minimizeRunDetailed, proveRule, proveSteps} from './dsl.ts'
 
 export type COptions = {
   // The struct (C++: the class), and the functions read as its requests (by default each non-static one whose first
@@ -60,6 +62,10 @@ export type COptions = {
   // the request's value, of its declared type, the check giving it in the copy of the file.
   cut?: string[],
   onError?: 'refuse' | 'discard', domains?: Record<string, 'nat' | 'int'>, check?: GoCheckOptions,
+  /** First-fault C safety analysis of the covered subset, with ASan/UBSan replay on broken obligations. */
+  safety?: boolean,
+  /** Optional prover search budget per safety obligation (ms, default 10000). */
+  safetySearchMs?: number,
 }
 type FS = {readFileSync: (p: string, e: string) => string, mkdtempSync: (p: string) => string, writeFileSync: (p: string, s: string) => void, rmSync: (p: string, o?: unknown) => void, mkdirSync: (p: string, o?: unknown) => void}
 type CP = {execFileSync: (f: string, a: string[], o: Record<string, unknown>) => string}
@@ -69,7 +75,7 @@ type CP = {execFileSync: (f: string, a: string[], o: Record<string, unknown>) =>
 const smallTUs = new Map<string, boolean>()
 function smallTU(file: string, flags: string[], clang: string): boolean {
   const k = `${clang} ${flags.join(' ')} ${file}`
-  if (!smallTUs.has(k)) { try { smallTUs.set(k, node<CP>('node:child_process').execFileSync(clang, ['-x', 'c++', ...flags, '-E', '-P', file], {encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'ignore']}).length < 400_000) } catch { smallTUs.set(k, false) } }
+  if (!smallTUs.has(k)) { try { smallTUs.set(k, node<CP>('node:child_process').execFileSync(clang, ['-x', 'c++', ...flags, '-E', '-P', file], {encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'ignore'], env: scrubbedClangEnv()}).length < 400_000) } catch { smallTUs.set(k, false) } }
   return smallTUs.get(k)!
 }
 export function readCFile(file: string, opts: COptions, cpp = false): {c: CRead, flags: string[]} {
@@ -82,7 +88,7 @@ export function readCFile(file: string, opts: COptions, cpp = false): {c: CRead,
     if (ok.length !== 1) throw new Refusal(file, ok.length ? `several classes write their state (${ok.map(r => r.c.entry).join(', ')}): name one (entry)` : `no class whose methods write its state${why.length ? ` (${why.join('; ')})` : ''}: name the entry`)
     return ok[0]!
   }
-  const flags0 = [...flagsFor(file, opts.compileCommands), ...(opts.flags ?? [])], flags = cpp && !flags0.some(f => f.startsWith('-std=')) ? [...flags0, '-std=c++17'] : flags0, {tu, target} = clangDump(file, flags, opts.clang ?? (cpp ? 'clang++' : 'clang'), cpp, cpp && !smallTU(file, flags, opts.clang ?? 'clang++') ? opts.entry : undefined)
+  const flags0 = [...flagsFor(file, opts.compileCommands), ...(opts.flags ?? [])], flags = cpp && !flags0.some(f => f.startsWith('-std=')) ? [...flags0, '-std=c++17'] : flags0, {tu, target} = clangDump(file, flags, opts.clang ?? (cpp ? 'clang++' : 'clang'), cpp, cpp && !smallTU(file, flags, opts.clang ?? 'clang++') ? opts.entry : undefined, !!opts.safety, opts.root)
   // (C++, its dump filtered to the class: each variable outside it the class reads, a namespace's constant, dumped too)
   if (cpp && opts.entry && !smallTU(file, flags, opts.clang ?? 'clang++')) {
     const have = new Set<string>(), want = new Map<string, string>()
@@ -103,26 +109,41 @@ export function readCFile(file: string, opts: COptions, cpp = false): {c: CRead,
   if (!opts.entry) {
     // (each struct by its tag or a typedef's name, an unnamed one's typedef too, that a function of the file takes a
     // pointer to first)
-    const firsts = new Set((tu.inner ?? []).filter(n => n.kind === 'FunctionDecl' && n.inner?.some(c => c.kind === 'CompoundStmt')).map(n => n.inner!.find(c => c.kind === 'ParmVarDecl')?.type?.qualType.replace(/\b(const|volatile|struct)\b|\*/g, '').trim()).filter((t): t is string => !!t))
+    const firsts = new Set((tu.inner ?? []).filter(n => n.kind === 'FunctionDecl' && n.inner?.some(c => c.kind === 'CompoundStmt')).flatMap(n => {
+      const p = n.inner!.find(c => c.kind === 'ParmVarDecl')
+      const qs = [p?.type?.qualType, ...(opts.safety ? [p?.type?.desugaredQualType] : [])]
+      return qs.map(q => q?.replace(/\b(const|volatile|struct)\b|\*/g, '').trim()).filter((t): t is string => !!t)
+    }))
     const typedefNames = (tu.inner ?? []).filter(n => n.kind === 'TypedefDecl' && (n.inner ?? []).some(c => /Record|Elaborated/.test(c.kind))).map(n => String(n.name))
     const names = [...new Set([...(tu.inner ?? []).filter(n => n.kind === 'RecordDecl' && n.name && n.completeDefinition).map(n => String(n.name)), ...typedefNames])].filter(n => firsts.has(n))
-    const ok = names.filter(n => { try { const c = readC(file, n, tu, target, cpp, opts.root); readGo(c.pkg, {methods: c.methods}); return true } catch (e) { if (e instanceof Refusal) return false; throw e } })
+    const safetyMethods = opts.safety ? ((opts.functions ?? opts.methods)?.map(f => f.split('/')[0]!) ?? []) : []
+    let firstRefusal: Refusal | undefined
+    const ok = names.filter(n => { try { const c = readC(file, n, tu, target, cpp, opts.root, {}, safetyMethods, [], [], opts.safety); if (!opts.safety) readGo(c.pkg, {methods: c.methods}); return true } catch (e) { if (e instanceof Refusal) { firstRefusal ??= e; return false } throw e } })
+    const finishRead = (entryName: string) => {
+      const methods = (opts.functions ?? opts.methods)?.map(f => f.split('/')[0]!)
+      const c = readC(file, entryName, tu, target, cpp, opts.root, Object.fromEntries((opts.functions ?? []).filter(f => f.includes('/')).map(f => [f.split('/')[0]!, Number(f.split('/')[1])])), methods ?? [], opts.leave ?? [], [...Object.keys(opts.answers ?? {}), ...(opts.cut ?? [])], opts.safety)
+      return {c, flags}
+    }
     // (none: the file's globals, where its functions keep the state there)
     if (!ok.length && !cpp) {
+      if (opts.safety && firstRefusal) throw firstRefusal
       const stem = file.replace(/^.*\//, '').replace(/\.[^.]*$/, '')
-      try { const r = readCFile(file, {...opts, entry: stem}, cpp); readGo(r.c.pkg, {methods: r.c.methods, ...(opts.onError ? {onError: opts.onError} : {})} as GoOptions); return r } catch (e) {
+      try { const r = opts.safety ? finishRead(stem) : readCFile(file, {...opts, entry: stem}, cpp); if (!opts.safety) readGo(r.c.pkg, {methods: r.c.methods, ...(opts.onError ? {onError: opts.onError} : {})} as GoOptions); return r } catch (e) {
         if (!(e instanceof Refusal)) throw e
         // (its globals are its state, and something in them is refused: that, not the structs)
         if (!/^no global of /.test(e.what)) throw new Refusal(e.where, `${e.what} (the file's globals read as its state, ${stem}: no struct its functions write)`)
       }
     }
     if (ok.length !== 1) throw new Refusal(file, ok.length ? `several structs written by the file's functions (${ok.join(', ')}): name one (entry)` : 'no struct the file\'s functions write: name the entry')
-    return readCFile(file, {...opts, entry: ok[0]!}, cpp)
+    return opts.safety ? finishRead(ok[0]!) : readCFile(file, {...opts, entry: ok[0]!}, cpp)
   }
-  return {c: readC(file, opts.entry, tu, target, cpp, opts.root, Object.fromEntries((opts.functions ?? []).filter(f => f.includes('/')).map(f => [f.split('/')[0]!, Number(f.split('/')[1])])), (opts.functions ?? opts.methods ?? []).map(f => f.split('/')[0]!), opts.leave ?? [], [...Object.keys(opts.answers ?? {}), ...(opts.cut ?? [])]), flags}
+  const methods = (opts.functions ?? opts.methods)?.map(f => f.split('/')[0]!)
+  const c = readC(file, opts.entry, tu, target, cpp, opts.root, Object.fromEntries((opts.functions ?? []).filter(f => f.includes('/')).map(f => [f.split('/')[0]!, Number(f.split('/')[1])])), methods ?? [], opts.leave ?? [], [...Object.keys(opts.answers ?? {}), ...(opts.cut ?? [])], opts.safety)
+  return {c, flags}
 }
-export function extractC(at: string | FileURL, given: COptions = {}, cpp = false): Extraction & {leaves?: GoLeaf[]} {
+export function extractC(at: string | FileURL, given: COptions = {}, cpp = false): Extraction & {leaves?: GoLeaf[], safety?: CSafetyResult} {
   const notes: string[] = [], file = pathOf(at), fns = given.methods ?? given.functions, opts: COptions = {...given, ...(fns ? {functions: fns} : {})}
+  if (opts.safety) return extractCSafety(file, opts, cpp)
   let read: GoRead, c: CRead, flags: string[]
   try {
     ;({c, flags} = readCFile(file, opts, cpp))
@@ -141,6 +162,60 @@ export function extractC(at: string | FileURL, given: COptions = {}, cpp = false
   const consts = {...c.consts, ...Object.fromEntries(Object.entries(found).map(([k, v]) => [k.replaceAll('::', '.'), v]))}
   const x = fromModel(read.model, `${c.entry}.${cpp ? 'cpp' : 'c'}`, {...unsignedDomains(read), ...signedDomains(c.pkg, read), ...opts.domains}, notes, (rule, sorts) => checkC(file, flags, c, read, rule, sorts, opts, cpp))
   return {...x, leaves: read.leaves, names: goNames(read), ...(Object.keys(consts).length ? {consts} : {})}
+}
+
+function extractCSafety(file: string, opts: COptions, cpp: boolean): Extraction & {safety: CSafetyResult, entry?: string} {
+  const notes = ['C safety: first-fault model over the covered C subset; proven obligations are verified by checkLaws, broken obligations are replayed under ASan/UBSan.']
+  const unchecked = (where: string, what: string, safety = uncheckedCSafety()) => ({ok: false, refusals: [{where, what}], notes, safety})
+  if (cpp) return unchecked(file, 'C safety does not cover C++')
+  if (opts.skip?.length || opts.leave?.length || opts.cut?.length || Object.keys(opts.answers ?? {}).length || Object.keys(opts.domains ?? {}).length || opts.onError === 'discard')
+    return unchecked(file, 'C safety does not accept skipped code, inferred/overridden inputs, narrowed domains, or discarded normal failures')
+  if ((opts.methods !== undefined && !opts.methods.length) || (opts.functions !== undefined && !opts.functions.length))
+    return unchecked(file, 'C safety does not accept an empty methods list')
+  if (opts.clang !== undefined)
+    return unchecked(file, 'C safety does not accept a custom compiler (clang option)')
+  if (opts.compileCommands || opts.flags?.some(f => f === '-I-' || f.startsWith('-I=') || !/^(?:-std=(?:c|gnu)(?:99|11|17|23)|-I.+|-D[A-Za-z_]\w*(?:=.*)?)$/.test(f)))
+    return unchecked(file, 'C safety does not cover custom compiler flags (except -std=c99/c11/c17/c23 or GNU modes, -I, and -D)')
+  try {
+    const path = node<{resolve: (p: string) => string}>('node:path')
+    const absFile = path.resolve(file)
+    const {c, flags} = readCFile(file, opts)
+    c.pkg.dir = absFile.replace(/\/[^/]*$/, '')
+    const read = readGo(c.pkg, {entry: c.entry, methods: opts.functions?.map(f => f.split('/')[0]!) ?? c.methods, strict: true, safety: true, ...(opts.fails ? {fails: opts.fails} : {})})
+    const coverage = {coveredFunctions: read.methods.map(m => m.name), ...(c.helpers?.length ? {coveredHelpers: c.helpers} : {}), ...(c.macroConfig ? {macroConfig: c.macroConfig} : {})}
+    if (!read.safety) return unchecked(file, 'the C safety backend did not provide defined-prefix coverage', uncheckedCSafety([], coverage))
+    if (!read.safety.sites.length) return unchecked(file, 'the C safety backend reported no covered sites', uncheckedCSafety([], coverage))
+    const clang = c.macroConfig?.compilerPath ?? 'clang'
+    let cachedHarness: string | undefined
+    const replay = (run: import('./c/safety.ts').CSafetyRun, site: import('./c/safety.ts').CSafetySite) => {
+      cachedHarness ??= harnessC(absFile, c, read, opts, false)
+      return replaySafety({
+        flags, harness: cachedHarness, clang, strictFlex: strictFlex(clang),
+        methods: read.methods, choices: read.methods.map(m => m.name),
+        ctor: (read.ctor ?? []).map(p => p.name), ttab: c.pkg.ttab,
+      }, run, site)
+    }
+    const safety = analyzeCSafety(read, c, read.safety.sites, {...unsignedDomains(read), ...signedDomains(c.pkg, read)}, {replay, ...(opts.safetySearchMs !== undefined ? {searchMs: opts.safetySearchMs} : {})})
+    c.verifySnapshotUnchanged?.()
+    if (safety.status === 'unchecked') return unchecked(file, 'the C safety model could not be checked', safety)
+    const refusals = safety.issues.filter(site => site.status !== 'proven').map(site => ({
+      where: site.where,
+      what: site.status === 'broken'
+        ? `C ${site.kind} fault confirmed by ASan/UBSan: ${site.replay?.reports[0] ?? 'sanitizer diagnostic'}`
+        : `absence of a first C ${site.kind} fault was not proved${site.why ? ` (${site.why})` : ''}`,
+    }))
+    return {ok: safety.status === 'proven', safety, entry: c.entry, refusals, notes}
+  } catch (e) {
+    if (e instanceof SafetyUncoveredRefusal) {
+      return unchecked(e.where, e.what, uncheckedCSafety([], {
+        coveredFunctions: e.coveredFunctions,
+        uncheckedFunctions: e.uncheckedFunctions,
+        ...(e.macroConfig ? {macroConfig: e.macroConfig} : {}),
+      }))
+    }
+    if (e instanceof Refusal) return unchecked(e.where, e.what)
+    return unchecked(file, 'the C safety reader or prover could not complete')
+  }
 }
 
 // A signed field (and a signed result) is an integer, never inferred a natural: its range law reads below 0.
@@ -190,6 +265,27 @@ export function harnessC(file: string, c: CRead, read: GoRead, opts: COptions, c
       set.push(`if ((v = gdp_key(st, ${k}))) { for (int i = 0; i < ${n}; i++) { const char *e = gdp_idx(v, i); if (!e) return "${l.name}: not ${n} items"; ${T(et).k === 'int' ? intIn(`${a}[i]`, 'e', et, `return "${l.name}: an item outside its type"`) : `${a}[i] = !strncmp(e, "true", 4);`} } if (gdp_idx(v, ${n})) return "${l.name}: not ${n} items"; }`)
     } else if (l.kind === 'bool') { get.push(`gdp_putf("%s\\"%s\\":%s", sep, ${k}, ${a} ? "true" : "false"); sep = ",";`); set.push(`if ((v = gdp_key(st, ${k}))) { if (!strncmp(v, "true", 4)) ${a} = ${T(l.t).nullflag ? '(void *)1' : '1'}; else if (!strncmp(v, "false", 5)) ${a} = 0; else return "${l.name}: not a boolean"; }`) }
   }
+  // Independently observe original native field paths, never symbolic Snap names.
+  type NativeNode = {children: Map<string, NativeNode>, leaf?: typeof read.leaves[number]}
+  const nativeTree: NativeNode = {children: new Map()}
+  for (const leaf of read.leaves) if (['int', 'bool', 'list'].includes(leaf.kind)) {
+    let node = nativeTree
+    for (const f of leaf.path) { if (!node.children.has(f)) node.children.set(f, {children: new Map()}); node = node.children.get(f)! }
+    node.leaf = leaf
+  }
+  const emit = (s: string) => `gdp_putf("%s", ${q(s)});`
+  const nativeInt = (a: string, t: number) => T(t).signed === false ? `gdp_putf("%llu", (unsigned long long)(${a}));` : `gdp_putf("%lld", (long long)(${a}));`
+  const nativeNode = (node: NativeNode, path: string[]): string => {
+    const a = path.length ? acc(path) : '(*o)', l = node.leaf
+    if (l?.kind === 'int') return nativeInt(a, l.t)
+    if (l?.kind === 'bool') return T(l.t).nullflag ? `if (${a}) gdp_native_bad = "unsupported native pointer field"; gdp_putf("null");` : `gdp_putf("%s", ${a} ? "true" : "false");`
+    if (l?.kind === 'list') {
+      const t = T(l.t), et = T(t.elem!)
+      return `${emit('{"kind":"array","id":"')} gdp_putf("%llu", gdp_native_id((const void *)&${a}, ${q(`array:${path.join('.')}`)})); ${emit('","items":[')} for (int ni = 0; ni < ${t.len!}; ni++) { if (ni) gdp_putf(","); ${et.k === 'int' ? nativeInt(`${a}[ni]`, t.elem!) : `gdp_putf("%s", ${a}[ni] ? "true" : "false");`} } ${emit(']}')}`
+    }
+    return `${emit('{"kind":"object","id":"')} gdp_putf("%llu", gdp_native_id((const void *)&${a}, ${q(`object:${path.join('.')}`)})); ${emit('","items":[')} ${[...node.children].map(([f, child], i) => `${emit(`${i ? ',' : ''}[${q(f)},`)} ${nativeNode(child, [...path, f])} ${emit(']')}`).join(' ')} ${emit(']}')}`
+  }
+  const nativeState = nativeNode(nativeTree, [])
   const frames = read.leaves.filter(l => l.kind === 'frame' && !T(l.t).mutex)
   // (a field left out that points to an object other code owns, a buffer: a zeroed one of its own, as the code's setup
   // would give)
@@ -221,6 +317,16 @@ export function harnessC(file: string, c: CRead, read: GoRead, opts: COptions, c
         push(byValue || t.go?.trim().endsWith('&') ? `a${i}` : `&a${i}`)
       } else lines.push(`return "an argument the harness can't make";`)
     })
+    const nativeArgs = meth.params.map((pa, i) => {
+      const t = T(pa.t), a = `a${i}`
+      const scalar = (v: string, ty: number) => T(ty).k === 'int' ? nativeInt(v, ty) : T(ty).k === 'bool' ? `gdp_putf("%s", ${v} ? "true" : "false");` : 'gdp_native_bad = "unsupported native parameter type"; gdp_putf("null");'
+      const body = pa.arg.k === 'input' ? scalar(a, pa.t) : pa.arg.k === 'rec'
+        ? `${emit('{"kind":"object","id":"')} gdp_putf("%llu", ++gdp_native_next); ${emit('","items":[')} ${(t.k === 'ptr' && T(t.elem!).box ? [['value', T(t.elem!).fields![0]!.t, a] as const] : pa.arg.fields.map(([f]) => { const st = t.k === 'ptr' ? T(t.elem!) : t; return [f, st.fields!.find(g => g.name === f)!.t, `${a}.${f}`] as const })).map(([f, ft, v], j) => `${emit(`${j ? ',' : ''}[${q(f)},`)} ${scalar(v, ft)} ${emit(']')}`).join(' ')} ${emit(']}')}`
+        : 'gdp_native_bad = "unsupported native parameter shape"; gdp_putf("null");'
+      return `${emit(`${i ? ',' : ''}[${q(pa.name)},`)} ${body} ${emit(']')}`
+    }).join(' ')
+    // These are the converted native locals BEFORE invocation/reassignment.
+    const bindings = `${emit(',"nativeBindings":{"snapshot":{"version":1,"root":{"kind":"object","id":"')} gdp_putf("%llu", ++gdp_native_next); ${emit('","items":[')} ${nativeArgs} ${emit(']}}')} if (gdp_native_bad) { ${emit(',"error":"')} gdp_putf("%s", gdp_native_bad); ${emit('"')} } ${emit('}')}`
     const rt = meth.results[0], fails = opts.fails?.[meth.name]?.trim()
     const callee = G ? `${meth.name}(${args.slice(1).join(', ')})` : cpp ? `o->${meth.name}(${args.slice(1).join(', ')})` : `${meth.name}(${args.join(', ')})`
     const invoke = rt === undefined ? `${callee};` : `${cpp ? 'auto' : T(rt).go} r0 = ${callee}; gdp_has = 1; ${T(rt).k === 'int' ? `gdp_outv = ${T(rt).signed === false ? '(long long)' : ''}r0; gdp_outu = ${T(rt).signed === false ? 1 : 0};` : 'gdp_outb = r0; gdp_isb = 1;'}`
@@ -228,7 +334,7 @@ export function harnessC(file: string, c: CRead, read: GoRead, opts: COptions, c
     // (with out-parameters, the result is a record: the value returned and what each holds)
     const rec = outs.length ? `gdp_rec = 1; gdp_putf(",\\"out\\":{"); ${[...(rt !== undefined ? [['result', 'r0', rt] as [string, string, number]] : []), ...outs].map(([n, v, et], j) => `gdp_putf("${j ? ',' : ''}\\"${n}\\":"); ${T(et).k === 'int' ? `gdp_putf(${T(et).signed === false ? '"%llu", (unsigned long long)' : '"%lld", (long long)'}(${v}))` : `gdp_putf("%s", ${v} ? "true" : "false")`};`).join(' ')} gdp_putf("},\\"hasOut\\":true");` : ''
     const load = G ? `gdp_load(o); ${given.map(([n, a]) => `memcpy((void *)&${n}, (const void *)&${a}, sizeof ${n});`).join(' ')}\n    ` : ''
-    return `if (!strcmp(m, ${q(meth.name)})) {\n    ${lines.join('\n    ')}\n    memcpy(gdp_pre, (void *)o, sizeof(gdp_T));\n    ${load}int sg = sigsetjmp(gdp_jb, 1);\n    if (!sg) { gdp_armed = 1; gdp_watch(1); ${cpp ? 'try { ' : ''}${invoke} ${failed} gdp_watch(0); gdp_armed = 0; ${rec}${cpp ? ' } catch (...) { gdp_watch(0); gdp_armed = 0; gdp_sig = SIGUSR2; }' : ''} } else { gdp_watch(0); gdp_sig = sg; }\n    ${G ? 'gdp_store(o);\n    ' : ''}return gdp_after(o);\n  }`
+    return `if (!strcmp(m, ${q(meth.name)})) {\n    ${lines.join('\n    ')}\n    ${bindings}\n    memcpy(gdp_pre, (void *)o, sizeof(gdp_T));\n    ${load}int sg = sigsetjmp(gdp_jb, 1);\n    if (!sg) { gdp_armed = 1; gdp_watch(1); ${cpp ? 'try { ' : ''}${invoke} ${failed} gdp_watch(0); gdp_armed = 0; ${rec}${cpp ? ' } catch (...) { gdp_watch(0); gdp_armed = 0; gdp_sig = SIGUSR2; }' : ''} } else { gdp_watch(0); gdp_sig = sg; }\n    ${G ? 'gdp_store(o);\n    ' : ''}return gdp_after(o);\n  }`
   })
   const frameLines = frames.map(l => { const e = acc(l.path); return `if (memcmp((char *)&${e}, (char *)gdp_pre + ((char *)&${e} - (char *)o), sizeof ${e})) return ${q(l.path.join('.'))};` })
   // The object, made as the code makes it: C's zeroed; C++'s constructed (in zeroed memory) with the rule's parameters.
@@ -243,10 +349,17 @@ ${read.answers?.length ? `// The stub point of an answered call, by the callee's
 // request's input for it, 0 where it is none.
 #include <stdlib.h>
 static const char *gdp_answers;
+static unsigned long long gdp_invocation, gdp_answer_values[${read.answers.length}];
+static unsigned char gdp_answer_seen[${read.answers.length}], gdp_answer_signed[${read.answers.length}];
+static unsigned long long gdp_note_answer(unsigned index, unsigned long long value, int is_signed) {
+  gdp_answer_seen[index] = 1; gdp_answer_values[index] = value; gdp_answer_signed[index] = is_signed;
+  return value;
+}
 static const char *gdp_key(const char *p, const char *k);
 static long long gdp_answer(const char *name) {
   const char *a = gdp_answers ? gdp_key(gdp_answers, name) : 0, *v = a ? gdp_key(a, "in") : 0;
   if (!v) return 0;
+  if (*v == 't') return 1;
   if (*v == '"') v++;
   return strtoll(v, 0, 10);
 }
@@ -273,9 +386,22 @@ static unsigned char gdp_pre[sizeof(gdp_T)];
 ${robs.length ? `template <typename Tag, auto M> struct gdp_rob { friend auto gdp_ptr(Tag) { return M; } };\n${robs.map((k, i) => `struct gdp_tag${i} { friend auto gdp_ptr(gdp_tag${i}); };\ntemplate struct gdp_rob<gdp_tag${i}, ${k}>;`).join('\n')}` : ''}
 static char *gdp_buf; static size_t gdp_n, gdp_cap;
 static void gdp_putf(const char *f, ...) {
-  va_list ap; va_start(ap, f); char tmp[512]; int k = vsnprintf(tmp, sizeof tmp, f, ap); va_end(ap);
-  if (gdp_n + k + 1 > gdp_cap) { gdp_cap = (gdp_n + k + 1) * 2; gdp_buf = (char *)realloc(gdp_buf, gdp_cap); }
-  memcpy(gdp_buf + gdp_n, tmp, k + 1); gdp_n += k;
+  va_list ap, copy; va_start(ap, f); va_copy(copy, ap); int k = vsnprintf(0, 0, f, copy); va_end(copy);
+  if (k < 0 || gdp_n > (size_t)-1 - (size_t)k - 1) abort();
+  size_t need = gdp_n + (size_t)k + 1;
+  if (need > gdp_cap) { gdp_cap = need <= (size_t)-1 / 2 ? need * 2 : need; char *next = (char *)realloc(gdp_buf, gdp_cap); if (!next) abort(); gdp_buf = next; }
+  vsnprintf(gdp_buf + gdp_n, gdp_cap - gdp_n, f, ap); va_end(ap); gdp_n += (size_t)k;
+}
+// Stable identities for original native storage and typed field views.
+static unsigned long long gdp_native_next;
+static const char *gdp_native_bad;
+struct gdp_native_ident { const void *address; const char *view; unsigned long long id; };
+static struct gdp_native_ident *gdp_native_ids; static size_t gdp_native_count;
+static unsigned long long gdp_native_id(const void *address, const char *view) {
+  for (size_t i = 0; i < gdp_native_count; i++) if (gdp_native_ids[i].address == address && !strcmp(gdp_native_ids[i].view, view)) return gdp_native_ids[i].id;
+  if (gdp_native_count >= 100000) { gdp_native_bad = "native identity bound exceeded"; return 1; }
+  gdp_native_ids = (struct gdp_native_ident *)realloc(gdp_native_ids, (gdp_native_count + 1) * sizeof *gdp_native_ids);
+  struct gdp_native_ident *entry = &gdp_native_ids[gdp_native_count++]; entry->address = address; entry->view = view; entry->id = ++gdp_native_next; return entry->id;
 }
 static const char *gdp_ws(const char *p) { while (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; return p; }
 static const char *gdp_skip(const char *p) {
@@ -316,6 +442,12 @@ static void gdp_get(gdp_T *o) {
   ${get.join('\n  ')}
   gdp_putf("}");
 }
+static void gdp_native(gdp_T *o) {
+  gdp_native_bad = 0;
+  ${emit('{"snapshot":{"version":1,"root":')} ${nativeState} ${emit('}')}
+  if (gdp_native_bad) { ${emit(',"error":"')} gdp_putf("%s", gdp_native_bad); ${emit('"')} }
+  ${emit('}')}
+}
 static const char *gdp_set(gdp_T *o, const char *st) {
   const char *v; (void)v; (void)o; (void)st;
   ${set.join('\n  ')}
@@ -335,6 +467,14 @@ static const char *gdp_frame(gdp_T *o) {
 static const char *gdp_extern;
 ${cpp ? 'extern "C" ' : ''}void gdp_extern_called(const char *n) { gdp_extern = n; if (gdp_armed) { gdp_armed = 0; siglongjmp(gdp_jb, SIGUSR1); } abort(); }
 static const char *gdp_after(gdp_T *o) {
+  ${read.answers?.length ? `${emit(',"nativeObservations":{"invocation":')} gdp_putf("%llu", gdp_invocation); ${emit(',"calls":{')}
+  int seen = 0;
+  ${read.answers.map((a, i) => {
+    const bool = /^bool\b/.test(a.sort)
+    if (!bool && !a.range) return ''
+    return `if (gdp_answer_seen[${i}]) { if (seen++) gdp_putf(","); ${emit(`${q(a.key)}:{"kind":"returned","value":`)} ${bool ? `gdp_putf("%s", gdp_answer_values[${i}] ? "true" : "false");` : `if (gdp_answer_signed[${i}]) gdp_putf("%lld", (long long)gdp_answer_values[${i}]); else gdp_putf("%llu", gdp_answer_values[${i}]);`} gdp_putf("}"); }`
+  }).join('\n  ')}
+  gdp_putf("}}");` : ''}
   const char *f = gdp_frame(o);
   if (f) { gdp_putf(",\\"frame\\":\\"%s\\"", f); }
   if (gdp_sig) gdp_putf(",\\"panic\\":\\"%s\\"", gdp_sig == SIGABRT ? "SIGABRT (abort, or an assertion failing)" : gdp_sig == SIGTRAP || gdp_sig == SIGILL ? "undefined behavior (the sanitizer's trap)" : gdp_sig == SIGUSR1 ? "another file's function called" : gdp_sig == SIGUSR2 ? "an exception thrown" : gdp_sig == SIGALRM ? "the code didn't return (an endless loop)" : "a signal");
@@ -347,7 +487,8 @@ static const char *gdp_after(gdp_T *o) {
 ${make}
 static const char *gdp_call(gdp_T *o, const char *m, const char *a) {
   const char *v; (void)v; (void)a;
-  gdp_sig = gdp_err = gdp_has = gdp_outu = gdp_isb = gdp_rec = 0; gdp_outv = 0;
+  gdp_sig = gdp_err = gdp_has = gdp_outu = gdp_isb = gdp_rec = 0; gdp_outv = 0; gdp_native_bad = 0;
+  ${read.answers?.length ? '++gdp_invocation; memset(gdp_answer_seen, 0, sizeof gdp_answer_seen);' : ''}
   ${calls.join('\n  ')}
   return "no such function";
 }
@@ -369,7 +510,9 @@ int main(int argc, char **argv) {
     const char *op = gdp_key(line, "op"), *id = gdp_key(line, "id");
     long long k = 0; unsigned long long ku; if (id) gdp_int(id, 64, 1, &k, &ku);
     gdp_n = 0;
-    if (op && !strncmp(op, "\\"new\\"", 5)) { const char *bad = 0; gdp_T *o = gdp_make(line, &bad); if (!o) gdp_putf("{\\"bad\\":\\"%s\\"}", bad); else { objs = (gdp_T **)realloc(objs, ++nobj * sizeof *objs); objs[nobj - 1] = o; gdp_putf("{\\"id\\":%zu}", nobj); } }
+    if (op && !strncmp(op + 1, "hello", 5) && op[6] == '"') { ${emit(JSON.stringify({nativeSnapshot: 1, nativeBindings: 1, nativeEquality: 'scalar', ...(read.answers?.length ? {nativeObservations: 1} : {})}))} }
+    else if (op && !strncmp(op + 1, "native", 6) && op[7] == '"') { gdp_native(objs[k - 1]); }
+    else if (op && !strncmp(op, "\\"new\\"", 5)) { const char *bad = 0; gdp_T *o = gdp_make(line, &bad); if (!o) gdp_putf("{\\"bad\\":\\"%s\\"}", bad); else { objs = (gdp_T **)realloc(objs, ++nobj * sizeof *objs); objs[nobj - 1] = o; gdp_putf("{\\"id\\":%zu}", nobj); } }
     else if (op && !strncmp(op, "\\"at\\"", 4)) {
       const char *bad = 0; gdp_T *o = gdp_make(line, &bad); const char *st = gdp_key(line, "state");
       if (o) bad = st ? gdp_set(o, st) : "no state";
@@ -396,7 +539,7 @@ int main(int argc, char **argv) {
 // (a fixed array last in a struct is still of its length, its index checked: clang 15 and later)
 const flexOK = new Map<string, boolean>()
 function strictFlex(clang: string): string[] {
-  if (!flexOK.has(clang)) { try { node<CP>('node:child_process').execFileSync(clang, ['-fstrict-flex-arrays=3', '-x', 'c', '-fsyntax-only', '/dev/null'], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}); flexOK.set(clang, true) } catch { flexOK.set(clang, false) } }
+  if (!flexOK.has(clang)) { try { node<CP>('node:child_process').execFileSync(clang, ['-fstrict-flex-arrays=3', '-x', 'c', '-fsyntax-only', '/dev/null'], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: scrubbedClangEnv()}); flexOK.set(clang, true) } catch { flexOK.set(clang, false) } }
   return flexOK.get(clang) ? ['-fstrict-flex-arrays=3'] : []
 }
 // A demangled C++ function's own name: `void events::send<A, B>(unsigned int, ...)` is send, `A::f(int) const` f.
@@ -414,7 +557,7 @@ export function checkC(file: string, flags: string[], c: CRead, read: GoRead, r:
   const fs = node<FS>('node:fs'), cp = node<CP>('node:child_process'), os = node<{tmpdir: () => string, platform: () => string}>('node:os'), path = node<{resolve: (p: string) => string}>('node:path')
   const work = fs.mkdtempSync(`${os.tmpdir()}/gdp-ccheck-`), b0 = performance.now()
   // (each answered call rewritten to the harness's answer in a copy of the file, its own includes found beside it)
-  const copy = stubbed(read as never, f => fs.readFileSync(`${path.resolve(file).replace(/[^/]*$/, '')}${f}`, 'utf8'), a => `((${a.ty})gdp_answer(${JSON.stringify(a.key)}))`)
+  const copy = stubbed(read as never, f => fs.readFileSync(`${path.resolve(file).replace(/[^/]*$/, '')}${f}`, 'utf8'), (a, i) => `((${a.ty})gdp_note_answer(${i}, (unsigned long long)((${a.ty})gdp_answer(${JSON.stringify(a.key)})), (${a.ty})-1 < (${a.ty})0))`)
   for (const [f, t] of copy) fs.writeFileSync(`${work}/${f}`, t)
   const code = harnessC(copy.size ? `${work}/${path.resolve(file).split('/').pop()}` : path.resolve(file), c, read, opts, cpp)
   if (copy.size) flags = [...flags, '-iquote', path.resolve(file).replace(/\/[^/]*$/, '')]
@@ -428,7 +571,7 @@ export function checkC(file: string, flags: string[], c: CRead, read: GoRead, r:
     // code's failure where the rule took the step, a difference), but those left out (skip, stated or inferred: they
     // change nothing the rule keeps, and nothing reads their value), which do nothing.
     const clang = opts.clang ?? (cpp ? 'clang++' : 'clang'), stubs = `${work}/gdp_stubs.c`
-    const run = (cc: string, args: string[]) => cp.execFileSync(cc, args, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26, timeout: compileLimit(), killSignal: 'SIGKILL'})
+    const run = (cc: string, args: string[]) => cp.execFileSync(cc, args, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26, timeout: compileLimit(), killSignal: 'SIGKILL', env: scrubbedClangEnv()})
     // (the stubs are C, compiled apart: the project's flags, a C++ -std among them, are the harness's)
     const link = (more: string[]) => { for (const m of more) run(clang.replace(/\+\+$/, ''), ['-w', '-c', '-x', 'c', m, '-o', `${m}.o`]); return run(clang, [...(cpp ? ['-x', 'c++'] : []), ...flags, '-w', '-O0', '-fsanitize=undefined', '-fsanitize-trap=undefined', '-fno-sanitize=vptr,function', ...strictFlex(clang), h, ...(more.length ? ['-x', 'none', ...more.map(m => `${m}.o`)] : []), '-o', `${work}/harness`]) }
     const why = (x: unknown) => String((x as {stderr?: string}).stderr ?? (x as Error).message)
@@ -463,7 +606,7 @@ export function checkC(file: string, flags: string[], c: CRead, read: GoRead, r:
     try { cp.execFileSync(`${work}/harness`, ['--probe'], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000}) }
     catch (x) { return {...empty, mismatch: `the check's harness doesn't start: ${why(x).split('\n').filter(Boolean).slice(0, 3).join(' | ')}`} }
     const buildMs = Math.round(performance.now() - b0), none = (): Coverage => ({arms: 0, hit: 0, missed: []})
-    return {...speak(work, `${work}/harness`, (globalThis as {process?: {env?: Record<string, string>}}).process?.env, c.pkg, read, r, sorts, opts.check ?? {}, none), buildMs}
+    return Object.assign(speak(work, `${work}/harness`, (globalThis as {process?: {env?: Record<string, string>}}).process?.env, c.pkg, read, r, sorts, opts.check ?? {}, none), {buildMs})
   } finally {
     try { fs.rmSync(work, {recursive: true, force: true}) } catch { /* gone */ }
   }

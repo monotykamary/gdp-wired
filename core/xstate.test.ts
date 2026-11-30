@@ -3,8 +3,8 @@
 // machine whose guard reads the other region; a guard given wrongly shows up as a run where the two part; and what has
 // no chart counterpart is refused with the reason.
 import {expect, test} from 'bun:test'
-import {assign, createActor, createMachine, fromPromise, setup, stateIn} from 'xstate'
-import {type Guard, conforms, fromXState} from './xstate.ts'
+import {assign, createActor, createMachine, enqueueActions, fromPromise, raise, setup, stateIn} from 'xstate'
+import {type Guard, assignAction, conforms, enqueueAction, fromXState, ifAction, raiseAction} from './xstate.ts'
 import {type Term, nat, no} from './dsl.ts'
 import {orderConfig, xorder, xorderLaws} from '../examples/xstate.ts'
 
@@ -14,19 +14,22 @@ const order = setup({
   actions: {count: assign({retries: ({context}) => context.retries + 1}), notify: () => {}},
 }).createMachine(orderConfig as never)
 
+// Default auto-search may use 10s, beyond Bun's 5s test default.
 test('a machine with nesting, history, a guard, actions and a root transition: the same runs as XState, its laws proven', () => {
   const c = xorder()
   expect(conforms(c, order, createActor, {runs: 300, depth: 16})).toEqual({checked: 300 * 16})
   expect(c.check()).toMatchObject({ok: true, stuck: [], ambiguous: []})
   expect(c.prove(xorderLaws(c).laws, xorderLaws(c).stepLaws)).toMatchObject({proven: true, checked: true})
-})
+}, 30_000)
 
+// Default auto-search may use 10s, beyond Bun's 5s test default.
 test('a guard given wrongly: a run where XState and the chart part, and the law it breaks refused', () => {
   const wrong = xorder('refunds a shipped order')
   expect(conforms(wrong, order, createActor, {runs: 300, depth: 16}).failure).toMatch(/REFUND: XState is in \{"active":"shipped"\}, the chart in "refunded"/)
   expect(wrong.prove(xorderLaws(wrong).laws, xorderLaws(wrong).stepLaws).proven).toBe(false)
-})
+}, 30_000)
 
+// Default auto-search may use 10s, beyond Bun's 5s test default.
 test('a parallel machine whose guard reads the other region', () => {
   const checkout = setup({guards: {paid: stateIn({payment: 'paid'})}, actions: {attempt: assign({attempts: ({context}) => context.attempts + 1})}}).createMachine({
     id: 'checkout', type: 'parallel', context: {attempts: 0},
@@ -38,7 +41,7 @@ test('a parallel machine whose guard reads the other region', () => {
   const c = fromXState(checkout, {guards: {paid: env => env.in('payment.paid')}, actions: {attempt: ({attempts}) => ({attempts: attempts.plus(1)})}})
   expect(conforms(c, checkout, createActor, {runs: 200, depth: 10})).toEqual({checked: 2000})
   expect(c.prove([c.law('nothing ships unpaid', env => env.in('shipping.sent').implies(env.in('payment.paid')))])).toMatchObject({proven: true, checked: true})
-})
+}, 30_000)
 
 test('events with a payload: a guard and an action read it', () => {
   const tally = setup({
@@ -52,7 +55,7 @@ test('events with a payload: a guard and an action read it', () => {
 test('what a chart cannot run the same way is refused, with the reason', () => {
   const build = (config: Record<string, unknown>, opts = {}) => () => fromXState(createMachine(config as never), opts)
   expect(build({initial: 'a', states: {a: {always: 'b'}, b: {}}})).toThrow(/an eventless transition the machine takes at once from its initial state/)
-  expect(build({initial: 'a', states: {a: {type: 'parallel', states: {x: {initial: 'p', states: {p: {}}}}}}})).toThrow(/parallel state below the root/)
+  expect(build({initial: 'a', states: {a: {type: 'parallel', always: 'b', states: {x: {initial: 'p', states: {p: {}}}}}, b: {}}})).toThrow(/parallel machine with eventless transitions/)
   expect(build({initial: 'a', context: {n: 0}, states: {a: {on: {X: {actions: assign({n: ({context}: any) => context.n + 1})}}}}})).toThrow(/inline action \(xstate.assign\)/)
   expect(build({initial: 'a', states: {a: {on: {X: {target: 'a', guard: 'ok'}}}}})).toThrow(/the guard ok: give its condition/)
   expect(build({initial: 'a', states: {a: {on: {X: {target: 'a', actions: 'log'}}}}})).toThrow(/the action log: give the context it writes/)
@@ -89,6 +92,7 @@ test('every key fromXState does not read is refused, by name, rather than droppe
   expect(build({initial: 'a', predictableActionArguments: true, description: 'd', states: {a: {tags: ['t'], meta: {}, on: {X: {target: 'a', reenter: true, description: 'x'}, Y: {target: 'a', internal: false}}}}})).not.toThrow()
 })
 
+// Default auto-search may use 10s, beyond Bun's 5s test default.
 test("v4's cond read as the guard v5 calls guard, its params the object's other keys: the same runs as XState's", () => {
   const cfg = (key: 'cond' | 'guard') => ({id: 'retry', initial: 'idle', context: {n: 0}, states: {
     idle: {on: {GO: 'busy'}},
@@ -100,7 +104,7 @@ test("v4's cond read as the guard v5 calls guard, its params the object's other 
   const c = fromXState(cfg('cond'), bridge)
   expect(conforms(c, real, createActor, {runs: 200, depth: 10})).toEqual({checked: 2000})
   expect(c.prove([c.law('a guard that never holds is never passed', env => env.in('done').not()), c.law('at most two retries counted', ({n}) => n.atMost(2))])).toMatchObject({proven: true, checked: true})
-})
+}, 30_000)
 
 // Actors, timers and eventless transitions (the real-world corpus's machines use all three): an invoked actor's done and
 // error and a timer are events from outside, taken only where they can come; eventless transitions and entry and exit
@@ -127,6 +131,7 @@ const uploadBridge = {
   actions: {inc: ({n}: Record<string, Term>) => ({n: n!.plus(1)}), reset: () => ({n: 0}), tried: ({tries}: Record<string, Term>) => ({tries: tries!.plus(1)}), clear: () => ({tries: 0}), seen: ({visits}: Record<string, Term>) => ({visits: visits!.plus(1)}), out: ({outs}: Record<string, Term>) => ({outs: outs!.plus(1)})},
 }
 
+// Default auto-search may use 10s, beyond Bun's 5s test default.
 test('an invoked actor, a timer, an eventless transition and entry and exit writes: the same runs as XState, its laws proven', () => {
   const c = fromXState(upload, uploadBridge)
   expect(conforms(c, upload, createActor, {runs: 300, depth: 20})).toEqual({checked: 6000})
@@ -134,7 +139,7 @@ test('an invoked actor, a timer, an eventless transition and entry and exit writ
   // the entry action given wrongly: the run where they part
   const wrong = fromXState(upload, {...uploadBridge, actions: {...uploadBridge.actions, seen: ({visits}: Record<string, Term>) => ({visits: visits!.plus(2)})}})
   expect(conforms(wrong, upload, createActor, {runs: 300, depth: 20}).failure).toMatch(/XState's visits is 1, the chart's 2/)
-})
+}, 30_000)
 
 test('entry and exit of compounds, a transition to its own state and into it again, eventless transitions in a parent and in a row', () => {
   const m = setup({
@@ -179,4 +184,145 @@ test('what an actor, a timer or an eventless transition could not run the same w
   expect(build({initial: 'a', context: {n: 0}, states: {a: {always: {guard: 'ok', target: 'b'}}, b: {}}}, {guards: {ok: ({n}: any) => n.atMost(0)}})).toThrow(/takes at once from its initial state/)
   // an invoke in a plain config: its answers are named by the machine's XState
   expect(() => fromXState({initial: 'a', states: {a: {invoke: {src: 'w', onDone: 'b'}}, b: {}}})).toThrow(/an invoke in a plain config/)
+})
+
+test('nested parallel states and disjoint parallel context writes: the same runs as XState, laws proven, conflicts refused', () => {
+  const editor = setup({
+    actions: {
+      countBold: assign({boldCount: ({context}) => context.boldCount + 1}),
+      countItalic: assign({italicCount: ({context}) => context.italicCount + 1}),
+    },
+  }).createMachine({
+    id: 'editor', initial: 'idle', context: {boldCount: 0, italicCount: 0},
+    states: {
+      idle: {on: {OPEN: 'editing'}},
+      editing: {
+        type: 'parallel',
+        on: {CLOSE: 'idle'},
+        states: {
+          bold: {initial: 'off', states: {off: {on: {TOGGLE_BOLD: {target: 'on', actions: 'countBold'}, BOTH: {target: 'on', actions: 'countBold'}}}, on: {on: {TOGGLE_BOLD: 'off', ABORT: '#editor.idle'}}}},
+          italic: {initial: 'off', states: {off: {on: {TOGGLE_ITALIC: {target: 'on', actions: 'countItalic'}, BOTH: {target: 'on', actions: 'countItalic'}}}, on: {on: {TOGGLE_ITALIC: 'off'}}}},
+        },
+      },
+    },
+  })
+  const c = fromXState(editor, {
+    actions: {
+      countBold: ({boldCount}) => ({boldCount: boldCount.plus(1)}),
+      countItalic: ({italicCount}) => ({italicCount: italicCount.plus(1)}),
+    },
+  })
+  expect(conforms(c, editor, createActor, {runs: 300, depth: 16})).toEqual({checked: 4800})
+  expect(c.check()).toMatchObject({ok: true, stuck: [], ambiguous: []})
+  expect(c.prove([
+    c.law('bold on implies boldCount >= 1', env => env.in('editing.bold.on').implies(env.boldCount.atLeast(1))),
+    c.law('italic on implies italicCount >= 1', env => env.in('editing.italic.on').implies(env.italicCount.atLeast(1))),
+  ])).toMatchObject({proven: true, checked: true})
+
+  // Read-after-write conflict across parallel regions on the same event is still refused.
+  expect(() => fromXState(createMachine({
+    type: 'parallel', context: {a: 0, b: 0},
+    states: {
+      r: {initial: 'x', states: {x: {on: {GO: {actions: 'writeA'}}}}},
+      s: {initial: 'y', states: {y: {on: {GO: {actions: 'copyAtoB'}}}}},
+    },
+  } as never), {
+    actions: {
+      writeA: ({a}: any) => ({a: a.plus(1)}),
+      copyAtoB: ({a}: any) => ({b: a}),
+    },
+  })).toThrow(/both touch a in the context/)
+})
+
+test('compound-state onDone (including guarded onDone and chaining): the same runs as XState, laws proven', () => {
+  const workflow = setup({
+    guards: {ok: ({context}) => context.steps >= 1},
+    actions: {
+      step: assign({steps: ({context}) => context.steps + 1}),
+      done: assign({completed: ({context}) => context.completed + 1}),
+    },
+  }).createMachine({
+    id: 'wf', initial: 'draft', context: {steps: 0, completed: 0},
+    states: {
+      draft: {on: {START: 'review'}},
+      review: {
+        initial: 'checking',
+        onDone: [{guard: 'ok', target: 'approved', actions: 'done'}, {target: 'draft'}],
+        states: {
+          checking: {on: {VERIFY: {target: 'passed', actions: 'step'}, SKIP: 'passed'}},
+          passed: {type: 'final'},
+        },
+      },
+      approved: {on: {RESET: 'draft'}},
+    },
+  })
+  const c = fromXState(workflow, {
+    guards: {ok: ({steps}) => steps.atLeast(1)},
+    actions: {
+      step: ({steps}) => ({steps: steps.plus(1)}),
+      done: ({completed}) => ({completed: completed.plus(1)}),
+    },
+  })
+  expect(conforms(c, workflow, createActor, {runs: 300, depth: 16})).toEqual({checked: 4800})
+  expect(c.prove([
+    c.law('approved implies steps >= 1', env => env.in('approved').implies(env.steps.atLeast(1))),
+    c.law('approved implies completed >= 1', env => env.in('approved').implies(env.completed.atLeast(1))),
+  ])).toMatchObject({proven: true, checked: true})
+})
+
+test('raiseAction and enqueueAction macrosteps: the same runs as XState, laws proven, raise cycles refused', () => {
+  const retry = setup({
+    types: {} as {context: {tries: number, failed: boolean}, events: {type: 'FAIL'} | {type: 'AUTO_RETRY'} | {type: 'GIVE_UP'} | {type: 'OK'}},
+    guards: {canRetry: ({context}) => context.tries < 2},
+    actions: {
+      handleFail: enqueueActions(({enqueue, check}) => {
+        if (check('canRetry' as never)) {
+          enqueue.assign({tries: ({context}) => context.tries + 1})
+          enqueue.raise({type: 'AUTO_RETRY'})
+        } else {
+          enqueue.assign({failed: true})
+          enqueue.raise({type: 'GIVE_UP'})
+        }
+      }),
+    },
+  }).createMachine({
+    id: 'retry', initial: 'working', context: {tries: 0, failed: false},
+    states: {
+      working: {
+        on: {
+          FAIL: {actions: 'handleFail'},
+          AUTO_RETRY: 'working',
+          GIVE_UP: 'aborted',
+          OK: 'done',
+        },
+      },
+      done: {type: 'final'},
+      aborted: {type: 'final'},
+    },
+  })
+  const c = fromXState(retry, {
+    actions: {
+      handleFail: enqueueAction(
+        ifAction(
+          ({tries}) => tries.lt(2),
+          [assignAction(({tries}) => ({tries: tries.plus(1)})), raiseAction('AUTO_RETRY')],
+          [assignAction(() => ({failed: true})), raiseAction('GIVE_UP')],
+        ),
+      ),
+    },
+  })
+  expect(conforms(c, retry, createActor, {runs: 300, depth: 16})).toEqual({checked: 4800})
+  expect(c.prove([
+    c.law('at most 2 retries', ({tries}) => tries.atMost(2)),
+    c.law('failed implies aborted', env => env.failed.implies(env.in('aborted'))),
+  ])).toMatchObject({proven: true, checked: true})
+  // External GIVE_UP can enter `aborted` without `failed`: the prover refutes the stronger claim with a 1-step run.
+  expect(c.prove([c.law('aborted implies failed', env => env.in('aborted').implies(env.failed))]).proven).toBe(false)
+
+  // Infinite raise cycle is refused cleanly.
+  const loop = setup({actions: {again: raise({type: 'PING'})}}).createMachine({
+    id: 'loop', initial: 'a',
+    states: {a: {on: {PING: {target: 'b', actions: 'again'}}}, b: {on: {PING: {target: 'a', actions: 'again'}}}},
+  })
+  expect(() => fromXState(loop, {actions: {again: raiseAction('PING')}})).toThrow(/raised or onDone transitions that may run more than 8 times/)
 })

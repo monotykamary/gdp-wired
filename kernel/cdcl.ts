@@ -1,3 +1,5 @@
+import {traceNow as countedTraceNow} from '../core/trace-clock.ts'
+import {searchNow as countedSearchNow} from '../core/wall.ts'
 // Untrusted, like prove.ts: a second search for a goal's tree, CDCL over the goal's atoms with the kernel's reading as
 // the theory. Its refutation is a resolution DAG of refuted cases, unfolded into a kernel tree at the end, so the
 // certificate is the kernel's as it is (kernel.ts's check); nothing here is trusted.
@@ -19,6 +21,8 @@
 // afresh.
 import {type Constraint, type Lin, type Step, costs, env, refuteFast, solve, work} from '../core/solver.ts'
 import {checkRefutation} from '../core/check.ts'
+import {completeWorkProfile} from '../core/work-profile.ts'
+import {startWork} from '../core/work-admission.ts'
 import {type Goal, type Path, type Tree, atomOf, canon, canonFlip, isMonomial, leafConstraints} from './kernel.ts'
 import {atPoint, cellPair, tupleCellPairs, growWide, late, leafRowsOf, logged, nearOf, openAt, pairedKeys, queryHook, rowsAt, unitAtoms, wideFor, wideScope, type Outcome} from './prove.ts'
 import {Clausal, Reader, type Row, namesOf} from './reader.ts'
@@ -56,8 +60,10 @@ export type Dag = {nodes: DagNode[], top: number, clausal?: boolean}
 // (the clausal mode's: `id` its index, a pair (x, v) coded 2·id + v; `hp` its place in the heap; `cond` whether a
 // decision may take it)
 type Var = {name: string, lin: Lin, terms: [string, number][], col: boolean, quiet?: boolean, id: number, hp?: number, cond?: boolean, val?: boolean | undefined, level: number, reason?: number | undefined, at: number, act: number, phase: boolean,
-  bj?: number[], bjAt?: number, bsig?: number, bver?: number, sj?: (number | undefined)[], sx?: Simplex, pair?: boolean, fs?: number, aq?: number, an?: number}
-type Clause = {lits: Map<string, boolean>, node: number, input?: boolean}
+  bj?: number[], bjAt?: number, bsig?: number, bver?: number, sj?: (number | undefined)[], sx?: Simplex, pair?: boolean, pdirty?: boolean, fs?: number, aq?: number, an?: number}
+type Clause = {lits: Map<string, boolean>, node: number, input?: boolean, vs?: Var[], ps?: boolean[]}
+// Optional observer/verifier for candidate-stream equivalence tests (unset in production).
+export const cdclCandHook: {on?: (cands: string[], openCellsLen: number) => void, verify?: boolean} = {}
 // GDP_CDCL_LP=0: each node solved by elimination alone (no simplex); GDP_CDCL_FILL (8): the simplex's tableau begun
 // again past this many entries a row the node reads (research/step's comparisons).
 const pointLeaf = env.GDP_CDCL_POINT !== '0'
@@ -100,13 +106,13 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
   // brings it down to its own; each assumption's index by name)
   // (and on each assumption's variable, `aq`, its index this run: the undo's lookup by variable, not by name)
   let aq = 0, aqOf = new Map<string, number>(), aqVars: Var[] = []
-  const st = cdclStats, timing = st.on, setupStarted = timing ? performance.now() : 0
+  const st = cdclStats, timing = st.on, setupStarted = timing ? countedTraceNow() : 0
   let runStarted = 0, sawDecision = false
   const noteDecision = () => {
     st.decisions++
-    if (timing && !sawDecision) { sawDecision = true; st.firstDecisions++; st.firstDecisionMs += performance.now() - runStarted }
+    if (timing && !sawDecision) { sawDecision = true; st.firstDecisions++; st.firstDecisionMs += countedTraceNow() - runStarted }
   }
-  const t = <T>(f: () => T, add: (ms: number) => void): T => { if (!timing) return f(); const t0 = performance.now(); try { return f() } finally { add(performance.now() - t0) } }
+  const t = <T>(f: () => T, add: (ms: number) => void): T => { if (!timing) return f(); const t0 = countedTraceNow(); try { return f() } finally { add(countedTraceNow() - t0) } }
   st.runs++
   // (`tv`: the trail's variables, beside their names)
   const vars = new Map<string, Var>(), trail: string[] = [], tv: Var[] = [], levels: number[] = []
@@ -136,7 +142,8 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
   const heapPop = () => { const top = heap[0]!, end = heap.pop()!; top.hp = -1; if (heap.length) { heap[0] = end; end.hp = 0; heapDown(0) } }
   let sx = useLp ? new Simplex() : undefined
   if (sx && clausal) sx.greedy = lpGreedy
-  const nodes: DagNode[] = [], clauses: Clause[] = [], occ = new Map<string, number[]>()
+  // (kernel mode's occurrence lists, by literal code 2·id + pos; parallel clause arrays c.vs/c.ps keep addClause order)
+  const nodes: DagNode[] = [], clauses: Clause[] = [], occByCode: (number[] | undefined)[] = []
   // (with opts.core: each leaf's hypotheses, by node; the hypothesis each row at this node came from)
   const leafHyps = new Map<number, number[]>(), wantCore = !!(opts.core && opts.model), wantDag = !!(opts.dag && opts.model)
   const hypsOf = (rs: Row[]): number[] => {
@@ -149,7 +156,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
     if (!vars.has(key)) {
       const flip = key !== canon(lin), stored = flip ? atomOf(lin, false).lin : lin, terms = Object.entries(stored).filter(([x0]) => x0 !== '1')
       const x: Var = {name: key, lin: stored, terms, col: terms.some(([x0]) => x0.startsWith('⟦')), quiet: undefined, id: byId.length, hp: undefined, cond: undefined, val: undefined, level: -1, reason: undefined, at: -1, act: 0, phase: !flip,
-        bj: undefined, bjAt: undefined, bsig: undefined, bver: undefined, sj: undefined, sx: undefined, pair: undefined, fs: undefined, aq: undefined, an: undefined}
+        bj: undefined, bjAt: undefined, bsig: undefined, bver: undefined, sj: undefined, sx: undefined, pair: undefined, pdirty: undefined, fs: undefined, aq: undefined, an: undefined}
       byId.push(x); vals.push(0); rel.push(-1)
       if (opts.model && terms.length === 1 && (opts.quiet?.(terms[0]![0]) || (clausal && terms[0]![0].startsWith('τ')))) x.quiet = true
       vars.set(key, x)
@@ -159,65 +166,343 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
   }
   // Each candidate form's variable (none for a constant form), and the node it was last met at (the candidates told
   // apart by form, as a set of forms would).
-  const recs = new WeakMap<Lin, {x: Var | undefined, seen: number}>()
+  type Rec = {x: Var | undefined, seen: number}
+  const recs = new WeakMap<Lin, Rec>()
   const recOf = (lin: Lin) => { let r = recs.get(lin); if (!r) recs.set(lin, (r = {x: namesOf(lin).length > 0 ? vars.get(ensure(lin)) : undefined, seen: 0})); return r }
-  let candGen = 0, colsOn = 0, pairsChanged = 0
-  // prove.ts's openCells at the trail, from the reader's live cells: each pair of one map whose keys' difference the
-  // trail leaves open (that atom, or its flip where the trail decides it one way); made again only where the live cells
-  // or the decisions about pairs have changed.
-  let cellsAt = [-1, -1], cellsOpen: Lin[] = []
-  // Each pair's two atoms read once a session: their variables and which way each stores its form (the same reading as
-  // recOf and canon at every node, which this list's rebuilds, nearly every node, spent most of a wide goal's time on).
-  type PairRec = {d: Lin, neg: Lin, mono: boolean, xd?: Var, sd?: boolean, xn?: Var, sn?: boolean, read?: boolean}
+  let candGen = 0, colsOn = 0
+  // prove.ts's openCells at the trail, kept incrementally from reader.cells's enter/leave deltas and indexed by each
+  // pair's xd/xn variable ids: exact in both candidate stream and costs.scan, verified against a full scan under
+  // GDP_CDCL_VERIFY=1.
+  //
+  // A cell pair (d = key_i − key_j, neg = −d, `mono` whether d reads a monomial for pairedKeys.skip): caches its
+  // variables and orientations (rd/rn, xd/sd, xn/sn; `isConst` when d has no variables, which stays open whenever
+  // active since no trail atom decides a constant form), whether it is live (`active`), its open state (`state`: 1 if
+  // d is open, 2 if d holds and neg is open, 0 otherwise — matching prove.ts's openCells check verbatim), its doubly-
+  // linked slot on `rowCell` (`rPrev`/`rNext`), its swap-remove slot in `colCell.inPairs` (`inIdx`), its swap-remove
+  // slots in `pairByVar` (`di`/`ni`), and its index in `rowCell.openRecs` (`oIdx`).
+  type PairRec = {
+    d: Lin, neg: Lin, mono: boolean,
+    rd?: Rec, rn?: Rec, xd?: Var, sd?: boolean, xn?: Var, sn?: boolean, read?: boolean,
+    active: boolean, isConst: boolean, state: number,
+    rowCell?: CellNode, colCell?: CellNode, rPrev?: PairRec, rNext?: PairRec,
+    inIdx: number, di: number, ni: number, oIdx: number,
+  }
+  // A live cell in a map's doubly-linked list (`prev`/`next`, matching reader.cells's Set insertion order): keeps its
+  // outgoing pairs (this, later) in column order (`rowHead`/`rowTail`), its incoming pairs (earlier, this) for O(cells)
+  // removal on leave (`inPairs`), and its row's open non-constant recs in exact row order (`openRecs`, rebuilt via
+  // `openDirty` only when a pair crosses state 0; 1↔2 flips overwrite `openRecs[oIdx]` in place).
+  type CellNode = {
+    map: MapCells, name: string, live: boolean,
+    prev?: CellNode, next?: CellNode,
+    rowHead?: PairRec, rowTail?: PairRec,
+    inPairs: PairRec[], openRecs: Rec[], openCount: number, openDirty: boolean,
+  }
+  // One map's live cells (`head`/`tail` in reader.cells's insertion order), its count of open non-constant pairs
+  // (`openCount`, letting the candidate loop skip quiet maps in O(1)), and a scratch array (`added`) reused by
+  // multi-op syncOpenCells to attach new cells in exact (map, i, j) order.
+  type MapCells = {name: string, head?: CellNode, tail?: CellNode, openCount: number, added: CellNode[]}
   const pairRecs = new Map<string, Map<string, PairRec | PairRec[]>>()
-  let flat: PairRec[] = [], flatAt = -1
+  const maps: MapCells[] = [], mapByName = new Map<string, MapCells>(), cellByName = new Map<string, CellNode>()
+  // Active non-constant pairs indexed by xd/xn variable id (`pairByVar`, swap-removed via di/ni): assignKernel and
+  // undoKernel only push a pair variable once (`pdirty`) onto `dirtyPairVars`, so state updates visit only pairs whose
+  // key-difference atoms actually changed on the trail. `constOpenCount + nonConstOpenCount` equals openCells's exact
+  // length (preserving costs.scan even though constant forms emit no variable).
+  const pairByVar: (PairRec[] | undefined)[] = [], dirtyPairVars: Var[] = [], dirtyRows: CellNode[] = []
+  let cellsSynced = 0, skipAt = pairedKeys.skip, constOpenCount = 0, nonConstOpenCount = 0
   const valOf = (x: Var | undefined, same: boolean | undefined): boolean | undefined => (x?.val === undefined ? undefined : same ? x.val : !x.val)
-  const openCellsLive = (): Lin[] => {
-    if (cellsAt[0] === reader.cellsChanged && cellsAt[1] === pairsChanged) return cellsOpen
-    // (the pairs in order, made again only where the live cells changed; a decision about a pair reads them again)
-    if (flatAt !== reader.cellsChanged) {
-      flat = []
-      for (const names of reader.cells.values()) {
-        const ns = [...names]
-        for (let i = 0; i < ns.length; i++) {
-          let row = pairRecs.get(ns[i]!)
-          if (!row) pairRecs.set(ns[i]!, (row = new Map()))
-          for (let j = i + 1; j < ns.length; j++) {
-            let r = row.get(ns[j]!)
-            if (!r) {
-              // (two tuple cells: a pair for each part, each split on as a plain key's difference is)
-              const parts = tupleCellPairs(ns[i]!, ns[j]!)
-              if (parts) r = parts.map(([d, neg]) => ({d: d!, neg: neg!, mono: false}))
-              else { const pair = cellPair(ns[i]!, ns[j]!); r = {d: pair.d, neg: pair.neg, mono: Object.keys(pair.d).some(isMonomial)} }
-              row.set(ns[j]!, r)
-            }
-            if (Array.isArray(r)) flat.push(...r); else flat.push(r)
+  const computePairState = (r: PairRec): number => {
+    const a = valOf(r.xd, r.sd)
+    if (a === undefined) return 1
+    if (a === true && valOf(r.xn, r.sn) === undefined) return 2
+    return 0
+  }
+  const readPair = (r: PairRec) => {
+    const rd = recOf(r.d), rn = recOf(r.neg)
+    if (rd.x) rd.x.pair = true
+    if (rn.x) rn.x.pair = true
+    r.rd = rd; r.rn = rn
+    r.xd = rd.x; r.sd = r.xd?.name === canon(r.d)
+    r.xn = rn.x; r.sn = r.xn?.name === canon(r.neg)
+    r.isConst = r.xd === undefined
+    r.read = true
+  }
+  const linkPairVar = (x: Var, r: PairRec, isD: boolean) => {
+    let xs = pairByVar[x.id]
+    if (!xs) pairByVar[x.id] = xs = []
+    const idx = xs.length
+    xs.push(r)
+    if (isD) r.di = idx; else r.ni = idx
+  }
+  const unlinkPairVar = (x: Var, r: PairRec, isD: boolean) => {
+    const xs = pairByVar[x.id]!, idx = isD ? r.di : r.ni, last = xs.pop()!
+    if (idx < xs.length) {
+      xs[idx] = last
+      if (last.xd === x) last.di = idx; else last.ni = idx
+    }
+    if (isD) r.di = -1; else r.ni = -1
+  }
+  const markRowDirty = (u: CellNode) => { if (!u.openDirty) { u.openDirty = true; dirtyRows.push(u) } }
+  const activatePair = (r: PairRec, appended: boolean) => {
+    if (!r.read) readPair(r)
+    r.active = true
+    if (r.isConst) { r.state = 1; constOpenCount++; return }
+    const xd = r.xd!, xn = r.xn
+    linkPairVar(xd, r, true)
+    if (xn && xn !== xd) linkPairVar(xn, r, false)
+    const s = computePairState(r)
+    r.state = s
+    if (s !== 0) {
+      const u = r.rowCell!
+      nonConstOpenCount++; u.openCount++; u.map.openCount++
+      if (appended && !u.openDirty) { r.oIdx = u.openRecs.length; u.openRecs.push(s === 1 ? r.rd! : r.rn!) }
+      else { r.oIdx = -1; markRowDirty(u) }
+    } else r.oIdx = -1
+  }
+  const deactivatePair = (r: PairRec, rowSurvives: boolean) => {
+    if (!r.active) return
+    r.active = false
+    if (r.isConst) { constOpenCount--; r.state = 0; return }
+    const xd = r.xd!, xn = r.xn
+    unlinkPairVar(xd, r, true)
+    if (xn && xn !== xd) unlinkPairVar(xn, r, false)
+    if (r.state !== 0) {
+      const u = r.rowCell!
+      nonConstOpenCount--; u.openCount--; u.map.openCount--
+      if (rowSurvives) markRowDirty(u)
+    }
+    r.state = 0; r.oIdx = -1
+  }
+  const setPairState = (r: PairRec, next: number) => {
+    const prev = r.state, u = r.rowCell!
+    r.state = next
+    if (prev === 0) {
+      nonConstOpenCount++; u.openCount++; u.map.openCount++; r.oIdx = -1; markRowDirty(u)
+    } else if (next === 0) {
+      nonConstOpenCount--; u.openCount--; u.map.openCount--; r.oIdx = -1; markRowDirty(u)
+    } else if (!u.openDirty) {
+      u.openRecs[r.oIdx] = next === 1 ? r.rd! : r.rn!
+    }
+  }
+  const makePairRec = (d: Lin, neg: Lin, mono: boolean): PairRec => ({
+    d, neg, mono, active: false, isConst: false, state: 0, inIdx: -1, di: -1, ni: -1, oIdx: -1,
+  })
+  const getCellPairRecs = (a: string, b: string): PairRec | PairRec[] => {
+    let row = pairRecs.get(a)
+    if (!row) pairRecs.set(a, (row = new Map()))
+    let r = row.get(b)
+    if (!r) {
+      // (two tuple cells: a pair for each part, each split on as a plain key's difference is)
+      const parts = tupleCellPairs(a, b)
+      if (parts) r = parts.map(([d, neg]) => makePairRec(d!, neg!, false))
+      else { const pair = cellPair(a, b); r = makePairRec(pair.d, pair.neg, Object.keys(pair.d).some(isMonomial)) }
+      row.set(b, r)
+    }
+    return r
+  }
+  const attachPairRec = (u: CellNode, w: CellNode, r: PairRec) => {
+    r.rowCell = u; r.colCell = w
+    r.rPrev = u.rowTail; r.rNext = undefined
+    if (u.rowTail) u.rowTail.rNext = r; else u.rowHead = r
+    u.rowTail = r
+    r.inIdx = w.inPairs.length; w.inPairs.push(r)
+    if (!(skipAt && r.mono)) activatePair(r, true)
+  }
+  const addCellPair = (u: CellNode, w: CellNode) => {
+    const rs = getCellPairRecs(u.name, w.name)
+    if (Array.isArray(rs)) { for (let i = 0; i < rs.length; i++) attachPairRec(u, w, rs[i]!) }
+    else attachPairRec(u, w, rs)
+  }
+  const removeCell = (u: CellNode) => {
+    const m = u.map
+    if (u.prev) u.prev.next = u.next; else m.head = u.next
+    if (u.next) u.next.prev = u.prev; else m.tail = u.prev
+    u.prev = u.next = undefined
+    for (let r = u.rowHead; r !== undefined;) {
+      const next = r.rNext
+      deactivatePair(r, false)
+      const ins = r.colCell!.inPairs, idx = r.inIdx, last = ins.pop()!
+      if (idx < ins.length) { ins[idx] = last; last.inIdx = idx }
+      r.inIdx = -1; r.rowCell = r.colCell = r.rPrev = r.rNext = undefined
+      r = next
+    }
+    u.rowHead = u.rowTail = undefined; u.openRecs.length = 0; u.openCount = 0; u.openDirty = false
+    const ins = u.inPairs
+    for (let i = 0; i < ins.length; i++) {
+      const r = ins[i]!, row = r.rowCell!
+      deactivatePair(r, true)
+      if (r.rPrev) r.rPrev.rNext = r.rNext; else row.rowHead = r.rNext
+      if (r.rNext) r.rNext.rPrev = r.rPrev; else row.rowTail = r.rPrev
+      r.rowCell = r.colCell = r.rPrev = r.rNext = undefined; r.inIdx = -1
+    }
+    ins.length = 0; u.live = false
+  }
+  const ensureMap = (name: string): MapCells => {
+    let m = mapByName.get(name)
+    if (!m) { m = {name, openCount: 0, added: []}; mapByName.set(name, m); maps.push(m) }
+    return m
+  }
+  const ensureCell = (m: MapCells, name: string): CellNode => {
+    let c = cellByName.get(name)
+    if (!c) { c = {map: m, name, live: false, inPairs: [], openRecs: [], openCount: 0, openDirty: false}; cellByName.set(name, c) }
+    return c
+  }
+  const lastOp = new Map<string, number>()
+  // Replays reader's cellOp enter/leave deltas, pairedKeys.skip flips, and dirty pair variables onto the live lists.
+  const syncOpenCells = () => {
+    const opMap = reader.cellOpMap, opName = reader.cellOpName, opOn = reader.cellOpOn, L = opName.length
+    // Single-op fast path (the common case when one trail step adds or removes a single cell): avoids `lastOp` map
+    // writes and map scans. A leave unlinks the cell directly; an enter appends to its map's tail and pairs with every
+    // earlier live cell head-to-tail, matching reader.cells's Set order and the exact ensure() call sequence.
+    if (L === 1) {
+      const mapName = opMap[0]!, name = opName[0]!, on = opOn[0]!
+      opMap.length = 0; opName.length = 0; opOn.length = 0
+      if (on === 0) {
+        const c = cellByName.get(name)
+        if (c && c.live) removeCell(c)
+      } else {
+        const m = ensureMap(mapName), w = ensureCell(m, name)
+        if (w.live) removeCell(w)
+        const oldTail = m.tail
+        w.live = true; w.prev = oldTail; w.next = undefined
+        if (oldTail) oldTail.next = w; else m.head = w
+        m.tail = w
+        if (oldTail) {
+          for (let u = m.head; u !== undefined; u = u.next) {
+            addCellPair(u, w)
+            if (u === oldTail) break
           }
         }
       }
-      flatAt = reader.cellsChanged
-    }
-    const out: Lin[] = []
-    for (const r of flat) {
-      if (pairedKeys.skip && r.mono) continue
-      if (!r.read) {
-        for (const lin of [r.d, r.neg]) { const x = recOf(lin).x; if (x) x.pair = true }
-        r.xd = recOf(r.d).x; r.sd = r.xd?.name === canon(r.d); r.xn = recOf(r.neg).x; r.sn = r.xn?.name === canon(r.neg); r.read = true
+    } else if (L > 1) {
+      // Multi-op path: collapses repeated ops on the same cell to its last op (a delete-then-add moves the cell to its
+      // map's tail, matching Set semantics), unlinks every touched cell first, then attaches surviving adds per map in
+      // exact (map, i, j) order.
+      lastOp.clear()
+      for (let k = 0; k < L; k++) {
+        const name = opName[k]!
+        lastOp.set(name, k)
+        if (opOn[k] === 1) ensureMap(opMap[k]!)
       }
-      const a = valOf(r.xd, r.sd), b = valOf(r.xn, r.sn)
-      if (a === undefined) out.push(r.d)
-      else if (a === true && b === undefined) out.push(r.neg)
+      for (const name of lastOp.keys()) {
+        const c = cellByName.get(name)
+        if (c && c.live) removeCell(c)
+      }
+      let anyAdded = false
+      for (let k = 0; k < L; k++) {
+        if (opOn[k] !== 1) continue
+        const name = opName[k]!
+        if (lastOp.get(name) !== k) continue
+        const m = mapByName.get(opMap[k]!)!
+        m.added.push(ensureCell(m, name))
+        anyAdded = true
+      }
+      opMap.length = 0; opName.length = 0; opOn.length = 0
+      if (anyAdded) {
+        // (create and read new pairs in exact (map, i, j) order so ensure() order and initial phases stay identical)
+        for (let mi = 0; mi < maps.length; mi++) {
+          const m = maps[mi]!, added = m.added
+          if (!added.length) continue
+          const oldTail = m.tail
+          for (let b = 0; b < added.length; b++) {
+            const w = added[b]!
+            w.live = true; w.prev = m.tail; w.next = undefined
+            if (m.tail) m.tail.next = w; else m.head = w
+            m.tail = w
+          }
+          if (oldTail) {
+            for (let u = m.head; u !== undefined; u = u.next) {
+              for (let b = 0; b < added.length; b++) addCellPair(u, added[b]!)
+              if (u === oldTail) break
+            }
+          }
+          for (let a = 0; a < added.length; a++) {
+            for (let b = a + 1; b < added.length; b++) addCellPair(added[a]!, added[b]!)
+          }
+          added.length = 0
+        }
+      }
     }
-    cellsAt = [reader.cellsChanged, pairsChanged]
-    return (cellsOpen = out)
+    cellsSynced = reader.cellsChanged
+    if (skipAt !== pairedKeys.skip) {
+      skipAt = pairedKeys.skip
+      for (let mi = 0; mi < maps.length; mi++) {
+        for (let u = maps[mi]!.head; u !== undefined; u = u.next) {
+          for (let r = u.rowHead; r !== undefined; r = r.rNext) {
+            if (!r.mono) continue
+            if (skipAt) { if (r.active) deactivatePair(r, true) }
+            else if (!r.active) activatePair(r, false)
+          }
+        }
+      }
+    }
+    if (dirtyPairVars.length) {
+      for (let i = 0; i < dirtyPairVars.length; i++) {
+        const x = dirtyPairVars[i]!
+        x.pdirty = false
+        const list = pairByVar[x.id]
+        if (!list) continue
+        for (let j = 0; j < list.length; j++) {
+          const r = list[j]!
+          const next = computePairState(r)
+          if (next !== r.state) setPairState(r, next)
+        }
+      }
+      dirtyPairVars.length = 0
+    }
+    if (dirtyRows.length) {
+      for (let i = 0; i < dirtyRows.length; i++) {
+        const u = dirtyRows[i]!
+        u.openDirty = false
+        if (!u.live) { u.openRecs.length = 0; continue }
+        const out = u.openRecs
+        out.length = 0
+        if (u.openCount === 0) continue
+        for (let r = u.rowHead; r !== undefined; r = r.rNext) {
+          if (r.active && !r.isConst && r.state !== 0) {
+            r.oIdx = out.length
+            out.push(r.state === 1 ? r.rd! : r.rn!)
+          }
+        }
+      }
+      dirtyRows.length = 0
+    }
+  }
+  const verifyOpenCells = () => {
+    const refOut: Lin[] = []
+    for (const names of reader.cells.values()) {
+      const ns = [...names]
+      for (let i = 0; i < ns.length; i++) {
+        for (let j = i + 1; j < ns.length; j++) {
+          const rs = getCellPairRecs(ns[i]!, ns[j]!)
+          const arr = Array.isArray(rs) ? rs : [rs]
+          for (const r of arr) {
+            if (pairedKeys.skip && r.mono) continue
+            if (!r.read || !r.active) throw new Error(`openCellsLive state mismatch on ${goal.name}: read=${r.read} active=${r.active}`)
+            const a = valOf(r.xd, r.sd), b = valOf(r.xn, r.sn)
+            if (a === undefined) refOut.push(r.d)
+            else if (a === true && b === undefined) refOut.push(r.neg)
+          }
+        }
+      }
+    }
+    const gotLen = constOpenCount + nonConstOpenCount
+    if (refOut.length !== gotLen) throw new Error(`openCellsLive count mismatch on ${goal.name}: got ${gotLen} (${constOpenCount}+${nonConstOpenCount}), expected ${refOut.length}`)
+    const refNonConst = refOut.map(recOf).filter(r => r.x !== undefined)
+    const gotNonConst: Rec[] = []
+    for (const m of maps) for (let u = m.head; u !== undefined; u = u.next) for (const r of u.openRecs) gotNonConst.push(r)
+    if (gotNonConst.length !== refNonConst.length || gotNonConst.some((r, i) => r !== refNonConst[i])) {
+      throw new Error(`openCellsLive stream mismatch on ${goal.name}: got ${gotNonConst.length} vs expected ${refNonConst.length}`)
+    }
   }
   const listRecs = new WeakMap<Lin[], {x: Var | undefined, seen: number}[]>()
   const bx = new Simplex(true, true), bxIn = new Set<number>(), toAssert = new Set<number>(), toRetract = new Set<number>()
   // The root's own decisions are level 0, with no reason: they stay in every clause (the tree starts below them).
   const rootNames = new Set<string>(), stamps: number[] = []
   let stampN = 0
-  for (const [key, a] of root) {
-    const name = ensure(a.lin), x = vars.get(name)!, val = name === key ? a.holds : !a.holds
+  // Path keys may be @-aliases for duplicate cut rows; only the row itself
+  // determines orientation. An alias is not evidence that the atom was flipped.
+  for (const a of root.values()) {
+    const name = ensure(a.lin), x = vars.get(name)!, val = name === canon(a.lin) ? a.holds : !a.holds
     x.val = val; x.level = 0; x.at = trail.length; stamps[x.at] = ++stampN; trail.push(name); tv.push(x); rootNames.add(name)
     if (x.col) colsOn++
   }
@@ -226,8 +511,18 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
     lin: at => { const name = trail[at]!, x = vars.get(name)!; return {name, lin: x.lin, holds: x.val!} },
     ...(clausal || opts.quiet ? {quiet: (at: number) => !!tv[at]!.quiet} : {}),
   })
+  if (!clausal) reader.trackCells = true
   let last = goal.hyps.length - 1
   const near = nearOf(goal)
+  // (the hypotheses in growPlain's order: last, then near, then far; rebuilt only when goal.hyps grows)
+  let hypOrder: number[] = [], hypOrderLast = -2
+  const syncHypOrder = () => {
+    hypOrderLast = last
+    hypOrder = []
+    if (last >= 0) hypOrder.push(last)
+    for (let i = 0; i < last; i++) if (near[i]) hypOrder.push(i)
+    for (let i = 0; i < last; i++) if (!near[i]) hypOrder.push(i)
+  }
   const decidedLin = (lin: Lin) => vars.get(keyOf(lin))?.val !== undefined
   const fixed = trail.length
   const level = () => levels.length
@@ -240,7 +535,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
     x.reason = reason
     trail.push(name); tv.push(x)
     if (x.col) colsOn++
-    if (x.pair) pairsChanged++
+    if (x.pair && !x.pdirty) { x.pdirty = true; dirtyPairVars.push(x) }
     reader.touch(name)
   }
   const assignClausal = (x: Var, val: boolean, reason?: number) => {
@@ -270,8 +565,10 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
         const ci = own[i]!
         if (retired[ci]) continue
         const c = cls[ci]!
-        costs.scan += 1 + (c.length >> 2)
-        for (let j = 0; j < c.length; j++) { const y = c[j]! >> 1; if (rel[y]! < 0) { rel[y] = levels.length; relStack.push(y); heapIn(byId[y]!); if (vals[y]) todo.push(y) } }
+        if (completeWorkProfile.enabled) startWork('scan', 1, 'clause scan entry'); else costs.scan += 1 + (c.length >> 2)
+        for (let j = 0; j < c.length; j++) {
+          if(completeWorkProfile.enabled&&j%4===0&&j+4<=c.length)startWork('scan',1,'clause four-literal group')
+          const y = c[j]! >> 1; if (rel[y]! < 0) { rel[y] = levels.length; relStack.push(y); heapIn(byId[y]!); if (vals[y]) todo.push(y) } }
       }
     }
   }
@@ -279,7 +576,8 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
     const keep = levels[l] ?? trail.length
     while (trail.length > Math.max(keep, fixed)) {
       const name = trail.pop()!, x = tv.pop()!, q = x.aq
-      x.val = undefined; x.level = -1; x.reason = undefined; if (x.col) colsOn--; if (x.pair) pairsChanged++; reader.touch(name)
+      x.val = undefined; x.level = -1; x.reason = undefined; if (x.col) colsOn--; if (x.pair && !x.pdirty) { x.pdirty = true; dirtyPairVars.push(x) }
+      reader.touch(name)
       if (q !== undefined && q < aq) aq = q
     }
     lowAt = Math.min(lowAt, trail.length)
@@ -302,10 +600,20 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
   }
   const undoTo = clausal ? undoClausal : undoKernel
   const addClause = (lits: Map<string, boolean>, node: number): number => {
-    clauses.push({lits, node})
+    const c: Clause = {lits, node}
+    clauses.push(c)
     const i = clauses.length - 1
     if (clausal) { watches(i); return i }
-    for (const [name, pos] of lits) { const key = `${name}=${pos}`; let xs = occ.get(key); if (!xs) occ.set(key, (xs = [])); xs.push(i) }
+    const vs: Var[] = [], ps: boolean[] = []
+    for (const [name, pos] of lits) {
+      const x = vars.get(name)!
+      vs.push(x); ps.push(pos)
+      const code = 2 * x.id + (pos ? 1 : 0)
+      let xs = occByCode[code]
+      if (!xs) occByCode[code] = xs = []
+      xs.push(i)
+    }
+    c.vs = vs; c.ps = ps
     return i
   }
   // The clausal mode's watches: each clause's pairs by code, its first two watched, those that don't hold first, then
@@ -357,7 +665,15 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
   // needed clause is relevant, so where none is open, every needed clause is satisfied (unit propagation found no
   // conflict), and a model of the needed clauses is a model of the goal.
   const needed = (ci: number) => !retired[ci] && (oc[ci]! < 0 || (rel[oc[ci]! >> 1]! >= 0 && holds(oc[ci]!)))
-  const satisfied = (ci: number) => { const c = cls[ci]!; costs.scan += 1 + (c.length >> 2); for (let j = 0; j < c.length; j++) if (opposed(c[j]!)) return true; return false }
+  const satisfied = (ci: number) => {
+    const c = cls[ci]!
+    if (completeWorkProfile.enabled) startWork('scan',1,'clause scan entry'); else costs.scan += 1 + (c.length >> 2)
+    for (let j = 0; j < c.length; j++) {
+      if(completeWorkProfile.enabled&&j%4===0&&j+4<=c.length)startWork('scan',1,'clause four-literal group')
+      if(opposed(c[j]!))return true
+    }
+    return false
+  }
   const pickOpen = (): Var | undefined => {
     while (heap.length) {
       const x = heap[0]!
@@ -391,18 +707,19 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
   // Unit propagation: a clause whose literals all hold is a conflict (its index); all but one, the last is flipped.
   const propagateKernel = (): number | undefined => {
     while (qhead < trail.length) {
-      const name = trail[qhead++]!, x = vars.get(name)!, os = occ.get(`${name}=${x.val}`)
+      const x = tv[qhead++]!, os = occByCode[2 * x.id + (x.val ? 1 : 0)]
       if (!os) continue
-      for (const ci of os) {
-        const c = clauses[ci]!
-        let open: string | undefined, nOpen = 0, dead = false
-        for (const [w, p] of c.lits) {
-          const y = vars.get(w)!
-          if (y.val === undefined) { nOpen++; open = w; if (nOpen > 1) break } else if (y.val !== p) { dead = true; break }
+      for (let oi = 0; oi < os.length; oi++) {
+        const ci = os[oi]!, c = clauses[ci]!, vs = c.vs!, ps = c.ps!
+        let openX: Var | undefined, openP = false, nOpen = 0, dead = false
+        for (let k = 0; k < vs.length; k++) {
+          const y = vs[k]!, v = y.val
+          if (v === undefined) { if (++nOpen > 1) break; openX = y; openP = ps[k]! }
+          else if (v !== ps[k]!) { dead = true; break }
         }
         if (dead || nOpen > 1) continue
         if (nOpen === 0) return ci
-        assign(open!, !c.lits.get(open!)!, ci)
+        assignKernel(openX!, !openP, ci)
       }
     }
     return undefined
@@ -419,6 +736,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
       for (let i = 0; i < ws.length;) {
         const blocker = ws[i + 1]!
         if (vals[blocker >> 1] === 1 + (blocker & 1)) { i += 2; continue }
+        if (completeWorkProfile.enabled) startWork('scan', 1, 'watched clause scan')
         const ci = ws[i]!, c = cls[ci]!
         n++
         if (retired[ci]) { ws[i] = ws[ws.length - 2]!; ws[i + 1] = ws[ws.length - 1]!; ws.length -= 2; continue }
@@ -430,10 +748,10 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
         while (j < len) { const z = c[j]!; if (vals[z >> 1] !== 2 - (z & 1)) break; j++ }
         if (j < len) { const z = c[j]!; c[j] = code; c[1] = z; (wl[z] ??= []).push(ci, o); ws[i] = ws[ws.length - 2]!; ws[i + 1] = ws[ws.length - 1]!; ws.length -= 2; continue }
         if (!vals[o >> 1]) { assignClausal(byId[o >> 1]!, !(o & 1), ci); i += 2; continue }
-        costs.scan += n
+        if (!completeWorkProfile.enabled) costs.scan += n
         return ci
       }
-      costs.scan += n
+      if (!completeWorkProfile.enabled) costs.scan += n
     }
     return undefined
   }
@@ -551,7 +869,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
   const stuck = (kind: 'sat' | 'unknown', why: string, extra: {witness?: Record<string, number>} = {}): Outcome => ({stuck: kind, path: clausal ? new Map() : pathOf(), why, ...extra})
   const run = (b: {nodes: number, until?: number}, w?: number, assume?: Lin | Lin[]): Outcome => {
     budget = b; until = b.until ?? Infinity; wall = w; last = goal.hyps.length - 1
-    if (timing) { runStarted = performance.now(); sawDecision = false }
+    if (timing) { runStarted = countedTraceNow(); sawDecision = false }
     restartAt = 32; nRestart = 0; sinceRestart = 0
     listed = Array.isArray(assume)
     assumed = (assume === undefined ? [] : Array.isArray(assume) ? assume : [assume]).map(lin => { const name = ensure(lin); return [name, name === canon(lin)] as [string, boolean] })
@@ -606,7 +924,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
   }
   const search = (): Outcome => {
     for (;;) {
-      if (++budget.nodes > 200_000 || late(until) || (wall !== undefined && performance.now() > wall)) return stuck('unknown', budget.nodes > 200_000 ? 'nodes' : 'time')
+      if (++budget.nodes > 200_000 || late(until) || (wall !== undefined && countedSearchNow() > wall)) return stuck('unknown', budget.nodes > 200_000 ? 'nodes' : 'time')
       let conflict: Clause | undefined
       const ci = t(propagate, ms => { st.propagationMs += ms })
       let open = -1, wrong = -1
@@ -622,6 +940,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
         // each its own level, an atom's value the point's: they keep that point, so the rows meet it but where unit
         // propagation brought an atom it doesn't meet, which the next node finds)
         if (free > 0 && decideFree()) continue
+        if (completeWorkProfile.enabled) startWork('cdclNodes',1,'CDCL node')
         reader.begin()
         st.nodes++
         // The rows, kept from the node before (reader.ts's sync); the forms that came and went: the single-variable
@@ -637,7 +956,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
           if (mine.size !== theirs.size || [...mine].some(x => !theirs.has(x))) throw new Error(`reader.ts's rows differ from kernel.ts's at a node of ${goal.name}: reader's alone ${[...mine].filter(x => !theirs.has(x)).slice(0, 4).join(' ; ')}; kernel's alone ${[...theirs].filter(x => !mine.has(x)).slice(0, 4).join(' ; ')}; path ${[...pathOf()].map(([k2, a]) => `${a.holds ? '' : '¬'}${k2}`).join(' ; ')}`)
         }
         work.n += 1 + full.length
-        costs.cdclNodes++; costs.cdclRows += full.length
+        if (!completeWorkProfile.enabled) costs.cdclNodes++; costs.cdclRows += full.length
         // (the elimination below reads term columns' rows only once the trail has an atom about one, as growPlain does)
         const columns = colsOn > 0
         // (the rows read by the elimination, made when it runs, in kernel.ts's order: elimination's choices, and the
@@ -656,22 +975,93 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
           if (clausal) { const x = pickOpen(); return x ? [x] : [] }
           // (each list's forms' variables kept with the list, the same array while it stands)
           const g = ++candGen, keep: Var[] = []
-          const take = (lins: Lin[]) => {
+          const takeLins = (lins: Lin[]) => {
+            const len = lins.length
+            if (!len) return
             let rs = listRecs.get(lins)
-            if (!rs) listRecs.set(lins, (rs = lins.map(recOf)))
-            costs.scan += rs.length
-            for (const r of rs) { if (r.seen === g) continue; r.seen = g; if (r.x && r.x.val === undefined) keep.push(r.x) }
+            if (!completeWorkProfile.enabled) {
+              if (!rs) {
+                rs = new Array<Rec>(len)
+                for (let k = 0; k < len; k++) rs[k] = recOf(lins[k]!)
+                listRecs.set(lins, rs)
+              }
+              costs.scan += len
+              for (let k = 0; k < len; k++) {
+                const r = rs[k]!
+                if (r.seen === g) continue
+                r.seen = g
+                if (r.x && r.x.val === undefined) keep.push(r.x)
+              }
+            } else if (rs) {
+              for (let k = 0; k < len; k++) {
+                startWork('scan', 1, 'cached candidate scan')
+                const r = rs[k]!
+                if (r.seen === g) continue
+                r.seen = g
+                if (r.x && r.x.val === undefined) keep.push(r.x)
+              }
+            } else {
+              rs = new Array<Rec>(len)
+              for (let k = 0; k < len; k++) {
+                startWork('scan', 1, 'candidate scan')
+                const r = recOf(lins[k]!)
+                rs[k] = r
+                if (r.seen === g) continue
+                r.seen = g
+                if (r.x && r.x.val === undefined) keep.push(r.x)
+              }
+              listRecs.set(lins, rs)
+            }
           }
-          take(unitAtoms(goal))
-          if (last >= 0) take(reader.openList(last))
-          for (let i = 0; i < last; i++) if (near[i]) take(reader.openList(i))
-          for (let i = 0; i < last; i++) if (!near[i]) take(reader.openList(i))
-          if (reader.hasCells()) take(openCellsLive())
+          takeLins(unitAtoms(goal))
+          if (hypOrderLast !== last) syncHypOrder()
+          for (let hi = 0; hi < hypOrder.length; hi++) {
+            const lins = reader.openList(hypOrder[hi]!)
+            if (lins.length) takeLins(lins)
+          }
+          if (reader.cellsChanged !== cellsSynced || dirtyPairVars.length > 0 || skipAt !== pairedKeys.skip) syncOpenCells()
+          let openCellsCount = 0
+          if (reader.hasCells()) {
+            openCellsCount = constOpenCount + nonConstOpenCount
+            if (!completeWorkProfile.enabled) {
+              costs.scan += openCellsCount
+              for (let mi = 0; mi < maps.length; mi++) {
+                const m = maps[mi]!
+                if (m.openCount === 0) continue
+                for (let u = m.head; u !== undefined; u = u.next) {
+                  if (u.openCount === 0) continue
+                  const rs = u.openRecs
+                  for (let k = 0; k < rs.length; k++) {
+                    const r = rs[k]!
+                    if (r.seen === g) continue
+                    r.seen = g
+                    keep.push(r.x!)
+                  }
+                }
+              }
+            } else {
+              for (let mi = 0; mi < maps.length; mi++) {
+                for (let u = maps[mi]!.head; u !== undefined; u = u.next) {
+                  for (let p = u.rowHead; p !== undefined; p = p.rNext) {
+                    if (!p.active || p.state === 0) continue
+                    startWork('scan', 1, 'candidate scan')
+                    if (p.isConst) continue
+                    const r = p.state === 1 ? p.rd! : p.rn!
+                    if (r.seen === g) continue
+                    r.seen = g
+                    keep.push(r.x!)
+                  }
+                }
+              }
+            }
+          }
+          if (verify || cdclCandHook.verify) verifyOpenCells()
+          if (cdclCandHook.on) cdclCandHook.on(keep.map(x => x.name), openCellsCount)
           return keep
         }, ms => { st.orderMs += ms })
         const open = cands.length > 0
         // Bound propagation: an open atom its variables' bounds (the single-variable rows) decide.
-        const tb = timing ? performance.now() : 0
+        const tb = timing ? countedTraceNow() : 0
         if (open) {
           let forced = 0
           for (const x of cands) {
@@ -716,7 +1106,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
             }
             x.bsig = hit ? undefined : sig; x.bver = hit ? undefined : bx.changes
           }
-          if (timing) st.boundMs += performance.now() - tb
+          if (timing) st.boundMs += countedTraceNow() - tb
           if (forced) { st.boundRounds++; continue }
         }
         let steps: Step[] | undefined, lpSat = false, judged = false
@@ -725,7 +1115,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
           // The simplex first (warm from the node before): a conflict's rows, refuted exactly, are the leaf. With a case
           // still open, a node it finds feasible is split; with none, the exact elimination below decides it (integers).
           if (sx) {
-            const t0 = timing ? performance.now() : 0
+            const t0 = timing ? countedTraceNow() : 0
             // (a tableau that has gathered many more forms than a node reads is begun again: every pivot updates them all)
             const over = sx.size > (clausal ? lpGrow : 4) * full.length + (clausal ? lpBase : 500) || sx.nnz > lpFill * full.length
             if (over) { sx = new Simplex(); if (clausal) sx.greedy = lpGreedy; st.lpRebuilds++ }
@@ -738,10 +1128,10 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
             if (lp.kind === 'sat') lp = sx.check()
             if (lp.kind === 'conflict') lp = {kind: 'conflict', rows: lp.rows.map(id => reader.slotOf(id))}
             costs.pivots += sx.pivots - p0
-            if (timing) { st.lpMs += performance.now() - t0; st.pivots += sx.pivots - p0; st.lpRows = sx.size; st.lpNnz = sx.nnz; st.lpVars = sx.vars; st.lpLoad = full.length; if (lp.kind === 'unknown') st.lpUnknown++ }
+            if (timing) { st.lpMs += countedTraceNow() - t0; st.pivots += sx.pivots - p0; st.lpRows = sx.size; st.lpNnz = sx.nnz; st.lpVars = sx.vars; st.lpLoad = full.length; if (lp.kind === 'unknown') st.lpUnknown++ }
             if (lp.kind === 'conflict') {
-              const tm = timing ? performance.now() : 0, support = lp.rows.sort((x, y) => x - y), out = solve(support.map(i => full[i]!))
-              if (timing) st.missMs += performance.now() - tm
+              const tm = timing ? countedTraceNow() : 0, support = lp.rows.sort((x, y) => x - y), out = solve(support.map(i => full[i]!))
+              if (timing) st.missMs += countedTraceNow() - tm
               if (out.kind === 'refuted') steps = out.steps.map(s => (s.kind === 'input' ? {...s, index: support[s.index]!} : s))
               else st.lpMisses++
             }
@@ -763,15 +1153,15 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
             }
           }
           st.fmCalls++
-          const rows = plain(), tf = timing ? performance.now() : 0
+          const rows = plain(), tf = timing ? countedTraceNow() : 0
           if (open && rows.length > 60) { const fast = refuteFast(rows); if (fast?.kind === 'refuted') steps = fast.steps.map(s => (s.kind === 'input' ? {...s, index: at(s.index)} : s)) }
-          const tf2 = timing ? performance.now() : 0
+          const tf2 = timing ? countedTraceNow() : 0
           if (timing) st.fastMs += tf2 - tf
           if (!steps) {
             verdict = open && rows.length > 60 ? solve(rows, 2 * rows.length) : solve(rows)
             if (verdict.kind === 'refuted') steps = verdict.steps.map(s => (s.kind === 'input' ? {...s, index: at(s.index)} : s))
           }
-          if (timing) { if (open) st.fmOpenMs += performance.now() - tf2; else st.fmLeafMs += performance.now() - tf2 }
+          if (timing) { if (open) st.fmOpenMs += countedTraceNow() - tf2; else st.fmLeafMs += countedTraceNow() - tf2 }
           if (!steps && open && !columns && full.length > rows.length) { const k = korder(), fast = refuteFast(k.map(i => full[i]!)); if (fast?.kind === 'refuted') steps = fast.steps.map(s => (s.kind === 'input' ? {...s, index: k[s.index]!} : s)) }
         }, ms => { st.solveMs += ms })
         if (judged && verdict?.kind === 'sat') return stuck('sat', 'a model', {witness: verdict.witness})
@@ -853,7 +1243,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
   // the clauses learned from it stay consequences of the goal with its gates' definitions, which any model of the rest
   // extends to (a gate its formula's value).
   const retire = (hyp: number) => { for (const ci of byHyp[hyp] ?? []) retired[ci] = true }
-  if (timing) st.setupMs += performance.now() - setupStarted
+  if (timing) st.setupMs += countedTraceNow() - setupStarted
   return {run, retire}
 }
 
@@ -881,8 +1271,8 @@ function unfold(goal: Goal, nodes: DagNode[], top: number, root: Path, maxLeaves
     if ('hyp' in n) return undefined // (the clausal mode's: never unfolded, a model alone wanted there)
     if (++leaves > maxLeaves || late(until)) { cdclStats.unfoldWhy = leaves > maxLeaves ? 'leaves' : 'time'; return undefined }
     reader.begin()
-    const src: (number | [string, string])[] = [], rows = reader.leafRows(src)
-    costs.unfoldRows += rows.length
+    const src: (number | [string, string])[] = [], rows = reader.leafRows(src, completeWorkProfile.enabled ? count => startWork('unfoldRows', count, 'unfold row assembly') : undefined)
+    if (!completeWorkProfile.enabled) costs.unfoldRows += rows.length
     // (the rows the leaf's derivation reads kept with it: prove.ts's leafRowsOf)
     const noted = (leaf: Step[]): Tree => {
       const t = {leaf}, at = new Map<number, {lin: Lin, src: number | [string, string]}>()
@@ -909,11 +1299,16 @@ function unfold(goal: Goal, nodes: DagNode[], top: number, root: Path, maxLeaves
     if (steps.length === n.steps.length && checkRefutation(rows, steps)) return noted(steps)
     // (a row a longer path reads otherwise: a hypothesis false outright there, a choice decided)
     cdclStats.resolved2++
+    const fallbackRows:Constraint[]=completeWorkProfile.enabled?[]:rows
+    if(completeWorkProfile.enabled)for(let i=0;i<rows.length;i++){
+      startWork('unfoldRows',1,'unfold fallback row')
+      fallbackRows.push(rows[i]!)
+    }
     work.n += 1 + rows.length
-    costs.unfoldRows += rows.length
-    const fast = rows.length > 60 ? refuteFast(rows) : undefined
+    if (!completeWorkProfile.enabled) costs.unfoldRows += rows.length
+    const fast = fallbackRows.length > 60 ? refuteFast(fallbackRows) : undefined
     if (fast?.kind === 'refuted') return noted(fast.steps)
-    const out = solve(rows)
+    const out = solve(fallbackRows)
     if (out.kind === 'refuted') return noted(out.steps)
     cdclStats.unfoldWhy = 'refute'
     return undefined

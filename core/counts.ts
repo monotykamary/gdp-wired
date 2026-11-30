@@ -1,3 +1,4 @@
+import {searchNow as countedSearchNow, traceNow as countedTraceNow,wallDeadline} from './wall.ts'
 // The candidate pipeline (untrusted): the counted search, for a machine with counts (the kernel's countedObligations
 // and checkCountedLaws, Lean's CountMachine.lean), and the ∃ search's cone (core/dsl.ts's someCone) are one pipeline:
 //   1. the small instances (core/exists.ts's smallOf: each param 2 and 3, inputs and carried sets below 3), the one
@@ -15,16 +16,22 @@
 //   4. counted induction: prove the proposed set together, drop failed helpers, and carry proofs whose instantiated
 //      support survives. Avoid proving the same helpers in several preliminary cone contexts; checkCountedLaws
 //      checks the final set. The ∃ search still uses `cone`: relative induction from already-kept candidates.
-import {type C, type E, type Law, type Machine} from './machine.ts'
+import {type C, type E, type Law, type Machine, walk} from './machine.ts'
+import {isLocalCountExpiration} from './count-tier-budget.ts'
+import {withSearchAllowance} from './count-search-allowance.ts'
+import {canUseCountedProxy,withCountedSearchPolicy} from './search-policy.ts'
+import {workRefusalWhy} from './work-refusal.ts'
+import {withEvaluationAdmission} from './work-observe.ts'
+import {finalCountStepDeferralEnabled, closingCountCheck} from './count-final-step.ts'
 import {type CountCert, type CountDecl, type CountInst, type Goal, type Instances, type MapRead, assumed, checkCountedLaws, checkMC, countedObligations, mcGoal, scope, substC, substE} from '../kernel/kernel.ts'
-import {brokenOf, clock, counted, fullRate, grow, modelInstances, wallAt, widen, withDeadline, withWall} from '../kernel/prove.ts'
+import {BudgetExpired,brokenOf,clock,counted,fullRate,fullWork,grow,modelInstances,wallAt,widen,withDeadline,withinDeadline,withWall} from '../kernel/prove.ts'
 import {REFUTED, cdclStats} from '../kernel/cdcl.ts'
 import {modelSequence} from '../kernel/model-sequence.ts'
 import {inferLaws} from './infer.ts'
 import {carryCandidates, scanPrefixes} from './carry.ts'
 import {relevantGoals, relevantLaws} from './relevance.ts'
 import {countPoolKey, countSignature, grammarPool, ids, polaritySelection, readTuples, refinementSignature, reservationReadClosure, reservationState, reservePool, prepareSupport, smallSelection, sparseReadInstances, sourceContext, coarseContext, selectedCertificate, chosenView, candidateWork, stableState, UnsupportedCountProposal} from './count-support.ts'
-import {fieldLaws} from './field-laws.ts'
+import {fieldLaws, selectFieldLaws} from './field-laws.ts'
 import {quorumLaws} from './quorum-laws.ts'
 import {countCubes, liftedOneKeyCounts} from './count-cubes.ts'
 import {finiteHoudini} from './finite-houdini.ts'
@@ -37,21 +44,50 @@ export {attemptShare, supportBudget} from './support-budget.ts'
 import {proposeCountUnions} from './count-unions.ts'
 import {focusedCountRecoveryEnabled,proveFocusedCounts} from './count-focus-proof.ts'
 import {preferMemberInclusions} from './count-recovery/member-inclusions.ts'
+import {fixedCountFrameCase,ownCountLawInstance,proveCountFrameGoal} from './count-frames.ts'
 import {independentCountInstances} from './count-focused.ts'
 import {admitMemberWitnesses,instantiateMemberPremises,memberHints,memberPremiseState,type MemberHint} from './count-recovery/member-premises.ts'
-import {holdsAt, smallOf, trueSmall} from './exists.ts'
+import {type SmallViolation, holdsAt, smallOf, smallOfChecked, trueSmall} from './exists.ts'
 import {type EverystateHook, falsifyMachineWithEverystate, sampleStatesWithEverystate, vetCandidatesWithEverystate} from './tla.ts'
 import {WallExpired, checkWall, searchWall} from './wall.ts'
 import {env} from './solver.ts'
 import {proofOrigins, proposeLemmaCuts} from './lemma-cuts.ts'
 import {countedCertificateHyps,transportCountCertificate} from './count-cert-transport.ts'
+import {type CountFamilyProof, type CountLawProof, type ScopedCountProof, type CountReplayDecline, scopeCountProof, replayScopedCountProof, isCheckedReducedScope, withCountScopeIdentityObservation, countScopeContextKey} from './count-proof-scope.ts'
+import {assertLiftedWorkLease, prepareCountStrategyMachine, proveCountStrategies, proposeCountStrategiesForClosing, proveCountStrategyKind, proposeCountStrategyKindForClosing, selectedCountStrategies} from './count-strategies.ts'
+import {type LiftedWorkBudget} from './count-lifted-budget.ts'
+import {CountRecipeContexts} from './count-recipe-context.ts'
+import {CountRecipePass,runCountRecipeController,type CountControllerMember,type CountRecipeClosingEntry} from './count-recipe-controller.ts'
+import {discoverLiftedCountGuard,discoverLiftedCountOperations} from './count-lifted-shape.ts'
+import {completeWorkProfile} from './work-profile.ts'
+import {workLedger} from './work-admission.ts'
+import {exactRaw,workAdd,workSub,zeroWork} from './work-amount.ts'
+import {workMap,workFilter,workEntries} from './work-collections.ts'
+import {type CountTierBudget,countTierBudget,remainingCountTierBudget,ordinaryTierShare} from './count-tier-budget.ts'
+import {countRejectionBudget,remainingRejectionAllowance} from './count-rejection-budget.ts'
+import {countGenerationPhase} from './count-generation-phase.ts'
+import {countReachabilityScreen,optionalReachabilityScreen,type CountReachabilityFunding} from './count-reachability.ts'
+import {reconcileReachableRejections,withoutReachableRejections} from './count-reachability-reconcile.ts'
+import {rejectionStage} from './rejection-discovery.ts'
+import {type RejectionStage,rejectionFamily} from './rejection-stage.ts'
+import {reserveCountClosing,reserveCheckedCountClosing,countOrdinaryUntil,type CountClosingBudget} from './count-closing-budget.ts'
+import {rescopeCountProof} from './count-proof-rescope.ts'
+import {countRescopeFunding} from './count-rescope-funding.ts'
+import {countClosingNeeds} from './count-closing-needs.ts'
+import {countPrerequisiteComponents,type ComponentOutcome} from './count-prerequisite-components.ts'
+import {countPrerequisiteSchedule} from './count-prerequisite-plan.ts'
+import {countComponentAttemptBudget} from './count-component-budget.ts'
+import {prepareCountPrerequisiteMemory,type CountPrerequisiteMemory} from './count-prerequisite-memory.ts'
+import {discoverRowAgreement} from './row-agreement-shape.ts'
+import {countPremiseContext} from './count-premise-view.ts'
+import {countPremiseSearch} from './count-premise-search.ts'
 
 // (GDP_COUNTS_PROF: where a counted search's time goes, by phase, on stderr at the end; `countsDump.on`, set by research's
 // profiles: each step goal left unknown or with a model past GDP_COUNTS_DUMP_MIN (300) hypotheses, the first GDP_COUNTS_DUMP_N (3))
 export const cprof: Record<string, number> = {}
 export const countsDump: {on?: (goal: object) => void} = {}
 const tally = (k: string, n = 1) => { cprof[k] = (cprof[k] ?? 0) + n }
-const ptime = <T>(k: string, f: () => T): T => { const t = performance.now(); try { checkWall(k); const out = f(); checkWall(k); return out } finally { cprof[k] = (cprof[k] ?? 0) + performance.now() - t } }
+const ptime = <T>(k: string, f: () => T): T => { const t = countedTraceNow(); try { checkWall(k); const out = f(); checkWall(k); return out } finally { cprof[k] = (cprof[k] ?? 0) + countedTraceNow() - t } }
 let dumped = 0
 // (GDP_COUNTS_LAZY=0: every instance and pick certFor proposes in the goal at once, as before; `wide`: the narrow
 // instances at once, the widened goal's further instances and picks lazily)
@@ -309,17 +345,35 @@ export function certFor(goal: {hyps: C[]}, decls: {map: string, below: E, j: str
 // small instances reach; the guards' count comparisons (guardLaws, `guarded`); one key a row; the engine's minimal ∀
 // cubes of at most two literals (core/infer.ts's `cubes`, read off these small states, within a quarter of the search's
 // budget `ms`, 15 s at most), its template `shapes` (the caller's laws, or an ∃ law's frame), each guard `u < param` loosened where a caller reads u with no param bound.
-export function candidates(src: Parameters<typeof inferLaws>[0], m: Machine, caller: Law[], shapes: Law[], guarded: Law[], ms: number, until: number, support = new Set<Law>(), everystate?: EverystateHook): Law[] {
+export function candidates(src: Parameters<typeof inferLaws>[0], m: Machine, caller: Law[], shapes: Law[], guarded: Law[], ms: number, until: number, support = new Set<Law>(), publish?: (laws: Law[]) => void, everystate?: EverystateHook): Law[] {
   const source = 'machine' in src ? src.machine : src
   const states = ptime('small', () => smallOf(m))
   const evRows = everystate ? ptime('everystateSample', () => sampleStatesWithEverystate(source, everystate, {maxStates: 1000, symmetryView: 'auto'})) : []
   // (a law of the state only: one the kernel's scope refuses, reading an input or a count of the request (a guard's
   // comparison with a second request count), has no value at a state, and is not proposed)
-  const ofState = (l: Law) => { try { scope(m, [l]); return true } catch { return false } }
+  const ofState = (l: Law) => { try { scope(m, [l]); return true } catch(error) { if(publish&&error instanceof BudgetExpired)throw error;return false } }
   const trueAll = (l: Law) => clock() < until && ofState(l) && trueSmall(m, [l]) && (!evRows.length || evRows.every(({params: ep, st: est}) => holdsAt(m, l, ep, est, 4)))
-  const kinds: Law[] = Object.keys(m.maps ?? {}).map(mp => {
-    const most = Math.max(0, ...states.flatMap(({sts}) => sts.flatMap(st => [...(st.maps[mp]?.values() ?? [])])))
-    return {name: `${mp} at most ${most}`, forall: 'a$c', holds: {op: '<=', a: {op: 'get', map: mp, key: v('a$c')}, b: k(most)}} as Law
+  const paramBounded = new Set<string>(m.params)
+  if (m.assume) {
+    const flat = (c: C): C[] => (c.op === 'and' ? c.xs.flatMap(flat) : [c])
+    for (const c of flat(m.assume)) {
+      if ((c.op === '<' || c.op === '<=') && c.a.op === 'var' && c.b.op === 'var' && m.params.includes(c.b.name)) paramBounded.add(c.a.name)
+    }
+  }
+  const leavesOf = (e: E): E[] => (e.op === 'if' ? [...leavesOf(e.then), ...leavesOf(e.else)] : [e])
+  const readsParamBounded = (e: E): boolean => {
+    let hit = false
+    walk(e, o => { if (o.op === 'var' && typeof o.name === 'string' && paramBounded.has(o.name)) hit = true })
+    return hit
+  }
+  const kinds: Law[] = Object.keys(m.maps ?? {}).flatMap(mp => {
+    const w = m.step.maps?.[mp]
+    const dynamic = !!w && leavesOf(w.value).some(l => l.op !== 'const' && !(l.op === 'get' && l.map === mp))
+    const symbolic = !!w && leavesOf(w.value).some(l => l.op !== 'const' && !(l.op === 'get' && l.map === mp) && readsParamBounded(l))
+    const per = states.map(({sts}) => Math.max(0, ...sts.flatMap(st => [...(st.maps[mp]?.values() ?? [])])))
+    if (symbolic || (dynamic && per.length > 1 && new Set(per).size > 1)) return []
+    const most = Math.max(0, ...per)
+    return [{name: `${mp} at most ${most}`, forall: 'a$c', holds: {op: '<=', a: {op: 'get', map: mp, key: v('a$c')}, b: k(most)}} as Law]
   })
   // (a relation written at a composed key N·a + b under a quantified flag that its row a (or column b) holds no cell:
   // at most one b a row (one a a column), three keys read, which the engine's cubes of two keys can't state: one
@@ -356,9 +410,10 @@ export function candidates(src: Parameters<typeof inferLaws>[0], m: Machine, cal
     const w: Law = {...c, name: name === c.name ? `${c.name} (any ${shown.join(', ')})` : name, holds: {op: 'or', xs: c.holds.xs.map(d => (d.op === 'not' ? {op: 'not', x: {op: 'and', xs: conjs(d.x).filter(keep)}} : d))}}
     return trueAll(w) ? w : c
   }
-  const cubes = cubes0.map(loosened), fields = fieldLaws(m, false)
+  const loadedFields = env.GDP_COUNT_STRATEGIES === '1'
+  const cubes = cubes0.map(loosened), fields = fieldLaws(m, false, loadedFields)
   const lifted = guarded.filter(l => quorumCandidates.has(l)), ordinary = guarded.filter(l => !quorumCandidates.has(l))
-  const newFields = fieldLaws(m).slice(fields.length, fields.length + Math.max(0, 32 - lifted.length))
+  const newFields = fieldLaws(m, true, loadedFields).slice(fields.length, fields.length + Math.max(0, 32 - lifted.length))
   if (env.GDP_COUNTS_TRACE) console.error(`counts: small ${states.map(({sts}) => sts.length).join('/')}; cubes ${cubes.length} in ${Math.round(clock() - t1)} ms: ${cubes.map(l => l.name).join('; ')}`)
   // (a candidate whose every conjunct a law before it states, its keys named apart by place, is not proposed again: a
   // cell's maximum its kind's law states, a cube a guard's)
@@ -368,11 +423,13 @@ export function candidates(src: Parameters<typeof inferLaws>[0], m: Machine, cal
   }
   for (const l of caller) for (const q of parts(l)) said.add(q)
   const prefixes = scanPrefixes(m, [...caller, ...kinds, ...guarded, ...rowLaws, ...cubes])
-  const admit = (l: Law) => { const ps = parts(l); if (ps.every(q => said.has(q)) || !trueAll(l)) return false; for (const q of ps) said.add(q); return true }
+  const admitted:Law[]|undefined=publish?[]:undefined
+  const admit = (l: Law) => { const ps = parts(l); if (ps.every(q => said.has(q)) || !trueAll(l)) return false; for (const q of ps) said.add(q); if(admitted){admitted.push(l);publish?.(admitted.slice())} return true }
   let out = ptime('filter', () => [...kinds, ...ordinary, ...rowLaws, ...fields, ...prefixes, ...cubes].filter(admit))
   const carried = carryCandidates(m, [...caller, ...kinds, ...guarded, ...rowLaws, ...cubes])
   out.push(...ptime('filter', () => carried.filter(admit)))
-  out.push(...ptime('quorumFilter', () => [...lifted, ...newFields].filter(admit)))
+  // (a guarded field law is a weakening: admitted only when the stronger form it weakens was not)
+  out.push(...ptime('quorumFilter', () => loadedFields ? selectFieldLaws([...lifted, ...newFields], admit) : [...lifted, ...newFields].filter(admit)))
   if (lifted.length) {
     // Counts used only by rejected liftings must not spawn another family.
     const liftedCounts = new Set([...reads([...caller, ...out], mp => !!m.counts?.[mp]).values()].map(([mp]) => mp))
@@ -380,6 +437,9 @@ export function candidates(src: Parameters<typeof inferLaws>[0], m: Machine, cal
     if (liftedOneKeyCounts(source, m).some(name => liftedCounts.has(name))) {
       out.push(...ptime('countCubes', () => countCubes(source, m, states, liftedCounts).filter(admit)))
       out = ptime('finiteHoudini', () => finiteHoudini(source, m, caller, out, states, {
+        // Deterministic generation prefix: proposals, predecessor checks and
+        // request trials share one allowance, not a machine-speed wall stop.
+        ...(loadedFields ? {workLimit: 2_000} : {}),
         onFinish: row => { if (env.GDP_COUNTS_TRACE) console.error(`counts: finite result ${JSON.stringify(row)}`) },
         onDrop: d => { if (env.GDP_COUNTS_TRACE) console.error(`counts: finite drop ${d.round} ${d.law.name}`) },
         onRound: row => { if (env.GDP_COUNTS_TRACE) console.error(`counts: finite Houdini ${JSON.stringify(row)}`) },
@@ -406,7 +466,7 @@ export function candidates(src: Parameters<typeof inferLaws>[0], m: Machine, cal
 // laws that read one of its maps; with every kept law (twice a law at most), the nearer tier again after each kept.
 // Within two thirds of what is left (the rest the caller's: Houdini, or the whole set's proof), each goal an even share
 // of that over the candidates. `attempt` is the caller's proof: the counted goals, or the kernel's for plain laws.
-export type Tried<P> = {proof: P} | {stuck: string, refuted?: boolean}
+export type Tried<P> = {proof: P} | {stuck: string, refuted?: boolean, expired?: boolean, reason?: string}
 // Recovery proposals must not consume a successful ordinary attempt's allowance.
 // A deferred proposal keeps the latest warmed context, but never extends its deadline.
 export function withDeferredCountRecovery<P>(until: number, attempt: (defer: (recover: () => P | undefined) => void) => Tried<P>, ready: () => boolean = () => true): Tried<P> {
@@ -456,18 +516,52 @@ export function cone<P>(m: Machine, set: Law[], attempt: (law: Law, ls: Law[], m
 // --- the counted search ----------------------------------------------------------------------------------------------
 // Scheduling only. Candidate membership never authorizes an assumption or a result.
 export const activeSupport = (set: Law[], support: Set<Law>): boolean => set.some(l => support.has(l))
+// A selected row strategy runs before either ordinary pass, never after a
+// count-first attempt has already consumed its share. Default order is unchanged.
+function firstCountPass(m: Machine, law: Law, countFirst: boolean): 0 | 1 {
+  return countFirst && !(env.GDP_COUNT_STRATEGIES === '1' && discoverRowAgreement(m, law)) ? 1 : 0
+}
 // Count-specific scheduling needs count or global-state context, not merely a
 // primitive pointwise implication. Otherwise preserve the ordinary family first.
 export function countSupportContext(m:Machine,caller:Law[],set:Law[],support:Set<Law>):{laws:Law[],support:Set<Law>}{
   if(!activeSupport(set,support)||set.some(l=>support.has(l)&&(reads(l.holds,map=>!!m.counts?.[map]).size||!l.forall&&some(l.holds,node=>node.op==='var'&&typeof node.name==='string'&&Object.hasOwn(m.state,node.name)&&!l.some?.includes(node.name)))))return {laws:set,support}
   return {laws:set.filter(l=>caller.includes(l)||!support.has(l)),support:new Set()}
 }
-export function supportOrder(set: Law[], caller: Law[], support: Set<Law>, forModels = false): Law[] {
+export function supportOrder(set: Law[], caller: Law[], support: Set<Law>, forModels = false, m?: Machine): Law[] {
   if (forModels && !activeSupport(set, support)) return set
-  if (!activeSupport(set, support)) return [...set.filter(l => !caller.includes(l)), ...set.filter(l => caller.includes(l))]
-  return [...set.filter(l => support.has(l) && !caller.includes(l)), ...set.filter(l => caller.includes(l)), ...set.filter(l => !support.has(l) && !caller.includes(l))]
+  const ordered = !activeSupport(set, support)
+    ? [...set.filter(l => !caller.includes(l)), ...set.filter(l => caller.includes(l))]
+    : [...set.filter(l => support.has(l) && !caller.includes(l)), ...set.filter(l => caller.includes(l)), ...set.filter(l => !support.has(l) && !caller.includes(l))]
+  // Admission order only: keep model hypotheses, family membership, support
+  // status and every per-attempt allowance unchanged.
+  if (forModels || !m) return ordered
+  const countReaders = new Set(ordered.filter(l => reads(l.holds, mp => !!m.counts?.[mp]).size > 0))
+  if (env.GDP_COUNT_STRATEGIES === '1') {
+    const rows = new Set(ordered.filter(l => !countReaders.has(l) && discoverRowAgreement(m, l)))
+    if (rows.size) {
+      const ordinary = ordered.filter(l => !countReaders.has(l) && !rows.has(l))
+      return [...ordered.filter(l => countReaders.has(l)), ...ordered.filter(l => rows.has(l)),
+        ...ordinary.filter(l => support.has(l) && !caller.includes(l)), ...ordinary.filter(l => caller.includes(l)),
+        ...ordinary.filter(l => !support.has(l) && !caller.includes(l))]
+    }
+  }
+  if (!countReaders.size) return ordered
+  return [...ordered.filter(l => countReaders.has(l)),
+    ...ordered.filter(l => !countReaders.has(l) && support.has(l) && !caller.includes(l)),
+    ...ordered.filter(l => !countReaders.has(l) && caller.includes(l)),
+    ...ordered.filter(l => !countReaders.has(l) && !support.has(l) && !caller.includes(l))]
 }
-export type Counted = {proven: boolean, laws: Law[], m: Machine, proof?: {instances: Record<string, Instances>, certs: Record<string, CountCert>}, why?: string, goal?: string, witness?: Record<string, number>, run?: {params: Record<string, number>, trace: Record<string, unknown>[]}}
+export type Counted = {proven: boolean, laws: Law[], m: Machine, proof?: CountFamilyProof, why?: string, violation?: SmallViolation, goal?: string, witness?: Record<string, number>, run?: {params: Record<string, number>, trace: Record<string, unknown>[]}}
+export type CountedOptions = {refuteLaws?: Law[], acceptViolation?: (v: SmallViolation) => boolean, everystate?: EverystateHook}
+export type CountedRecipeClosingSnapshot=Readonly<{
+ version:'counted-recipe-closing/v1',controller:CountRecipeClosingEntry<ScopedCountProof>,
+ m:Machine,set:Law[],caller:Law[],initial:Law[],selected:ReadonlySet<Law>,structured:boolean,
+ closingBudget:CountClosingBudget|undefined,until:number,workAllowance:number,scopeEnabled:boolean,
+ active:ReadonlySet<string>,reachAbsent:boolean,transportDeclined:string|undefined
+}>
+// Observation only. The controller catches observer failures; they never
+// replace the production native verdict or replenish its work allowance.
+export const countRecipeClosingCapture:{on?:(snapshot:CountedRecipeClosingSnapshot)=>void}={}
 // On the counted clock (kernel/prove.ts's `counted`, the cost model's work at fullRate a millisecond), as the engine's
 // search is: counted fuel and ordering are unchanged up to the wall cutoff. The
 // wall is an independent hard ceiling, including sampling and generation. A slow
@@ -480,89 +574,195 @@ function structuredFallback(until: number, attempt: (structured: boolean) => Cou
   if (ordinary.proven || clock() >= until) return ordinary
   checkWall('structured fallback')
   countsDump.on?.({phase: 'structured-family-expansion'})
-  return attempt(true)
+  const structured = attempt(true)
+  // A local refusal may have crossed the direct caller's inherited phase.
+  // Check before withDeadline restores that phase on the return path.
+  checkWall('structured fallback completion')
+  return structured
 }
-export function searchCounted(m0: Machine, caller: Law[], ms = 60_000, opts?: {everystate?: EverystateHook}): Counted {
-  let m = m0
-  const run = () => withWall(searchWall(ms), (): Counted => {
+function falsifyCountedWithEverystate(m0: Machine, m: Machine, caller: Law[], everystate?: EverystateHook): Counted | undefined {
+  if (!everystate) return undefined
+  const ev = ptime('everystateFalsify', () => falsifyMachineWithEverystate(m0, caller, everystate))
+  if (!ev) return undefined
+  return {
+    proven: false,
+    laws: caller,
+    m,
+    goal: `${ev.law} @step (a run of ${ev.depth} steps from the start)`,
+    witness: ev.witness,
+    run: {
+      params: ev.params,
+      trace: ev.trace.map(inp => Object.fromEntries(Object.entries(inp).map(([k2, v2]) => [k2, typeof v2 === 'number' ? v2 : Object.fromEntries(v2)]))),
+    },
+    why: `refuted by everystate (${ev.law} in ${ev.depth} steps)`,
+  }
+}
+export function searchCounted(m0: Machine, caller: Law[], ms = 60_000, opts?: CountedOptions): Counted {
+  const reject=env.GDP_COUNT_REJECTIONS==='1'&&env.GDP_COUNT_TIERS==='1'&&env.GDP_COUNT_STRATEGIES==='1'
+  let m = m0,rejecting=false
+  const check = {laws: opts?.refuteLaws ?? caller, accept: opts?.acceptViolation}
+  const run = ():Counted => {
+   const result=withWall(searchWall(ms), ():Counted|(()=>Counted) => {
     try {
+      const start=reject?fullWork()/fullRate:0
       const g = ptime('guards', () => guardLaws(m0))
       m = {...m0, counts: {...m0.counts, ...g.counts}}
-      ptime('small', () => smallOf(m, m0))
-      return counted(fullRate, () => searchCounted0(m0, g, m, caller, ms, opts?.everystate), true)
+      if(reject&&g.laws.some(law=>quorumCandidates.has(law))){rejecting=true;return withCountedSearchPolicy(true,()=>counted(fullRate,()=>searchCounted0(m0,g,m,caller,ms,remainingCountTierBudget(start,ms,1),opts),true))}
+      // Leave the native preparation wall before selecting a legacy proxy.
+      // Locked rejecting ancestors and ordinary legacy mode keep the old path.
+      if(canUseCountedProxy())return ()=>withCountedSearchPolicy(false,()=>withWall(searchWall(ms),()=>{
+        try{
+          const checked = ptime('small',()=>smallOfChecked(m,check,m0))
+          if (checked.violation) return falsifyCountedWithEverystate(m0, m, caller, opts?.everystate) ?? {proven:false,laws:caller,m,why:'a law fails on the small instances',violation:checked.violation}
+          const preChecked = checked.checkedAll ? new Set(check.laws) : undefined
+          return counted(fullRate,()=>searchCounted0(m0,g,m,caller,ms,undefined,opts,preChecked),true)
+        }catch(error){
+          if(!(error instanceof WallExpired))throw error
+          return {proven:false,laws:caller,m,why:error.message}
+        }
+      }))
+      const checked = ptime('small', () => smallOfChecked(m, check, m0))
+      if (checked.violation) return falsifyCountedWithEverystate(m0, m, caller, opts?.everystate) ?? {proven: false, laws: caller, m, why: 'a law fails on the small instances', violation: checked.violation}
+      const preChecked = checked.checkedAll ? new Set(check.laws) : undefined
+      return counted(fullRate, () => searchCounted0(m0, g, m, caller, ms, undefined, opts, preChecked), true)
     } catch (e) {
-      if (!(e instanceof WallExpired)) throw e
-      return {proven: false, laws: caller, m, why: e.message}
+      if (!(e instanceof WallExpired)&&!(rejecting&&e instanceof BudgetExpired)) throw e
+      return {proven: false, laws: caller, m, why: e instanceof BudgetExpired?workRefusalWhy(e):e.message}
     }
-  })
+   })
+   return typeof result==='function'?result():result
+  }
   if (!env.GDP_COUNTS_PROF) return run()
   cdclStats.on = true
-  const t = performance.now(), out = run()
-  console.error(`counts: prof total ${Math.round(performance.now() - t)} ms; ${Object.entries(cprof).map(([k2, x]) => `${k2} ${Math.round(x)}`).join(', ')}; cdcl runs ${cdclStats.runs} conflicts ${cdclStats.conflicts} decisions ${cdclStats.decisions} solveMs ${Math.round(cdclStats.solveMs)} rowsMs ${Math.round(cdclStats.rowsMs)} coreMs ${Math.round(cdclStats.coreMs)} unfoldMs ${Math.round(cdclStats.unfoldMs)} lpMs ${Math.round(cdclStats.lpMs)} boundMs ${Math.round(cdclStats.boundMs)} orderMs ${Math.round(cdclStats.orderMs)} fmCalls ${cdclStats.fmCalls} lpMisses ${cdclStats.lpMisses} lpUnknown ${cdclStats.lpUnknown} missMs ${Math.round(cdclStats.missMs)} fastMs ${Math.round(cdclStats.fastMs)} fmOpenMs ${Math.round(cdclStats.fmOpenMs)} fmLeafMs ${Math.round(cdclStats.fmLeafMs)} nodes ${cdclStats.nodes}`)
+  const t = countedSearchNow(), out = run()
+  console.error(`counts: prof total ${Math.round(countedSearchNow() - t)} ms; ${Object.entries(cprof).map(([k2, x]) => `${k2} ${Math.round(x)}`).join(', ')}; cdcl runs ${cdclStats.runs} conflicts ${cdclStats.conflicts} decisions ${cdclStats.decisions} solveMs ${Math.round(cdclStats.solveMs)} rowsMs ${Math.round(cdclStats.rowsMs)} coreMs ${Math.round(cdclStats.coreMs)} unfoldMs ${Math.round(cdclStats.unfoldMs)} lpMs ${Math.round(cdclStats.lpMs)} boundMs ${Math.round(cdclStats.boundMs)} orderMs ${Math.round(cdclStats.orderMs)} fmCalls ${cdclStats.fmCalls} lpMisses ${cdclStats.lpMisses} lpUnknown ${cdclStats.lpUnknown} missMs ${Math.round(cdclStats.missMs)} fastMs ${Math.round(cdclStats.fastMs)} fmOpenMs ${Math.round(cdclStats.fmOpenMs)} fmLeafMs ${Math.round(cdclStats.fmLeafMs)} nodes ${cdclStats.nodes}`)
   return out
 }
-function searchCounted0(m0: Machine, g: ReturnType<typeof guardLaws>, m: Machine, caller: Law[], ms: number, everystate?: EverystateHook): Counted {
-  const until = clock() + ms
-  const smallOk = caller.every(l => clock() < until && trueSmall(m, [l]))
-  if (everystate && clock() < until) {
-    const ev = ptime('everystateFalsify', () => falsifyMachineWithEverystate(m0, caller, everystate))
-    if (ev) {
-      return {
-        proven: false,
-        laws: caller,
-        m,
-        goal: `${ev.law} @step (a run of ${ev.depth} steps from the start)`,
-        witness: ev.witness,
-        run: {
-          params: ev.params,
-          trace: ev.trace.map(inp => Object.fromEntries(Object.entries(inp).map(([k2, v2]) => [k2, typeof v2 === 'number' ? v2 : Object.fromEntries(v2)]))),
-        },
-        why: `refuted by everystate (${ev.law} in ${ev.depth} steps)`,
-      }
-    }
+function searchCounted0(m0: Machine, g: ReturnType<typeof guardLaws>, m: Machine, caller: Law[], ms: number,tiers?:CountTierBudget,opts?:CountedOptions,preChecked?:Set<Law>): Counted {
+  if(tiers)return searchCountedWithRejection(m0,g,m,caller,ms,tiers,opts)
+  const tierRun: CountTierRun = {start: clock(),source:m0}, until = tierRun.start + ms
+  const smallOk = caller.every(l => clock() < until && (preChecked?.has(l) || trueSmall(m, [l])))
+  if (opts?.everystate && clock() < until) {
+    const ev = falsifyCountedWithEverystate(m0, m, caller, opts.everystate)
+    if (ev) return ev
   }
   if (!smallOk) return {proven: false, laws: caller, m, why: clock() < until ? 'a law fails on the small instances' : 'time'}
   const t1 = clock()
   // (GDP_COUNTS_GIVEN=1, research's: the callers alone, no candidate: whether a set written whole goes through)
   const support = new Set<Law>()
-  let set = env.GDP_COUNTS_GIVEN === '1' ? [...caller] : [...caller, ...candidates(m0, m, caller, caller, g.laws, ms, until, support, everystate)]
+  let set = env.GDP_COUNTS_GIVEN === '1' ? [...caller] : [...caller, ...candidates(m0, m, caller, caller, g.laws, ms, until, support, undefined, opts?.everystate)]
   countsDump.on?.({phase: 'candidates', machine: m, laws: set})
   if (env.GDP_COUNTS_TRACE) console.error(`counts: candidates at ${Math.round(clock() - t1)} ms: ${set.map(l => l.name).join('; ')}`)
   const context=countSupportContext(m,caller,set,support)
   return structuredFallback(until, structured => {
-    const result=admitCountedFamilyOnce(m,caller,context.laws,context.support,until,structured)
+    const result=admitCountedFamilyOnce(m,caller,context.laws,context.support,until,structured,tierRun)
     // Preserve full-context fallback before trying extra witness families.
-    return result.proven||context.laws.length===set.length||clock()>=until?result:admitCountedFamilyOnce(m,caller,set,context.support,until,structured)
+    return result.proven||context.laws.length===set.length||clock()>=until?result:admitCountedFamilyOnce(m,caller,set,context.support,until,structured,tierRun)
   })
 }
 
-// Candidate scheduling only. Every returned family still goes through finish.
-export function admitCountedFamily(m:Machine,caller:Law[],initial:Law[],support:Set<Law>,until:number):Counted {
-  return structuredFallback(until, structured => admitCountedFamilyOnce(m,caller,initial,support,until,structured))
+// Production rejection is a relative size-two pass inside the existing generation
+// tier. Its single ledger and absolute endpoints survive every admission fallback.
+function searchCountedWithRejection(m0:Machine,g:ReturnType<typeof guardLaws>,m:Machine,caller:Law[],ms:number,tiers:CountTierBudget,opts?:CountedOptions):Counted{
+ const plan=countRejectionBudget(tiers,true)
+ if(!plan)return searchCounted0(m0,g,m,caller,ms,undefined,opts)
+ const until=tiers.until,tierRun:CountTierRun={start:until-tiers.workAllowance,budget:tiers,source:m0},support=new Set<Law>(),originalCounts={...m.counts}
+ let partial=[...caller]
+ const check = {laws: opts?.refuteLaws ?? caller, accept: opts?.acceptViolation}
+ const generated=countGenerationPhase(plan.captureUntil,()=>{
+  for(const law of g.laws){try{scope(m,[law]);partial.push(law)}catch(error){if(error instanceof BudgetExpired)throw error}}
+  const checked=ptime('small',()=>smallOfChecked(m,check,m0))
+  if(checked.violation)return {valid:false as const,set:[...caller],violation:checked.violation}
+  const preChecked=checked.checkedAll?new Set(check.laws):undefined
+  if(!caller.every(law=>clock()<until&&(preChecked?.has(law)||trueSmall(m,[law]))))return {valid:false as const,set:[...caller]}
+  const set=env.GDP_COUNTS_GIVEN==='1'?[...caller]:[...caller,...candidates(m0,m,caller,caller,g.laws,ms,plan.captureUntil,support,laws=>{partial=[...caller,...laws]},opts?.everystate)]
+  return {valid:true as const,set}
+ })
+ if(!generated.complete)m.counts={...originalCounts,...m.counts}
+ const bundle=generated.complete?generated.value:{valid:true as const,set:partial}
+ countsDump.on?.({phase:'count-generation-result',complete:generated.complete,...plan,workAllowance:tiers.workAllowance})
+ if(!bundle.valid)return {proven:false,laws:caller,m,why:'a law fails on the small instances',...(bundle.violation?{violation:bundle.violation}:{})}
+ let set=bundle.set
+ countsDump.on?.({phase:'candidates',machine:m,laws:set,partial:!generated.complete})
+ const allowance=remainingRejectionAllowance(plan,clock())
+ const rejections=rejectionStage(m0,m,caller,set,allowance)
+ set=rejections.active()
+ countsDump.on?.({phase:'count-rejection-result',work:rejections.screenWork,replayWork:rejections.work(),removed:rejections.evidence().map(e=>({kind:e.kind,name:e.law.name})),phases:rejections.phases,remaining:set.length,safety:rejections.safety(),replayEvidence:()=>rejections.evidence()})
+ countsDump.on?.({phase:'post-rejection-candidates',machine:m,laws:set})
+ const context=countSupportContext(m,caller,set,support)
+ return structuredFallback(until,structured=>{
+  const result=admitCountedFamilyOnce(m,caller,context.laws,support,until,structured,tierRun,rejections)
+  return result.proven||context.laws.length===set.length||clock()>=until?result:admitCountedFamilyOnce(m,caller,set,support,until,structured,tierRun,rejections)
+ })
 }
-function admitCountedFamilyOnce(m:Machine,caller:Law[],initial:Law[],support:Set<Law>,until:number,structured:boolean):Counted {
+
+// One reservation survives context and structured fallbacks.
+type CountTierRun = {start: number, source?:Machine, budget?: CountTierBudget, prerequisites?:CountPrerequisiteMemory<ScopedCountProof>, reachability?:{key:string,screen:ReturnType<typeof countReachabilityScreen>},reachFunding?:CountReachabilityFunding,recipeContexts?:CountRecipeContexts<CountRecipePass<ScopedCountProof>>}
+// Candidate scheduling only. Every returned family still goes through finish.
+export function admitCountedFamily(m:Machine,caller:Law[],initial:Law[],support:Set<Law>,until:number,tiers?:CountTierBudget):Counted {
+  if (tiers && tiers.until !== until) throw new RangeError('mismatched tier deadline')
+  const tierRun: CountTierRun = {start: tiers ? until - tiers.workAllowance : clock(), budget: tiers?.active ? tiers : undefined,source:m}
+  return structuredFallback(until, structured => admitCountedFamilyOnce(m,caller,initial,support,until,structured,tierRun))
+}
+function admitCountedFamilyOnce(m:Machine,caller:Law[],initial:Law[],support:Set<Law>,until:number,structured:boolean,tierRun:CountTierRun,rejections?:RejectionStage):Counted {
+  if(rejections)initial=rejectionFamily(rejections,initial)
   const previous = proofOrigins.enabled
   if (env.GDP_COUNT_LEMMA_CUTS === '1') proofOrigins.enabled = true
-  try { return admitCountedFamily0(m, caller, initial, support, until, structured) }
+  try {
+    if (env.GDP_COUNT_STRATEGIES === '1') m = prepareCountStrategyMachine(m, initial, until, event => countsDump.on?.({phase: 'count-strategy-context', ...event}))
+    const selected = env.GDP_COUNT_STRATEGIES === '1' && env.GDP_COUNT_TIERS === '1' ? new Set(selectedCountStrategies(m, initial)) : new Set<Law>()
+    const budget = selected.size ? (tierRun.budget = reserveCountClosing(tierRun.budget ?? countTierBudget(tierRun.start, until, selected.size), finalCountStepDeferralEnabled() && env.GDP_COUNT_CLOSING_RESERVE === '1')) : undefined
+    if (budget) countsDump.on?.({phase: 'count-tier-plan', ...budget, selected: [...selected].map(law => law.name)})
+    return admitCountedFamily0(m, caller, initial, support, until, structured, budget, selected, budget && 'closingMode' in budget ? budget.workAllowance : Math.max(0, until - tierRun.start),tierRun,rejections)
+  }
   finally { proofOrigins.enabled = previous }
 }
-function admitCountedFamily0(m:Machine,caller:Law[],initial:Law[],support:Set<Law>,until:number,structured:boolean):Counted {
+function admitCountedFamily0(m:Machine,caller:Law[],initial:Law[],support:Set<Law>,until:number,structured:boolean,budget:CountTierBudget|undefined,selected:Set<Law>,workAllowance:number,tierRun:CountTierRun,rejections?:RejectionStage):Counted {
   if(!caller.every(l=>initial.includes(l)))return {proven:false,laws:initial,m,why:'missing caller'}
-  let set=initial.slice()
-  const attempts = countedAttempts(m, caller, support, until, structured), traced = attempts.traced
+  let closingBudget = budget && 'closingMode' in budget ? budget as CountClosingBudget : undefined
+  if (closingBudget) until = countOrdinaryUntil(closingBudget)
+  const prerequisiteFirst = !!closingBudget && env.GDP_COUNT_PREREQUISITES === '1'
+  const proofGuided = prerequisiteFirst && env.GDP_COUNT_PROOF_GUIDED_SCHEDULING === '1'
+  const beforeClosing = <T>(body:()=>T,onLocalExpiration?:()=>void):T|undefined => {
+    if (!prerequisiteFirst) return body()
+    return withSearchAllowance<T|undefined>(until,body,error=>{
+      if(!isLocalCountExpiration(error,closingBudget!.until))throw error
+      onLocalExpiration?.();return undefined
+    })
+  }
+  let set=rejections?rejectionFamily(rejections,initial):initial.slice()
+  let reach:ReturnType<typeof countReachabilityScreen>|undefined
+  if(proofGuided)reach=optionalReachabilityScreen(()=>{
+    const setup=clock(),key=JSON.stringify(m)
+    if(tierRun.reachability?.key!==key)tierRun.reachability={key,screen:countReachabilityScreen(tierRun.source??m,m,caller,workAllowance,undefined,tierRun.reachFunding??=new Map())}
+    const screen=tierRun.reachability.screen
+    set=withoutReachableRejections(set,screen.rejectedNames())
+    countsDump.on?.({phase:'count-reachability-setup',units:(clock()-setup)*fullRate})
+    return screen
+  })
+  const scopeEnabled = env.GDP_COUNT_STRATEGIES === '1'
+  const attempts = countedAttempts(m, caller, support, proofGuided ? closingBudget!.until : until, structured, selected, workAllowance, budget, prerequisiteFirst ? initial : undefined), traced = attempts.traced
   const isCount = (mp: string) => !!m.counts?.[mp]
   // Prove the proposed set together. A preliminary cone reproved many helpers in
   // several smaller contexts before asking these same induction goals. Houdini
   // drops failed helpers and carries proofs whose instantiated support survives.
   // Every returned set still passes checkCountedLaws, including all caller laws.
-  const finish = (ls: Law[], proof: {instances: Record<string, Instances>, certs: Record<string, CountCert>}): Counted => {
+  const finish = (ls: Law[], proof: CountFamilyProof, targetFamily=true): Counted => {
+    const close = (candidate: CountFamilyProof): boolean => {
+      if (!closingBudget) return closingCountCheck(() => checkCountedLaws(m, ls, candidate))
+      const start = clock()
+      countsDump.on?.({phase:'count-family-closing',stage:'start',at:start,end:withinDeadline(closingBudget.until),laws:ls.map(l=>l.name)})
+      const checked = withDeadline(closingBudget.until, () => closingCountCheck(() => checkCountedLaws(m, ls, candidate)))
+      countsDump.on?.({phase:'count-family-closing',stage:'end',checked,at:clock(),units:(clock()-start)*fullRate})
+      return checked
+    }
     let proposed = proof
     if (env.GDP_COUNT_LEMMA_CUTS === '1') {
       // This pass performs no search work. Reuse the enclosing wall deadline; outside one,
       // conservatively cap its wall time by the remaining counted allowance. Neither budget is extended.
-      const wall = wallAt(), end = Number.isFinite(wall) ? wall : performance.now() + Math.max(0, until - clock())
+      const wall = wallAt(), end = Number.isFinite(wall) ? wall : countedSearchNow() + Math.max(0, until - clock())
       for (const {goal, decls} of countedObligations(m, ls, proof.instances)) {
-        if (performance.now() >= end) break
+        if (countedSearchNow() >= end) break
         const cert = proof.certs[goal.name]
         if (!cert || cert.lemmas?.length) continue
         const expanded = mcGoal(goal.hyps, decls, cert)
@@ -570,59 +770,417 @@ function admitCountedFamily0(m:Machine,caller:Law[],initial:Law[],support:Set<La
         if (shared) proposed = {...proposed, certs: {...proposed.certs, [goal.name]: {...cert, tree: shared.tree, lemmas: shared.lemmas}}}
       }
     }
-    if (proposed !== proof && ptime('kernel', () => checkCountedLaws(m, ls, proposed))) proof = proposed
-    else if (!ptime('kernel', () => checkCountedLaws(m, ls, proof))) return {proven: false, laws: ls, m, why: 'the kernel refused the set'}
+    if (proposed !== proof && ptime('kernel', () => close(proposed))) {
+      // Sharing may retain a wider independent-cut source slice. Never attach
+      // pre-sharing premise metadata to a different final certificate.
+      if (!scopeEnabled) proof = proposed
+      else {
+      const premises = {...proof.premises}
+      for (const law of ls) if ([' @start', ' @step'].some(suffix => proposed.certs[law.name + suffix] !== proof.certs[law.name + suffix])) {
+        const scoped = ptime('premise-scope', () => scopeCountProof(m, law, ls, {instances: proposed.instances[law.name] ?? {}, certs: proposed.certs}, until))
+        if (scoped) premises[law.name] = scoped.premises.map(p => p.name)
+        else delete premises[law.name]
+      }
+      proof = {...proposed, premises}
+      }
+    } else if (!ptime('kernel', () => close(proof))) return {proven: false, laws: ls, m, why: 'the kernel refused the set'}
     // Output-only observation, after the unchanged checker accepts every obligation.
-    countsDump.on?.({phase: 'closed-family', machine: m, laws: ls, proof, checked: true})
+    countsDump.on?.({phase: targetFamily?'closed-family':'closed-subfamily', machine: m, laws: ls, proof, checked: true})
+    if(!targetFamily)return {proven:false,laws:ls,m,why:'closed subfamily excludes caller'}
     return {proven: true, laws: ls, m, proof}
   }
+  const recipeJoint=():Counted=>{
+    const prepared=beforeClosing(()=>{
+      const context=countScopeContextKey(m,set)
+      const pass=(tierRun.recipeContexts??=new CountRecipeContexts<CountRecipePass<ScopedCountProof>>()).acquire(context,structured,()=>{
+        const plan=countPrerequisiteSchedule(m,set,selected,until)
+        const members=workMap(set,(law,reference):CountControllerMember=>({name:law.name,reference,recipes:workMap(plan.recipes.get(law.name)??[],recipe=>{
+          const shape=recipe.id==='lifted'?discoverLiftedCountGuard(m,law,set):undefined
+          const operations=shape&&discoverLiftedCountOperations(m,shape)
+          return {...recipe,...(operations?{caseKeys:workMap(operations,operation=>'op:'+operation.value,'count recipe case inventory')}:{})}
+        },'count recipe inventory')}),'count member inventory')
+        return new CountRecipePass<ScopedCountProof>(members,context)
+      },event=>countsDump.on?.(event))
+      if(!pass)return {kind:'context-changed' as const}
+      return {kind:'ready' as const,pass,
+        lawByName:new Map(workMap(set,law=>[law.name,law] as const,'count recipe law lookup')),
+        active:new Set(workMap(set,law=>law.name,'count active inventory')),
+        targets:workMap(caller,law=>law.name,'count recipe targets')}
+    })
+    if(!prepared||prepared.kind!=='ready')return {proven:false,laws:set,m,why:prepared?.kind==='context-changed'?'recipe fixed inventory context changed':'recipe planning budget'}
+    const {lawByName,active,targets,pass}=prepared
+    const tick=()=>workLedger.start('ticks',1,'count recipe adapter')
+    const reconcile=()=>{if(reach)for(const name of reach.rejectedNames()){tick();active.delete(name)}}
+    const screen=(law:Law,ordinary:number,citing:number):boolean=>{
+      if(!reach)return true
+      try{
+        const row=reach.screen(law,ordinary,citing,Infinity,attempts.countermodel(law))
+        if(row)countsDump.on?.({phase:'count-reachability',...row})
+        return !!row&&row.outcome!=='rejected'&&reach.safety()!=='broken'
+      }finally{reconcile()}
+    }
+    if(beforeClosing(()=>{reconcile();return true})!==true)return {proven:false,laws:set,m,why:'recipe reconciliation budget'}
+    attempts.houdini=true
+    const transportDeclined=undefined
+    const outcome=runCountRecipeController(pass,targets,{
+      active,observe:event=>countsDump.on?.(event),
+      beforeClosing:countRecipeClosingCapture.on?controller=>countRecipeClosingCapture.on!({
+        version:'counted-recipe-closing/v1',controller,m,set,caller,initial,selected,structured,
+        closingBudget,until,workAllowance,scopeEnabled,active,reachAbsent:reach===undefined,transportDeclined
+      }):undefined,
+      preflight:(name,recipe)=>{
+        const law=lawByName.get(name)
+        // The requested legacy screen allowance is clipped by the existing
+        // exact member/phase/root scopes; it never creates a new root.
+        return !!law&&active.has(name)&&(recipe.kind!=='ordinary'||screen(law,workAllowance,0))
+      },
+      construct:(name,recipe,lease)=>{
+        const law=lawByName.get(name)
+        if(!law||!active.has(name)||reach?.safety()==='broken')return
+        let proof:CountLawProof|undefined
+        if(recipe.kind==='strategy'){
+          if(recipe.caseKeys!==undefined)proof=lease&&attempts.exactStrategy(law,set,lease)
+          else if(recipe.id==='row'||recipe.id==='guard')proof=attempts.strategyProposal(law,set,recipe.id)
+          else countsDump.on?.({phase:'count-strategy',law:name,stage:'decline',reason:recipe.id==='lifted'?'missing-lifted-case-inventory':'unsupported-strategy-recipe',recipe:recipe.id})
+        }
+        else{
+          let result=traced(law,set,0,Infinity,false)
+          if(!('proof'in result)&&!result.refuted&&attempts.counted)result=traced(law,set,1,Infinity,false)
+          if('proof'in result)proof=result.proof
+          else if(result.expired)throw new BudgetExpired('ordinary recipe cutoff')
+        }
+        return proof
+      },
+      capture:(name,recipe,proof)=>{
+        const law=lawByName.get(name)
+        if(!law)return
+        const before=workLedger.actual();let identity=zeroWork
+        const captured=withCountScopeIdentityObservation(amount=>{identity=workAdd(identity,amount)},()=>{
+          const scoped=rescopeCountProof(m,law,set,proof!,new Set(pass.held().keys()),Infinity,
+            event=>countsDump.on?.({phase:'count-component-rescope',law:name,...event}),countRescopeFunding())
+          if(!scoped)return
+          const checkedReduced=isCheckedReducedScope(scoped,m,set)
+          return {payload:scoped,premises:workMap(scoped.premises,p=>p.name,'count recipe scoped names'),checkedReduced}
+        })
+        countsDump.on?.({phase:'count-rescope-identity',law:name,rawWork:exactRaw(identity),rootEpoch:workLedger.snapshot().rootEpoch})
+        if(!captured)return
+        const effective=new Set<string>()
+        for(const dependency of captured.premises){tick();effective.add(dependency)}
+        if(!captured.checkedReduced)for(const dependency of recipe.required??[]){tick();effective.add(dependency)}
+        for(const dependency of effective){tick();const premise=lawByName.get(dependency);if(premise&&!screen(premise,0,workAllowance))return}
+        return {...captured,checkCost:workSub(workLedger.actual(),before)}
+      },
+      close:(rows,targetInFamily,wholeClosed)=>{
+        const replay=(selected:typeof rows,route:'needed'|'whole-held'):{result:Counted,replayDeclined:boolean}=>{
+          const declines:CountReplayDecline[]=[]
+          const names=new Set(workMap(selected,row=>row.id,'count closing inventory'))
+          const family=workFilter(set,law=>names.has(law.name),'count closing family'),instances:Record<string,Instances>={},certs:Record<string,CountCert>={},premises:Record<string,readonly string[]>={}
+          if(reach?.safety()==='broken')return {result:{proven:false,laws:family,m,why:'reachable caller counterexample'},replayDeclined:false}
+          for(const row of selected){
+            tick()
+            // Transport the original captured payload on the unchanged model;
+            // never search, repair a certificate, or reuse a partial first try.
+            const proof=replayScopedCountProof(m,family,row.payload,Infinity,{deferToClosing:true,sourceFamily:set,onDecline:decline=>declines.push(decline),diagnostic:{route}})
+            if(!proof){
+              const decline=declines[declines.length-1]
+              countsDump.on?.({phase:'count-recipe-closing-decline',family:route,member:row.id,obligation:decline?.obligation??null,case:decline?.case??null,reason:decline?.reason??'unclassified',detail:decline})
+              const why=declines.map(d=>'member='+d.member+', obligation='+(d.obligation??'<family>')+', case='+d.case+':'+d.reason+(d.premise?', law='+d.premise:'')).join(' | ')
+              const blockers=decline?.blockers??(decline?.reason==='missing-premise'&&decline.premise?[decline.premise]:[])
+              if(blockers.length)countsDump.on?.({phase:'count-recipe-closing-blocker',family:route,member:row.id,laws:blockers,detail:decline})
+              const label=blockers.length?'BLOCKER outside-closing-family laws '+blockers.join(', '):'recipe closing replay declined'
+              return {result:{proven:false,laws:family,m,why:label+' ['+route+']: '+(why||'member='+row.id+', unclassified')},replayDeclined:true}
+            }
+            instances[row.id]=proof.instances
+            for(const [name,cert]of workEntries(proof.certs,'count closing certificates'))certs[name]=cert as CountCert
+            premises[row.id]=proof.premises??row.premises
+          }
+          if(reach)countsDump.on?.({phase:'count-reachability-summary',rows:reach.receipts(initial),replayEvidence:reach.evidence})
+          let hasCallers=targetInFamily
+          for(const law of caller){tick();if(!names.has(law.name))hasCallers=false}
+          return {result:finish(family,{instances,certs,premises},hasCallers),replayDeclined:false}
+        }
+        // Choose the greatest already CLOSED HELD family before replay. No
+        // supplier reconstruction, retry, new recipe, scope or native fallback.
+        return replay(wholeClosed?.()??rows,wholeClosed?'whole-held':'needed').result
+      }
+    })
+    countsDump.on?.({phase:'count-recipe-summary',reason:outcome.reason,failure:outcome.failure,closingRoute:outcome.closingRoute,proven:outcome.result?.proven??false})
+    const diagnostic='recipe pass: '+outcome.reason+(outcome.failure?'; '+outcome.failure.reason:'')
+    if(!outcome.result)return {proven:false,laws:set,m,why:diagnostic}
+    return outcome.result.proven?outcome.result:{...outcome.result,why:(outcome.result.why?outcome.result.why+'; ':'')+diagnostic}
+  }
+  const joint = (): Counted => {
+    const planned=beforeClosing(()=>countPrerequisiteSchedule(m,set,selected,until))
+    if(!planned)return {proven:false,laws:set,m,why:'prerequisite planning budget'}
+    const ranked=[...new Set([...caller,...supportOrder(set,caller,support,false,m)])]
+    const order=ranked.sort((a,b)=>planned.costs.get(a.name)!-planned.costs.get(b.name)!)
+    const restored=prepareCountPrerequisiteMemory(tierRun.prerequisites,m,set),remembered=tierRun.prerequisites=restored.state
+    const scopes=remembered.scopes,ends=new Map<string,number>(),attempted=new Set<string>()
+    const queue=countPrerequisiteComponents(order.map(l=>l.name),planned.requirements,[...selected].map(l=>l.name),[...remembered.committed],{...planned,discoveryFirst:true,proofGuided,discoveryContexts:remembered.discoveryContexts,targets:caller.map(l=>l.name),held:new Map([...scopes].map(([name,scope])=>[name,scope.premises.map(p=>p.name)])),discovered:[...remembered.discovered],failed:[...remembered.failed]})
+    const ordinaryCount=Math.max(1,set.filter(l=>!selected.has(l)).length)
+    const reachSummary=()=>{if(reach)countsDump.on?.({phase:'count-reachability-summary',rows:reach.receipts(initial),replayEvidence:reach.evidence})}
+    let activeAttempt:string|undefined,restarted=false
+    const members=new Set(order.map(law=>law.name))
+    const reconcile=()=>{
+      if(!reach)return
+      const delta=reconcileReachableRejections(queue,members,reach.rejectedNames(),scopes,remembered.committed,activeAttempt)
+      if(!delta.rejected.length)return
+      activeAttempt=undefined;restarted=true
+      remembered.failed=new Set(queue.failed());remembered.discoveryContexts=queue.discoveryContexts()
+      set=withoutReachableRejections(set,delta.rejected)
+      countsDump.on?.({phase:'count-reachability-invalidated',...delta})
+    }
+    const probe=(law:Law,ordinary:number,citing:number,end:number)=>{
+      if(!reach)return undefined
+      const screen=reach
+      reconcile();if(restarted)return undefined
+      const before=clock()
+      let row:ReturnType<typeof screen.screen>|undefined
+      try{row=beforeClosing(()=>screen.screen(law,ordinary,citing,end,attempts.countermodel(law)))}
+      finally{reconcile()}
+      if(row)countsDump.on?.({phase:'count-reachability',...row,invocationUnits:(clock()-before)*fullRate})
+      return row
+    }
+    const updateReserve=()=>{
+      if(!proofGuided)return
+      const costs=[...scopes.values()].flatMap(scope=>scope.checkWork===undefined?[]:[scope.checkWork])
+      closingBudget=reserveCheckedCountClosing(closingBudget!,costs,clock())
+      budget=tierRun.budget=closingBudget;until=closingBudget.searchUntil
+      countsDump.on?.({phase:'count-closing-reserve',at:clock(),checkedPackets:costs.length,checkedWork:costs.reduce((a,b)=>a+b,0),...closingBudget})
+    }
+    reconcile()
+    updateReserve()
+    attempts.houdini=true
+    countsDump.on?.({phase:'count-prerequisite-plan',premises:Object.fromEntries(planned.requirements),recipes:Object.fromEntries(planned.recipes),until,rootUntil:closingBudget!.until})
+    countsDump.on?.({phase:'count-prerequisite-memory',held:[...scopes.keys()],members:[...remembered.committed],invalidated:restored.invalidated})
+    const closeReady=():Counted|undefined=>{
+      const available=new Set(queue.available()),needed=countClosingNeeds(caller.map(l=>l.name),scopes)
+      if(![...needed].every(name=>available.has(name)&&scopes.has(name)))return undefined
+      const family=set.filter(l=>needed.has(l.name)),instances:Record<string,Instances>={},certs:Record<string,CountCert>={},premises:Record<string,readonly string[]>={}
+      for(const member of family){
+        const proof=beforeClosing(()=>ptime('premise-replay',()=>replayScopedCountProof(m,family,scopes.get(member.name)!,until,{deferToClosing:true,sourceFamily:set})))
+        if(!proof)return {proven:false,laws:set,m,why:'component replay declined'}
+        instances[member.name]=proof.instances;Object.assign(certs,proof.certs);premises[member.name]=proof.premises??[]
+      }
+      reachSummary()
+      return finish(family,{instances,certs,premises})
+    }
+    const alreadyClosed=closeReady()
+    if(alreadyClosed)return alreadyClosed
+    while(clock()<until){
+      restarted=false
+      const decision=queue.next()
+      if(!decision)break
+      activeAttempt=decision.kind==='attempt'?decision.name:undefined
+      if(decision.kind==='ready'){
+        let blocked=false
+        if(reach)for(const name of decision.members){
+          const member=set.find(l=>l.name===name)!,row=probe(member,0,scopes.get(name)?.checkWork??0,until)
+          if(reach.safety()==='broken')return {proven:false,laws:set,m,why:'reachable caller counterexample'}
+          if(restarted){blocked=true;break}
+          if(row?.outcome==='rejected')return {proven:false,laws:set,m,why:'rejected member remained ready'}
+          if(!row){blocked=true;break}
+        }
+        if(blocked)continue
+        queue.commit(decision.members)
+        for(const name of decision.members){remembered.committed.add(name);if(reach)countsDump.on?.({phase:'count-required-promotion',kind:'member',law:name,reducedScopeSize:scopes.get(name)?.premises.length??0,committed:true,proposed:true,checked:false})}
+        countsDump.on?.({phase:'count-component-closed',members:decision.members,proposed:true,checked:false})
+        for(const name of decision.members)countsDump.on?.({phase:'count-prerequisite-complete',law:name,premises:scopes.get(name)?.premises.map(p=>p.name)??[],proposed:true,component:decision.members})
+        const closed=closeReady()
+        if(closed)return closed
+        continue
+      }
+      const law=set.find(l=>l.name===decision.name)!,context=set.filter(l=>decision.context.includes(l.name))
+      const discoveryOnly=decision.purpose==='discovery'
+      const ordinaryMembers=decision.component.filter(name=>!selected.has(set.find(l=>l.name===name)!)).length
+      const horizon=Math.min(until,discoveryOnly?until:budget!.strategyUntil!+budget!.ordinaryFloor*ordinaryMembers/ordinaryCount)
+      const key=JSON.stringify([decision.purpose,decision.component,...discoveryOnly?[law.name]:[]]),available=new Set(queue.available()),failed=new Set(queue.failed())
+      if(!ends.has(key)||proofGuided&&!discoveryOnly){
+        const eligible=set.filter(l=>!available.has(l.name)&&!failed.has(l.name)).length
+        ends.set(key,discoveryOnly?clock()+Math.max(0,horizon-clock())/Math.max(1,eligible):horizon)
+      }
+      const componentEnd=Math.min(horizon,ends.get(key)!)
+      const unattempted=discoveryOnly?1:Math.max(1,decision.component.filter(name=>!scopes.has(name)&&(proofGuided||!attempted.has(JSON.stringify([key,name])))).length)
+      const allowStrategy=!discoveryOnly&&decision.recipe.kind==='strategy',start=clock()
+      const {end,allotted,reserved}=countComponentAttemptBudget(clock(),componentEnd,unattempted,1,proofGuided&&!allowStrategy)
+      if(reach&&!discoveryOnly&&!allowStrategy){
+        const row=probe(law,allotted,0,end)
+        if(reach.safety()==='broken')return {proven:false,laws:set,m,why:'reachable caller counterexample'}
+        if(restarted){updateReserve();continue}
+        if(row?.outcome==='rejected')return {proven:false,laws:set,m,why:'rejected prerequisite remained active'}
+        if(!row)break
+      }
+      attempted.add(JSON.stringify([key,law.name]))
+      if(discoveryOnly)remembered.discovered.add(law.name)
+      countsDump.on?.({phase:'count-component-attempt',law:law.name,component:decision.component,mode:decision.phase,recipe:decision.recipe.id,context:decision.context,end,componentEnd,allotted,reserved,discovery:decision.discovery,purpose:decision.purpose,required:queue.required(),...(proofGuided?{pass:decision.pass??0}: {})})
+      countsDump.on?.({phase:'count-tier-attempt',law:law.name,tier:selected.has(law)&&allowStrategy?'strategy':'ordinary',end,allotted})
+      let result:Tried<Proof>={stuck:'unknown'},expired=allotted<=0
+      if(allotted>0)result=withSearchAllowance(end,()=>{
+          const invoke=(pass:0|1)=>traced(law,context,pass,Math.max(0,end-clock()),allowStrategy)
+          const first=invoke(proofGuided?decision.pass??0:0)
+          return !proofGuided&&!discoveryOnly&&!('proof'in first)&&!first.refuted&&(!selected.has(law)||!allowStrategy)&&attempts.counted&&clock()<end?invoke(1):first
+        },error=>{if(!isLocalCountExpiration(error,closingBudget!.until))throw error;expired=true;return result})
+      if(!('proof'in result)&&result.expired)expired=true
+      let scope:ScopedCountProof|undefined
+      if('proof'in result){
+        scope=withSearchAllowance(end,()=>beforeClosing(()=>proofGuided
+          ?ptime('premise-rescope',()=>rescopeCountProof(m,law,context,result.proof,new Set(scopes.keys()),end,event=>countsDump.on?.({phase:'count-component-rescope',law:law.name,...event}),countRescopeFunding()))
+          :ptime('premise-scope',()=>scopeCountProof(m,law,context,result.proof,end)),
+          // The enclosing closing reserve may consume this local refusal.
+          // Preserve its classification even when exact admission stops before end.
+          ()=>{expired=true}),
+          error=>{if(!isLocalCountExpiration(error,withinDeadline(closingBudget!.until)))throw error;expired=true;return undefined})
+      }
+      if('proof'in result&&!scope&&!expired&&clock()>=end){
+        const error=new BudgetExpired('component premise scope')
+        if(!isLocalCountExpiration(error,withinDeadline(closingBudget!.until)))throw error
+        expired=true
+      }
+      let rejectedPremise=false
+      if(scope&&reach){
+        const citedBy=law.name,reducedScopeSize=scope.premises.length,citingWork=clock()-start
+        for(const premise of scope.premises){
+          const dependency=set.find(l=>l.name===premise.name)
+          if(!dependency)continue
+          const row=probe(dependency,0,citingWork,until)
+          countsDump.on?.({phase:'count-required-promotion-screen',law:premise.name,citedBy,reducedScopeSize,screened:!!row,outcome:row?.outcome})
+          if(reach.safety()==='broken')return {proven:false,laws:set,m,why:'reachable caller counterexample'}
+          if(restarted){scope=undefined;break}
+          if(row?.outcome==='rejected')rejectedPremise=true
+          if(!row){expired=true;scope=undefined;break}
+        }
+        if(rejectedPremise)scope=undefined
+      }
+      if(restarted){updateReserve();continue}
+      let status:ComponentOutcome=rejectedPremise?{kind:'unknown',reason:'reachable-refuted premise'}:scope?{kind:'proof',citations:scope.premises.map(p=>p.name)}:expired?{kind:'unknown',reason:'budget-expired'}:'proof'in result?(proofGuided?{kind:'unknown',reason:'checked rescope declined'}:{kind:'refused',reason:'returned proof has no valid scope'}):result.refuted?{kind:'refuted'}:{kind:'unknown',reason:result.reason??result.stuck}
+      if((discoveryOnly||proofGuided)&&status.kind==='refuted')status={kind:'unknown',reason:'narrow-sat'}
+      const outcome=queue.finish(law.name,status)
+      activeAttempt=undefined
+      remembered.failed=new Set(queue.failed())
+      if(proofGuided)remembered.discoveryContexts=queue.discoveryContexts()
+      for(const invalidated of outcome.invalidated){scopes.delete(invalidated);remembered.committed.delete(invalidated)}
+      if(outcome.held&&scope){
+        scopes.set(law.name,scope)
+        if(reach)for(const premise of scope.premises)countsDump.on?.({phase:'count-required-promotion',kind:'dependency',law:premise.name,citedBy:law.name,reducedScopeSize:scope.premises.length,committed:false,proposed:true,checked:false})
+      }
+      else if(decision.phase!=='dissolve')scopes.delete(law.name)
+      updateReserve()
+      countsDump.on?.({phase:'count-component-result',law:law.name,mode:decision.phase,purpose:decision.purpose,component:decision.component,at:clock(),outcome:outcome.held?'proof':status.kind,reason:'reason'in status?status.reason:undefined,units:(clock()-start)*fullRate,held:outcome.held,failed:queue.failed(),unknown:queue.unknown(),invalidated:outcome.invalidated,retries:queue.retryCount(),premises:scope?.premises.map(p=>p.name)??[]})
+    }
+    reachSummary()
+    countsDump.on?.({phase:'count-prerequisite-incomplete',unknown:queue.unknown(),failed:queue.failed()})
+    return {proven:false,laws:set,m,why:'component proposals did not close caller'}
+  }
   const join = (kept = new Map<string, Proof>()): Counted => {
-    const keptProof = () => ({instances: Object.fromEntries([...kept].map(([n, pr]) => [n, pr.instances])), certs: Object.assign({}, ...[...kept.values()].map(pr => pr.certs))})
+    const keptProof = (): CountFamilyProof => ({instances: Object.fromEntries([...kept].map(([n, pr]) => [n, pr.instances])), certs: Object.assign({}, ...[...kept.values()].map(pr => pr.certs)), ...(scopeEnabled ? {premises:Object.fromEntries([...kept].flatMap(([name,pr])=>pr.premises?[[name,pr.premises]]:[]))} : {})})
     if (caller.every(l => kept.has(l.name))) return finish(set.filter(l => kept.has(l.name)), keptProof())
     // Each untried law gets an even share of what remains now, not what
     // remained at round entry. Cheap proofs return their underspend to the pool.
     let carried = new Map<string, Proof>()
+    const scopes = new Map<string, ScopedCountProof>()
+    const neededForSearch = () => countClosingNeeds([...caller.map(l=>l.name),...set.filter(l=>selected.has(l)&&scopes.has(l.name)).map(l=>l.name)],scopes)
     attempts.houdini = true
     for (let round = 0; clock() < until; round++) {
-      const {instances, certs} = keptProof()
+      const {instances, certs, premises = {}} = keptProof()
       const failed = new Set<string>(), proofs = new Map<string, Proof>()
-      const pending = new Set(set.filter(l => !kept.has(l.name) && !carried.has(l.name)).map(l => l.name))
-      // Structural supports first; no-support scheduling is unchanged.
-      for (const law of supportOrder(set, caller, support)) {
+      const pending = new Set(set.filter(l => !selected.has(l) && !kept.has(l.name) && !carried.has(l.name)).map(l => l.name))
+      // Count readers first, then explicit supports and callers; unrelated
+      // scalar helpers cannot consume the whole allowance before count admission.
+      const order = supportOrder(set, caller, support, false, env.GDP_COUNT_STRATEGIES === '1' ? m : undefined)
+      const todo = [...order.filter(l => selected.has(l)), ...order.filter(l => !selected.has(l))]
+      for (let position = 0; position < todo.length; position++) {
+        if (closingBudget && !selected.has(todo[position]!)) {
+          const needed = neededForSearch()
+          const prerequisites = new Set([...scopes.values()].filter(s=>selected.has(set.find(l=>l.name===s.owner.name)!)).flatMap(s=>s.premises.map(p=>p.name)))
+          let next = todo.findIndex((l,i)=>i>=position&&prerequisites.has(l.name)&&!proofs.has(l.name))
+          if(next<0) next = todo.findIndex((l,i)=>i>=position&&needed.has(l.name))
+          if (next>position) [todo[position],todo[next]]=[todo[next]!,todo[position]!]
+        }
+        const law = todo[position]!
         checkWall('Houdini round')
         if (clock() > until) return {proven: false, laws: set, m, why: 'time'}
         if (kept.has(law.name)) continue
         const was = carried.get(law.name)
-        const share = attemptShare(until - clock(), pending)
+        const required = closingBudget ? neededForSearch() : undefined
+        const focused = required && new Set([...pending].filter(name=>required.has(name)))
+        const share = budget && !closingBudget ? ordinaryTierShare(budget, clock(), pending) : attemptShare(until - clock(), focused?.size ? focused : pending)
         pending.delete(law.name)
         const structural = support.has(law) && !caller.includes(law)
-        const boundedSupport = activeSupport(set, support)
-        const allotted = supportBudget(until - clock(), share, boundedSupport && caller.includes(law), structural)
-        const supportUntil = Math.min(until, clock() + (boundedSupport ? Math.min(allotted, 5_000) : allotted)), supportWall = performance.now() + 4_800
+        const strategy = selected.has(law), boundedSupport = !budget && activeSupport(set, support)
+        const allotted = strategy ? Math.max(0, budget!.strategyUntil! - clock()) : budget ? share : supportBudget(until - clock(), share, boundedSupport && caller.includes(law), structural)
+        const supportUntil = strategy ? budget!.strategyUntil! : Math.min(until, clock() + (boundedSupport ? Math.min(allotted, 5_000) : allotted)), supportWall = wallDeadline(countedSearchNow() + 4_800)
+        let proofContext = closingBudget && !strategy && required ? set.filter(l=>required.has(l.name)||l===law) : set
         const ask = (pass: 0 | 1): Tried<Proof> => {
           const ms = Math.min(allotted, Math.max(0, (boundedSupport ? supportUntil : until) - clock()))
-          return boundedSupport ? withWall(supportWall, () => withDeadline(supportUntil, () => traced(law, set, pass, ms))) : traced(law, set, pass, ms)
+          if (scopeEnabled) countsDump.on?.({phase: 'houdini-attempt', law: law.name, round, pass})
+          if (budget) countsDump.on?.({phase: 'count-tier-attempt', law: law.name, tier: strategy ? 'strategy' : 'ordinary', end: supportUntil, allotted})
+          const run = (): Tried<Proof> => {
+            const invoke = (allowance:number) => strategy ? withDeadline(supportUntil, () => traced(law, proofContext, pass, allowance)) : boundedSupport ? withWall(supportWall, () => withDeadline(supportUntil, () => traced(law, proofContext, pass, allowance))) : traced(law, proofContext, pass, allowance)
+            let result=invoke(ms)
+            if(closingBudget&&proofContext!==set&&!('proof' in result)&&clock()<Math.min(supportUntil,until)){
+              proofContext=set
+              result=invoke(Math.min(ms,Math.max(0,Math.min(supportUntil,until)-clock())))
+            }
+            return result
+          }
+          if (!closingBudget) return run()
+          return withSearchAllowance(Math.min(supportUntil,until),run,error=>{
+            if(!isLocalCountExpiration(error,closingBudget!.until))throw error; return {stuck:'unknown'}
+          })
         }
-        const countFirst = (env.GDP_COUNTS_COUNT_FIRST === '1' || boundedSupport && env.GDP_COUNTS_COUNT_FIRST !== '0') && (reads(law.holds, isCount).size > 0 || boundedSupport && !!law.keys?.length)
+        const countFirst = !strategy && firstCountPass(m, law, (env.GDP_COUNTS_COUNT_FIRST === '1' || boundedSupport && env.GDP_COUNTS_COUNT_FIRST !== '0') && (reads(law.holds, isCount).size > 0 || boundedSupport && !!law.keys?.length)) === 1
         let r: Tried<Proof> = was ? {proof: was} : ask(countFirst ? 1 : 0)
-        if (!('proof' in r) && !r.refuted && (countFirst || attempts.counted)) r = ask(countFirst ? 0 : 1)
+        if (!('proof' in r) && !r.refuted && !strategy && (countFirst || attempts.counted)) r = ask(countFirst ? 0 : 1)
+        if (closingBudget) countsDump.on?.({phase:'count-family-collection',law:law.name,proposed:'proof' in r,at:clock()})
         if (!('proof' in r)) { failed.add(law.name); continue }
+        if (!was && scopeEnabled) {
+          const scoped = ptime('premise-scope', () => scopeCountProof(m, law, proofContext, r.proof, until))
+          if (scoped) { scopes.set(law.name, scoped); r.proof = {...r.proof, premises: scoped.premises.map(p => p.name)} }
+          else scopes.delete(law.name)
+          if(closingBudget)countsDump.on?.({phase:'count-family-scope',law:law.name,scoped:!!scoped,premises:scoped?.premises.map(p=>p.name)??[]})
+        }
         proofs.set(law.name, r.proof)
         instances[law.name] = r.proof.instances
+        if(r.proof.premises)premises[law.name]=r.proof.premises
         Object.assign(certs, r.proof.certs)
+        if (closingBudget) {
+          const needed=countClosingNeeds(caller.map(l=>l.name),scopes)
+          if([...needed].every(name=>proofs.has(name)&&scopes.has(name))) {
+            const family=set.filter(l=>needed.has(l.name)),instances:Record<string,Instances>={},certs:Record<string,CountCert>={},premises:Record<string,readonly string[]>={}
+            let ready=true
+            for(const member of family){
+              const replayed=ptime('premise-replay',()=>replayScopedCountProof(m,family,scopes.get(member.name)!,until,{deferToClosing:true,sourceFamily:set}))
+              if(!replayed){ready=false;break}
+              instances[member.name]=replayed.instances;Object.assign(certs,replayed.certs);premises[member.name]=replayed.premises??[]
+            }
+            if(ready)return finish(family,{instances,certs,premises})
+          }
+        }
       }
       if (env.GDP_COUNTS_TRACE) console.error(`counts: round ${round}: ${set.length} laws, ${kept.size} kept, ${carried.size} carried, failed ${[...failed].join('; ').slice(0, 600)}`)
-      if (!failed.size) return finish(set, {instances, certs})
+      if (!failed.size) return closingBudget ? {proven:false,laws:set,m,why:'closing scope incomplete'} : finish(set, {instances, certs, ...(scopeEnabled ? {premises} : {})})
       const next = set.filter(l => !failed.has(l.name) || caller.includes(l))
       // (only callers fail: drop nothing more, give up)
       if (next.length === set.length) return {proven: false, laws: set, m, why: `not proven: ${[...failed].join(', ')}`}
-      // (a proof that assumes no law dropped at any key is one over the rest: its goals are the same; the kernel checks all)
-      const dropped = set.filter(l => !next.includes(l))
-      carried = new Map([...proofs].filter(([, pr]) => dropped.every(d => d.forall && !pr.instances[d.name]?.length)))
+      // Instantiating a law does not mean the proof used it. Replay only the
+      // recorded premise scope, against the exact reduced row layout, without
+      // solving again. Missing premises and failed checks reopen the attempt.
+      carried = new Map()
+      if (!scopeEnabled) {
+        const dropped = set.filter(l => !next.includes(l))
+        carried = new Map([...proofs].filter(([, pr]) => dropped.every(d => d.forall && !pr.instances[d.name]?.length)))
+      } else for (const name of proofs.keys()) {
+        const scoped = scopes.get(name)
+        const replayed = scoped && ptime('premise-replay', () => replayScopedCountProof(m, next, scoped, until, {deferToClosing: finalCountStepDeferralEnabled(),sourceFamily:set}))
+        countsDump.on?.({phase: 'premise-replay', law: name, round, retained: !!replayed, premises: scoped?.premises.map(p => p.name)})
+        if (replayed) carried.set(name, replayed)
+        else scopes.delete(name)
+      }
       set = next
     }
     return {proven: false, laws: set, m, why: 'time'}
   }
+  // Flags off retain the exact pre-scoping dependency/carry algorithm.
   const dependencies=(owner:Law,proof:Proof,context:Law[]):Set<string>=>{
     const conservative=()=>new Set(context.filter(l=>!l.forall||proof.instances[l.name]?.length).map(l=>l.name)),used=new Set<string>()
     for(const {goal,decls}of countedObligations(m,context,{[owner.name]:proof.instances},context.indexOf(owner))){
@@ -634,14 +1192,14 @@ function admitCountedFamily0(m:Machine,caller:Law[],initial:Law[],support:Set<La
     }
     return new Set(context.filter(l=>assumed([l],proof.instances).some(h=>used.has(json(h)))).map(l=>l.name))
   }
-  const demand=():Counted=>{
+  const legacyDemand=():Counted=>{
     const known=new Map<string,{proof:Proof,context:Law[],deps:Set<string>}>()
     attempts.houdini=true
     while(clock()<until){
       if(!activeSupport(set,support))return join()
       const required=new Set(caller.map(l=>l.name)),available=new Set(set.map(l=>l.name))
       for(const name of required){const saved=known.get(name);if(saved)for(const dep of saved.deps)if(available.has(dep))required.add(dep)}
-      const law=supportOrder(set,caller,support).find(l=>required.has(l.name)&&!known.has(l.name))
+      const law=supportOrder(set,caller,support,false,env.GDP_COUNT_STRATEGIES==='1'?m:undefined).find(l=>required.has(l.name)&&!known.has(l.name))
       if(!law){
         const kept=set.filter(l=>required.has(l.name)),instances:Record<string,Instances>={},certs:Record<string,CountCert>={}
         for(const l of kept){
@@ -651,14 +1209,14 @@ function admitCountedFamily0(m:Machine,caller:Law[],initial:Law[],support:Set<La
           for(let i=0;i<dst.length;i++){
             const cert=saved.proof.certs[src[i]!.goal.name]
             if(!cert)return join()
-            const a=mcGoal(src[i]!.goal.hyps,src[i]!.decls,cert),b=mcGoal(dst[i]!.goal.hyps,dst[i]!.decls,cert),lifted=a&&b&&transportCountCertificate(a,b,cert,wallAt())
+            const a=mcGoal(src[i]!.goal.hyps,src[i]!.decls,cert),b=mcGoal(dst[i]!.goal.hyps,dst[i]!.decls,cert),lifted=a&&b&&transportCountCertificate(a,b,cert,wallAt(),{declarations:{from:src[i]!.decls,to:dst[i]!.decls},diagnostic:{member:l.name,obligation:dst[i]!.goal.name,route:'retained-family'}})
             if(!lifted)return join()
             certs[dst[i]!.goal.name]=lifted
           }
         }
         return finish(kept,{instances,certs})
       }
-      const remaining=until-clock(),share=remaining/Math.max(1,set.length-known.size),allotted=supportBudget(remaining,share,caller.includes(law),support.has(law)&&!caller.includes(law)),stop=Math.min(until,clock()+Math.min(allotted,5000)),wall=performance.now()+4800
+      const remaining=until-clock(),share=remaining/Math.max(1,set.length-known.size),allotted=supportBudget(remaining,share,caller.includes(law),support.has(law)&&!caller.includes(law)),stop=Math.min(until,clock()+Math.min(allotted,5000)),wall=wallDeadline(countedSearchNow()+4800)
       const countFirst=env.GDP_COUNTS_COUNT_FIRST!=='0'&&(reads(law.holds,isCount).size>0||!!law.keys?.length)
       const ask=(context:Law[]):Tried<Proof>=>withWall(wall,()=>withDeadline(stop,()=>{
         const pass:0|1=countFirst?1:0
@@ -676,19 +1234,67 @@ function admitCountedFamily0(m:Machine,caller:Law[],initial:Law[],support:Set<La
     }
     return {proven:false,laws:set,m,why:'time'}
   }
-  return activeSupport(set,support)?demand():join()
+  const demand=():Counted=>{
+    const known=new Map<string,ScopedCountProof>()
+    attempts.houdini=true
+    while(clock()<until){
+      if(!activeSupport(set,support))return join()
+      const required=new Set(caller.map(l=>l.name)),available=new Set(set.map(l=>l.name))
+      for(const name of required){const saved=known.get(name);if(saved)for(const dep of saved.premises)if(available.has(dep.name))required.add(dep.name)}
+      const law=supportOrder(set,caller,support,false,env.GDP_COUNT_STRATEGIES==='1'?m:undefined).find(l=>required.has(l.name)&&!known.has(l.name))
+      if(!law){
+        const kept=set.filter(l=>required.has(l.name)),instances:Record<string,Instances>={},certs:Record<string,CountCert>={},premises:Record<string,readonly string[]>={}
+        for(const l of kept){
+          const replayed=ptime('premise-replay',()=>replayScopedCountProof(m,kept,known.get(l.name)!,until,{deferToClosing:finalCountStepDeferralEnabled(),sourceFamily:set}))
+          if(!replayed)return join()
+          instances[l.name]=replayed.instances
+          premises[l.name]=replayed.premises??[]
+          Object.assign(certs,replayed.certs)
+        }
+        return finish(kept,{instances,certs,premises})
+      }
+      const remaining=until-clock(),share=remaining/Math.max(1,set.length-known.size),allotted=supportBudget(remaining,share,caller.includes(law),support.has(law)&&!caller.includes(law)),stop=Math.min(until,clock()+Math.min(allotted,5000))
+      const countFirst=firstCountPass(m,law,env.GDP_COUNTS_COUNT_FIRST!=='0'&&(reads(law.holds,isCount).size>0||!!law.keys?.length))===1
+      const ask=(context:Law[]):Tried<Proof>=>withDeadline(stop,()=>{
+        const pass:0|1=countFirst?1:0
+        let result=traced(law,context,pass,Math.min(allotted,Math.max(0,stop-clock())))
+        if(!('proof'in result)&&!result.refuted&&(countFirst||attempts.counted)&&clock()<stop)result=traced(law,context,pass?0:1,Math.min(allotted,Math.max(0,stop-clock())))
+        return result
+      })
+      let context=coarseContext(m,set,[...caller,law],support),result=ask(context)
+      if(!('proof'in result)&&context.length<set.length&&clock()<stop){context=set;result=ask(context)}
+      countsDump.on?.({phase:'demand-attempt',law:law.name,context:context.length,required:required.size,known:known.size,outcome:'proof'in result?'proof':result.stuck})
+      if('proof'in result){
+        const scoped=ptime('premise-scope',()=>scopeCountProof(m,law,context,result.proof,until))
+        if(!scoped)return join()
+        known.set(law.name,scoped);continue
+      }
+      if(caller.includes(law))return join()
+      set=set.filter(l=>l!==law)
+      for(const [name,saved]of known)if(saved.premises.some(p=>p.name===law.name))known.delete(name)
+    }
+    return {proven:false,laws:set,m,why:'time'}
+  }
+  return prerequisiteFirst ? proofGuided&&completeWorkProfile.enabled?recipeJoint():joint() : budget ? join() : activeSupport(set,support) ? scopeEnabled ? demand() : legacyDemand() : join()
 }
 
-type Proof = {instances: Instances, certs: Record<string, CountCert>}
+type Proof = CountLawProof
 // The production attempt also serves the fixed-family research replay. Candidate
 // generation and scheduling stay outside; inference, selection, reservation and
 // all budget checks have exactly one implementation.
-export function countedAttempts(m: Machine, caller: Law[], support: Set<Law>, until: number, structured = true) {
+export function countedAttempts(m: Machine, caller: Law[], support: Set<Law>, until: number, structured = true, focusedOrStrategies: boolean | ReadonlySet<Law> = true, budgetOrWork?: CountTierBudget | number, tierBudget?: CountTierBudget, shapeFamily?: readonly Law[]) {
+  // Preserve I's boolean/tier API and B's explicit strategy-set/work API.
+  const allowFocused = typeof focusedOrStrategies === 'boolean' ? focusedOrStrategies : true
+  const strategyOnly = typeof focusedOrStrategies === 'boolean' ? new Set<Law>() : focusedOrStrategies
+  const tiers = typeof budgetOrWork === 'number' ? tierBudget : budgetOrWork
+  const workAllowance = typeof budgetOrWork === 'number' ? budgetOrWork : tiers?.workAllowance ?? Math.max(0, until - clock())
+  // Capture the enclosing phase before entering any per-law or subset share.
+  const enclosingEnd = withinDeadline(until)
   // (the law's own names and the request's values that key a map: an action's value keys none)
   const keys0 = [...[...reads([m.step, m.assume ?? null], () => true).values()].map(([, key]) => key), ...Object.values(m.step.maps ?? {}).flatMap(w => ('each' in w ? [] : [w.key]))]
   const keyed = m.inputs.filter(i => keys0.some(key => mentions(key, i))).map(v)
   const terms = (l: Law): E[] => [...(l.forall ? [v(`${l.forall}#`)] : []), ...(l.keys ?? []).map(v), ...keyed]
-  type Proof = {instances: Instances, certs: Record<string, CountCert>}
+  type Proof = CountLawProof
   const widened = new Set<string>()
   let counted = true, houdini = false // (houdini: the rounds over the whole set; only they widen)
   const none: ReturnType<typeof certFor> = {reads: [], insts: [], wits: [], picks: [], loose: false}
@@ -703,10 +1309,13 @@ export function countedAttempts(m: Machine, caller: Law[], support: Set<Law>, un
   // Cone tiers and Houdini may ask the same law again with more instances. Keep a
   // bounded set of sessions; each independently resets unless its hypotheses are
   // still present verbatim. This reuses work, never a verdict from a weaker goal.
-  const decisions = new Map<string, ReturnType<typeof modelSequence>>(), focusEnabled=focusedCountRecoveryEnabled(m)
+  const decisions = new Map<string, ReturnType<typeof modelSequence>>(), focusEnabled=allowFocused&&focusedCountRecoveryEnabled(m)
+  // Opt-in until the fixed-operation census and preservation gate have been qualified.
+  const frameChoice=env.GDP_COUNT_FRAMES==='1'?fixedCountFrameCase(m):undefined
   // Scheduling history only, never a cached verdict. A different family must
   // earn its own ordinary attempts before using the finite recovery search.
   const plainFailures = new WeakMap<Law, WeakSet<Law[]>>()
+
   let finite: ReturnType<typeof finiteModelChecker> | undefined
   const ordinaryAttempt = (law: Law, ls: Law[], pass: 0 | 1, ms: number, attemptEnd: number, defer: (recover: () => Proof | undefined) => void): Tried<Proof> => {
     // A cached model can return before the no-count optimization below. A helper
@@ -740,14 +1349,51 @@ export function countedAttempts(m: Machine, caller: Law[], support: Set<Law>, un
       return completion.genuine ? {stuck: 'sat', refuted: true} : {stuck: pass ? 'unknown' : 'sat'}
     }
     // (not where the attempt may widen: its narrow model is no model of the widened goal)
-    if (cti && !(supported && pass) && !(houdini && caller.some(l => l.name === law.name) && !widened.has(law.name)) && !ls.some(l => !cti.ls.has(l.name) && reads(l.holds, isCount).size)) {
+    if (cti && !(tiers?.active && ls.some(l => !cti.ls.has(l.name))) && !(supported && pass) && !(houdini && caller.some(l => l.name === law.name) && !widened.has(law.name)) && !ls.some(l => !cti.ls.has(l.name) && reads(l.holds, isCount).size)) {
       const at0 = Object.fromEntries(Object.entries(cti.at).filter(([n]) => n.startsWith('?') || ls.some(l => l.name === n)))
       if (!(seed = ptime('mbqi', () => independent(at0,modelInstances(m, modelLaws, at0, cti.gg, cti.w))))) return refuted(cti.gg, cti.w, cti.at)
     }
     // Supported obligations seed quantified flags only at demanded source terms.
     // Ordinary MBQI remains the fallback; arbitrary inputs are not initial witnesses.
     let at: Instances = seed ?? (supported ? {} : Object.fromEntries(Object.entries(m.step.flags ?? {}).flatMap(([f, q]) => (q.op === 'all' && !q.keys?.length ? [[`?${f}`, ts]] : []))))
+    if(pass&&frameChoice&&ls.includes(law)&&reads(law.holds,isCount).size)at=ownCountLawInstance(law,at)
     const obligations = (i: Instances) => ptime('encode', () => countedObligations(m, ls, {[law.name]: i}, ls.indexOf(law)))
+    // A fixed-operation frame proof needs only the ordinary own-key premise.
+    // Try it before count-pool construction. INIT is still a separate obligation:
+    // its zero counts need ordinary unary witnesses, absent from a narrow pool
+    // containing only post-state reads. Neither its truth nor its proof is assumed.
+    if (pass && frameChoice && ls.includes(law) && reads(law.holds, isCount).size) {
+      const end = Math.min(attemptEnd, clock() + Math.min(ms, 500))
+      try {
+        const early = ptime('frames', () => withDeadline(end, (): Proof | undefined => {
+          const packets = obligations(at), step = packets.at(-1)
+          if (!step) return
+          const more = () => clock() < end
+          const request = certFor(step.goal, step.decls, false, 0, more, structured)
+          const maps = new Set([...reads(law.holds, isCount).values()].map(([map]) => map))
+          const cert = proveCountFrameGoal(step.goal, step.decls, request, frameChoice, maps, end, cut => countsDump.on?.({phase: 'count-cut', law: law.name, goal: step.goal.name, pass, ...cut}))
+          if (!cert) return
+          const emit = (p: typeof step, c: CountCert, phase: string) => countsDump.on?.({law: law.name, goal: p.goal.name, pass, phase, rawGoal: p.goal, decls: p.decls, instances: at, certificateRequest: c, hyps: mcGoal(p.goal.hyps, p.decls, c)?.hyps})
+          emit(step, cert, 'frame-proven')
+          const certs: Record<string, CountCert> = {[step.goal.name]: cert}
+          for (const initial of packets.slice(0, -1)) {
+            const request = certFor(initial.goal, initial.decls, true, 24, more, structured)
+            const gg = mcGoal(initial.goal.hyps, initial.decls, request)
+            const out = gg && grow(gg, new Map(), {nodes: 0, until: end})
+            if (!out || !('tree' in out)) return
+            const c: CountCert = {reads: request.reads, insts: request.insts, picks: request.picks, tree: out.tree}
+            if (!checkMC(initial.goal.hyps, initial.decls, c)) return
+            emit(initial, c, 'frame-start-proven')
+            certs[initial.goal.name] = c
+          }
+          return {instances: at, certs}
+        }))
+        if (early) return {proof: early}
+      } catch (error) {
+        if (!(error instanceof WallExpired) || clock() >= attemptEnd) throw error
+      }
+    }
+
     // (`wide`: the count instances widened once, where a model is left that the narrow ones and the laws don't refute, for
     // a caller's law or where a read is in none of them: the cone's many refuted candidates keep the narrow ones)
     // Source-only proposals share one 64-tuple/4-per-source budget for this attempt.
@@ -768,6 +1414,7 @@ export function countedAttempts(m: Machine, caller: Law[], support: Set<Law>, un
     type Pool = {fg: Goal, keys: string[], wits: (string | undefined)[], chosen?: Set<string>, cap?: number}
     type Selection = {chosen: Set<string>, cap: number, previous: Pick<CountCert, 'reads' | 'insts' | 'picks'>, decls: Parameters<typeof certFor>[1], reserve: ReturnType<typeof reservationState>, stable: ReturnType<typeof stableState>}
     const selections = new Map<string, Selection>()
+    const reservationRenamings = new Map<string, ReturnType<typeof reservePool>['record']['renamed']>()
     const poolCache = new Map<string, {key: string, value: ReturnType<typeof grammarPool>}>()
     const memberSources = new Map<string,MemberHint[]>()
     // Demand-driven ranges (Fable b89dd77a / Lane B): retain a goal's demand
@@ -794,7 +1441,7 @@ export function countedAttempts(m: Machine, caller: Law[], support: Set<Law>, un
     }
     const rawBuild = () => obligations(at).map(({goal, decls}) => {
       if (pass && supported && lazyMode === 'wide') {
-        if (generation.state.deadline || performance.now() >= wallAt()) throw new UnsupportedCountProposal('reservation deadline')
+        if (generation.state.deadline || countedSearchNow() >= wallAt()) throw new UnsupportedCountProposal('reservation deadline')
         let selection = selections.get(goal.name)
         const reservation = selection && reservationReadClosure(goal, decls, selection.previous, selection.decls, selection.chosen, [...m.params, ...m.inputs, ...Object.keys(m.state)])
         // Primitive PRE instances cannot introduce another count read. Reuse
@@ -813,7 +1460,13 @@ export function countedAttempts(m: Machine, caller: Law[], support: Set<Law>, un
           selection = {chosen: new Set(ids(pick)), cap: Math.min(10, pick.insts.length + 2), previous: pick, decls, reserve: reservationState(goal, [m, ls, goal], pool), stable: stableState([m, ls, goal])}
           selections.set(goal.name, selection)
         }
-        const full = reservePool(goal, decls, pool0, selection.previous, selection.decls, selection.chosen, selection.reserve, pool, reservation).full
+        const reserved = reservePool(goal, decls, pool0, selection.previous, selection.decls, selection.chosen, selection.reserve, pool, reservation)
+        const full = reserved.full
+        if(reserved.record.renamed.length){
+          const prior=reservationRenamings.get(goal.name)??[]
+          reservationRenamings.set(goal.name,[...prior,...reserved.record.renamed])
+          countsDump.on?.({phase:'reservation-alpha',law:law.name,goal:goal.name,renamings:reserved.record.renamed})
+        }
         const keys = ids(full), lazyRoom = selection.chosen.size < selection.cap
         const view = chosenView(full, selection.chosen, selection.cap)
         const c = withRanges(goal, decls, selectedCertificate(goal, decls, view, selection.stable, lazyRoom), full.reads)
@@ -875,7 +1528,7 @@ export function countedAttempts(m: Machine, caller: Law[], support: Set<Law>, un
       if (!b?.pool) return false
       // (broken where no completion of the model meets it: the cells it leaves out at their start, at 1, or one map's
       // flipped from either, and an instance's witness at each value below 16)
-      const {fg, keys, wits} = b.pool, active = b.pool.chosen ?? chosen, base = fg.hyps.length - keys.length, ids = keys.flatMap((q, j) => (active.has(q) ? [] : [base + j])), judge = brokenOf(fg)
+      const {fg, keys, wits} = b.pool, active = b.pool.chosen ?? chosen, base = fg.hyps.length - keys.length, ids = keys.flatMap((q, j) => (active.has(q) ? [] : [base + j])), rawJudge = brokenOf(fg), judge = (...args: Parameters<typeof rawJudge>) => withEvaluationAdmission(() => rawJudge(...args))
       let bad = ids.length ? judge(w, ids) : []
       const mps = [...new Set(bad.flatMap(i => [...reads(fg.hyps[i], () => true).values()].map(([mp]) => mp)))], one1 = Object.fromEntries(mps.map(mp => [mp, 1]))
       for (const d of strict ? [undefined] : [undefined, one1, ...mps.map(mp => ({[mp]: 1})), ...mps.map(mp => ({...one1, [mp]: 0}))]) for (let x = 0; x < 16 && bad.length; x++) {
@@ -1023,15 +1676,28 @@ export function countedAttempts(m: Machine, caller: Law[], support: Set<Law>, un
         if (gg && o && !('tree' in o) && o.stuck === 'sat' && o.witness && gg === built.at(-1)!.gg && pass && !wide && houdini && 'loose' in c && (c.loose || isCaller) && more()) { wide = true; widened.add(law.name); built = build(); again = true; break }
         if (gg && o && !('tree' in o) && o.stuck === 'sat' && o.witness && gg === built.at(-1)!.gg) return refuted(gg, o.witness, at)
         if (!o || !('tree' in o)) return {stuck: gg ? (o as {stuck?: string}).stuck ?? '' : ''}
-        certs[goal.name] = {reads: c.reads, insts: c.insts, tree: o.tree, ...('picks' in c && c.picks.length ? {picks: c.picks} : {})}
+        certs[goal.name] = {...(reservationRenamings.get(goal.name)?.length ? {proposalProvenance:{kind:'reservation-alpha',renamings:reservationRenamings.get(goal.name)}} : {}),reads: c.reads, insts: c.insts, tree: o.tree, ...('picks' in c && c.picks.length ? {picks: c.picks} : {})}
       }
       if (!again) return {proof: {instances: at, certs}}
     }
   }
-  const attempt = (law: Law, ls: Law[], pass: 0 | 1, ms: number): Tried<Proof> => {
+  const attempt = (law: Law, ls: Law[], pass: 0 | 1, ms: number, strategyAllowed = true): Tried<Proof> => {
     const end = Math.min(until, clock() + ms)
-    const result = withDeadline(end, () => withDeferredCountRecovery<Proof>(end,
-      defer => ordinaryAttempt(law, ls, pass, ms, end, defer), () => !!pass || !counted))
+    const result = withDeadline(end, (): Tried<Proof> => {
+      let remaining = ms
+      if (strategyAllowed && !pass && env.GDP_COUNT_STRATEGIES === '1' && (!strategyOnly.size || strategyOnly.has(law))) {
+        const proof = ptime('strategies', () => (tiers?.active && finalCountStepDeferralEnabled() ? proposeCountStrategiesForClosing : proveCountStrategies)(m, ls, law, end,
+          (goal, decls) => certFor(goal, decls, false, 0, () => clock() < end, structured),
+          event => countsDump.on?.({phase: 'count-strategy', law: law.name, pass, end, ...event}), workAllowance, shapeFamily))
+        countsDump.on?.({phase: 'count-strategy-result', law: law.name, pass, end, checked: !!proof && proof.status !== 'unchecked', ...(proof?.status === 'unchecked' ? {proposed: true, status: 'unchecked'} : {})})
+        if (proof) return {proof}
+        if (strategyOnly.has(law)) return {stuck: 'strategy declined'}
+        remaining = Math.max(0, end - clock())
+        if (!remaining) return {stuck: 'unknown'}
+      }
+      return withDeferredCountRecovery<Proof>(end,
+        defer => ordinaryAttempt(law, ls, pass, remaining, end, defer), () => !!pass || !counted)
+    })
     if (!pass) {
       const failures = plainFailures.get(law) ?? new WeakSet<Law[]>()
       if (!('proof' in result) && !result.refuted) failures.add(ls)
@@ -1040,11 +1706,37 @@ export function countedAttempts(m: Machine, caller: Law[], support: Set<Law>, un
     }
     return result
   }
-  const traced = (law: Law, ls: Law[], pass: 0 | 1, ms: number): Tried<Proof> => {
-    const t0 = clock(), w0 = performance.now(), p0 = {...cprof}
+  const traced = (law: Law, ls: Law[], pass: 0 | 1, ms: number, strategyAllowed = true): Tried<Proof> => {
+    const t0 = clock(), w0 = countedSearchNow(), p0 = {...cprof}
     let r: Tried<Proof>
     try {
       const end = Math.min(until, clock() + ms)
+      if (tiers?.active) {
+        r = countPremiseSearch(ls, end,
+          localEnd => [false, true].flatMap(guardReads => {
+            const context = countPremiseContext(m, ls, law, localEnd, guardReads)
+            return context ? [context] : []
+          }),
+          (local, probeEnd) => attempt(law, local, pass, Math.max(0, probeEnd - clock()), strategyAllowed),
+          (context, proposed, localEnd) => {
+            if (!('proof' in proposed)) return
+            const localGoals = countedObligations(m, context.laws, {[law.name]: proposed.proof.instances}, context.laws.indexOf(law))
+            const wholeGoals = countedObligations(m, ls, {[law.name]: proposed.proof.instances}, ls.indexOf(law))
+            if (localGoals.length !== wholeGoals.length) return
+            const certs: Record<string, CountCert> = {}
+            for (let i = 0; i < wholeGoals.length; i++) {
+              const part = localGoals[i]!, whole = wholeGoals[i]!, cert = proposed.proof.certs[part.goal.name]
+              if (!cert || clock() >= localEnd) return
+              const from = mcGoal(part.goal.hyps, part.decls, cert), to = mcGoal(whole.goal.hyps, whole.decls, cert)
+              const lifted = from && to && transportCountCertificate(from,to,cert,wallAt(),{declarations:{from:part.decls,to:whole.decls},diagnostic:{member:law.name,obligation:whole.goal.name,route:'strategy-proposal'}})
+              if (!lifted || (!(finalCountStepDeferralEnabled() && proposed.proof.status === 'unchecked') && !checkMC(whole.goal.hyps, whole.decls, lifted))) return
+              certs[whole.goal.name] = lifted
+            }
+            return {proof: {instances: proposed.proof.instances, certs, ...(proposed.proof.status === 'unchecked' ? {status: 'unchecked' as const} : {})}}
+          },
+          event => countsDump.on?.({...event, law: law.name, pass}),
+          error => error instanceof UnsupportedCountProposal)
+      } else {
       // Probe only strict subsets, within the existing attempt's allowance. A
       // subset model is not a verdict: failure always widens to the full set.
       // Kept certificates must be lifted to that full set's exact row layout.
@@ -1054,7 +1746,7 @@ export function countedAttempts(m: Machine, caller: Law[], support: Set<Law>, un
         const slice = Math.max(0, Math.min(ms * fraction, end - clock()))
         if (!slice) break
         let probe: Tried<Proof>
-        try { probe = withDeadline(clock() + slice, () => attempt(law, local, pass, slice)) } catch (error) {
+        try { probe = withDeadline(clock() + slice, () => attempt(law, local, pass, slice, strategyAllowed)) } catch (error) {
           if (!(error instanceof UnsupportedCountProposal)) throw error
           continue
         }
@@ -1067,7 +1759,7 @@ export function countedAttempts(m: Machine, caller: Law[], support: Set<Law>, un
           const part = localGoals[i]!, whole = wholeGoals[i]!, c = probe.proof.certs[part.goal.name]
           if (!c) { complete = false; break }
           const pg = mcGoal(part.goal.hyps, part.decls, c), wg = mcGoal(whole.goal.hyps, whole.decls, c)
-          const lifted = pg && wg && withDeadline(end, () => transportCountCertificate(pg,wg,c,wallAt()))
+          const lifted = pg && wg && withDeadline(end, () => transportCountCertificate(pg,wg,c,wallAt(),{declarations:{from:part.decls,to:whole.decls},diagnostic:{member:law.name,obligation:whole.goal.name,route:'strategy-probe'}}))
           if (!lifted) { complete = false; break }
           if(!checkMC(whole.goal.hyps,whole.decls,lifted)){complete=false;break}
           certs[whole.goal.name] = lifted
@@ -1078,16 +1770,35 @@ export function countedAttempts(m: Machine, caller: Law[], support: Set<Law>, un
           return r
         }
       }
-      r = attempt(law, ls, pass, Math.max(0, end - clock()))
+      r = attempt(law, ls, pass, Math.max(0, end - clock()), strategyAllowed)
+      }
     } catch (error) {
-      // A local wall expires this attempt, not the whole enclosing search.
+      // A local tier deadline expires this attempt, not the whole enclosing search.
       // Invalid or captured proposals are likewise never assumptions.
-      if (!(error instanceof UnsupportedCountProposal) && !(error instanceof WallExpired)) throw error
+      if (!(error instanceof UnsupportedCountProposal) && !(error instanceof WallExpired) && !(tiers?.active&&isLocalCountExpiration(error,enclosingEnd))) throw error
       countsDump.on?.({law: law.name, pass, phase: 'rejected proposal', error: String(error)})
-      r = {stuck: 'unknown'}
+      r = shapeFamily ? {stuck:'unknown',expired:error instanceof BudgetExpired,reason:String(error)} : {stuck:'unknown'}
     }
-    if (env.GDP_COUNTS_TRACE?.includes('3')) console.error(`counts: try ${law.name.slice(0, 50)} | ls ${ls.length} pass ${pass} ms ${Math.round(ms)} took ${Math.round(clock() - t0)} wall ${Math.round(performance.now() - w0)} [${Object.entries(cprof).filter(([k2, x]) => x - (p0[k2] ?? 0) >= 1).map(([k2, x]) => `${k2} ${Math.round(x - (p0[k2] ?? 0))}`).join(' ')}] -> ${'proof' in r ? 'kept' : r.stuck}`)
+    if (env.GDP_COUNTS_TRACE?.includes('3')) console.error(`counts: try ${law.name.slice(0, 50)} | ls ${ls.length} pass ${pass} ms ${Math.round(ms)} took ${Math.round(clock() - t0)} wall ${Math.round(countedSearchNow() - w0)} [${Object.entries(cprof).filter(([k2, x]) => x - (p0[k2] ?? 0) >= 1).map(([k2, x]) => `${k2} ${Math.round(x - (p0[k2] ?? 0))}`).join(' ')}] -> ${'proof' in r ? 'kept' : r.stuck}`)
     return r
   }
-  return {traced, get counted() { return counted }, set houdini(value: boolean) { houdini = value }}
+  // One bounded non-lifted strategy recipe, without ordinary-search fallback.
+  // The explicit lifted lease dispatcher intentionally rejects row/guard kinds.
+  const strategyProposal = (law:Law,ls:Law[],kind:'row'|'guard') => {
+    if (env.GDP_COUNT_STRATEGIES !== '1' || strategyOnly.size && !strategyOnly.has(law)) return undefined
+    const end=withinDeadline(until)
+    return ptime('strategies',()=> (tiers?.active&&finalCountStepDeferralEnabled()?proposeCountStrategyKindForClosing:proveCountStrategyKind)(kind,m,ls,law,end,
+      (goal,decls)=>certFor(goal,decls,false,0,()=>clock()<end,structured),
+      event=>countsDump.on?.({phase:'count-strategy',law:law.name,pass:0,...event}),workAllowance,shapeFamily))
+  }
+  // Explicit seam for the persistent section46 controller. The legacy traced
+  // path remains unchanged; no plan is inferred from ms, clock or remaining work.
+  const exactStrategy = (law:Law, ls:Law[], plan:LiftedWorkBudget) => {
+    assertLiftedWorkLease(plan)
+    if (env.GDP_COUNT_STRATEGIES !== '1' || strategyOnly.size && !strategyOnly.has(law)) return undefined
+    return ptime('strategies', () => (tiers?.active && finalCountStepDeferralEnabled() ? proposeCountStrategiesForClosing : proveCountStrategies)(m, ls, law, Infinity,
+      (goal, decls) => certFor(goal, decls, false, 0, () => true, structured),
+      event => countsDump.on?.({phase:'count-strategy',law:law.name,pass:0,...event}), workAllowance, shapeFamily, plan))
+  }
+  return {traced, exactStrategy, strategyProposal, countermodel:(law:Law)=>models.get(`1 ${law.name}`)?.w??models.get(`0 ${law.name}`)?.w, get counted() { return counted }, set houdini(value: boolean) { houdini = value }}
 }

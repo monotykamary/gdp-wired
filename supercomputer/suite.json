@@ -539,10 +539,10 @@
 },
 {
 "name": "check",
-"cmd": "bun install >/dev/null 2>&1; echo TSC; bunx tsc -p . 2>&1 | grep \"error TS\"; t=${PIPESTATUS[0]}; echo BUILD; bunx tsc -p tsconfig.build.json --noEmit 2>&1 | grep \"error TS\"; b=${PIPESTATUS[0]}; echo LINT; bunx oxlint --type-aware --deny-warnings --disable-nested-config 2>&1 | grep -E \"^  [x!] |,-\\[|Found\"; l=${PIPESTATUS[0]}; echo \"tsc=$t build=$b lint=$l\"; [ $t = 0 ] && [ $b = 0 ] && [ $l = 0 ]",
+"cmd": "if [ -n \"${SUPERCOMPUTER_OUTPUT_DIR:-}\" ]; then out=\"$SUPERCOMPUTER_OUTPUT_DIR\"; mkdir -p \"$out\" || exit $?; else out=$(mktemp -d) || exit $?; trap 'rm -rf \"$out\"' EXIT; fi; run() { local log=\"$1\"; shift; \"$@\" 2>&1 | tee \"$log\"; local p=(\"${PIPESTATUS[@]}\"); [ \"${p[0]}\" -ne 0 ] && return \"${p[0]}\"; return \"${p[1]}\"; }; echo INSTALL; run \"$out/check-install.log\" bun install; i=$?; echo TSC; run \"$out/check-tsc.log\" bunx tsc -p .; t=$?; echo BUILD; run \"$out/check-build.log\" bunx tsc -p tsconfig.build.json --noEmit; b=$?; echo LINT; run \"$out/check-lint.log\" bunx oxlint --type-aware --deny-warnings --disable-nested-config; l=$?; echo \"install=$i tsc=$t build=$b lint=$l\"; for rc in \"$i\" \"$t\" \"$b\" \"$l\"; do [ \"$rc\" = 0 ] || exit \"$rc\"; done; bun test scripts/release-ci/*.test.ts",
 "cwd": ".",
 "cpu": 4.0,
-"memory": 8192,
+"memory": 15360,
 "timeout": 600
 },
 {
@@ -1236,7 +1236,7 @@
 "cwd": "lean-kernel",
 "cpu": 2.0,
 "timeout": 900,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets History Live; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } || exit 3; done; bun ../research/distributed/lean.ts > Keyed.lean 2> keyed.err || { grep -v '^cyclic:' keyed.err; exit 4; }; grep -v '^cyclic:' keyed.err; lean Keyed.lean 2>&1 | grep -v linter | tail -8; s=${PIPESTATUS[0]}; grep -c '_live0_holds' Keyed.lean; echo lean-exit $s; exit $s"
+"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets History Live Cyclic Bridge Ghost Refine BridgeRules; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } || exit 3; done; bun ../research/distributed/lean.ts > Keyed.lean 2> keyed.err || { grep -v '^cyclic:' keyed.err; exit 4; }; grep -v '^cyclic:' keyed.err; lean Keyed.lean 2>&1 | grep -v linter | tail -8; s=${PIPESTATUS[0]}; grep -c '_live0_holds' Keyed.lean; echo lean-exit $s; exit $s"
 },
 {
 "name": "lean-sums",
@@ -1256,6 +1256,37 @@
 {
 "name": "gdp",
 "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test gdp.test.ts 2>&1 && cd .. && bun examples/gdp.ts 2>&1",
+"cwd": ".",
+"cpu": 1.0,
+"timeout": 900
+},
+{
+"name": "protocol-refusal-contract",
+ "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && bun test core/protocol-refusal.test.ts 2>&1",
+ "cwd": ".",
+ "cpu": 1.0,
+ "memory": 8192,
+ "timeout": 180
+ },
+ {
+ "name": "native-observation-controls",
+"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/jvm/jvm-setup.sh && bun test --timeout 180000 core/extract-step-native.test.ts core/extract-jvm-native.test.ts core/native-wire.test.ts core/jvm-observations.test.ts 2>&1",
+"cwd": ".",
+"cpu": 2.0,
+"memory": 4096,
+"timeout": 600
+},
+{
+"name": "native-observation-context",
+"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/ruby/ruby-setup.sh && export ERL_FLAGS='+S 2:2' && . research/langs/elixir/elixir-setup.sh && bun test --timeout 40000 core/native-observation-context.test.ts 2>&1",
+"cwd": ".",
+"cpu": 2.0,
+"memory": 4096,
+"timeout": 900
+},
+{
+"name": "surface-lowering",
+"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; bun install --frozen-lockfile >/dev/null 2>&1 && bun test research/security/surface-lowering.test.ts research/security/ordered-source-refusal.test.ts core/native-wire.test.ts lean-kernel/source-translation.test.ts 2>&1",
 "cwd": ".",
 "cpu": 1.0,
 "timeout": 900
@@ -1319,7 +1350,7 @@
 },
 {
 "name": "extract-c",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/c/clang-setup.sh && cd core && bun test extract-c.test.ts 2>&1",
+"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/c/clang-setup.sh && cd core && bun test extract-c.test.ts extract-c-safety.test.ts 2>&1",
 "cwd": ".",
 "cpu": 1.0,
 "timeout": 900
@@ -1350,7 +1381,7 @@
 "name": "cli",
 "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test exports.test.ts cli.test.ts 2>&1",
 "cwd": ".",
-"cpu": 1.0,
+"cpu": 2.0,
 "timeout": 600
 },
 {
@@ -1374,7 +1405,7 @@
 "cpu": 4.0,
 "memory": 8192,
 "timeout": 2400,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets History; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; bun ../examples/jev-fabric/run.ts --lean > JevFabric.lean && grep -c '^theorem' JevFabric.lean && lean JevFabric.lean 2>&1 | grep -v -e linter -e Hint -e unused | tail -20; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s"
+"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets History Live Cyclic Bridge Ghost Refine BridgeRules; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; bun ../examples/jev-fabric/run.ts --lean > JevFabric.lean && grep -c '^theorem' JevFabric.lean && lean JevFabric.lean 2>&1 | grep -v -e linter -e Hint -e unused | tail -20; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s"
 },
 {
 "name": "synth-fns",
@@ -1576,7 +1607,7 @@
 "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; bun scripts/gen-lean-library.ts --check && cd lean-kernel && export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean && for f in Cert Kernel Cyclic Progress StepLaw Steps Sets Bridge; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done && cd .. && bun research/cyclic/bridge.ts /tmp/sweep --lean 2>&1",
 "cwd": ".",
 "cpu": 8.0,
-"memory": 16384,
+"memory": 15360,
 "timeout": 1800
 },
 {
@@ -1745,9 +1776,33 @@
 },
 {
 "name": "lean-count",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets Live Ghost; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; for f in Count CountMachine GhostMap; do lean -o $f.olean $f.lean > $f.out 2>&1 || { grep -B2 -A25 error $f.out | head -80; echo build-failed $f; exit 1; }; if grep -q -e sorry -e sorryAx $f.out; then echo sorry-in $f; exit 1; fi; grep 'Kern\\.' $f.out; done; bun count-examples.ts . && lean CountExamples.lean > ce.out 2>&1; s=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' ce.out | grep -v -e linter -e warning -e Hint -e '^  ' -e '^$' | tail -20; if grep -q -e sorry -e sorryAx ce.out; then echo sorry; exit 1; fi; grep -c 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' ce.out; echo lean-exit $s; exit $s",
+"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets Live Ghost; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; for f in Count CountMachine GhostMap QAlpha; do lean -o $f.olean $f.lean > $f.out 2>&1 || { grep -B2 -A25 error $f.out | head -80; echo build-failed $f; exit 1; }; if grep -q -e sorry -e sorryAx $f.out; then echo sorry-in $f; exit 1; fi; grep 'Kern\\.' $f.out; done; bun count-examples.ts . && lean CountExamples.lean > ce.out 2>&1; s=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' ce.out | grep -v -e linter -e warning -e Hint -e '^  ' -e '^$' | tail -20; if grep -q -e sorry -e sorryAx ce.out; then echo sorry; exit 1; fi; grep -c 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' ce.out; echo lean-exit $s; exit $s",
 "cwd": "lean-kernel",
 "cpu": 2.0,
 "timeout": 1200
+},
+{
+  "name": "agent-consult-release",
+  "cmd": "set -euo pipefail; export GDP_WORK_FULL=1; timeout -k 10s 300s bunx tsc -p core/agent-consult/tsconfig.json --noEmit > \"$SUPERCOMPUTER_OUTPUT_DIR/agent-typecheck.log\" 2>&1; timeout -k 10s 240s bun scripts/build.ts > \"$SUPERCOMPUTER_OUTPUT_DIR/agent-build.log\" 2>&1; timeout -k 10s 300s bun test core/agent-consult/workspace.test.ts core/agent-consult.test.ts research/agent-tools/protocol.test.ts research/agent-tools/service.test.ts > \"$SUPERCOMPUTER_OUTPUT_DIR/agent-focused.log\" 2>&1; timeout -k 15s 900s bash scripts/release-ci/agent-consult-packed.sh",
+  "cwd": ".",
+  "cpu": 4,
+  "memory": 8192,
+  "timeout": 1800,
+  "required_agent_capabilities": {
+    "output_files_protocol": 1,
+    "result_files_protocol": 1
+  }
+},
+{
+  "name": "python-litellm-regression",
+  "cmd": "bash scripts/release-ci/python-litellm-regression.sh",
+  "cwd": ".",
+  "cpu": 2,
+  "memory": 8192,
+  "timeout": 1200,
+  "required_agent_capabilities": {
+    "output_files_protocol": 1,
+    "result_files_protocol": 1
+  }
 }
 ]

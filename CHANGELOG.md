@@ -3,6 +3,811 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.63.0
+
+### Added
+
+- **Offline JSONL trace conformance (`core/trace.ts`, `gdp-wired/trace`, `gdp-wired conform`):** `conformTrace(ruleOrChart, jsonl, {params?, laws?, strict?, names?})`
+  and `npx gdp-wired-cli conform <file> --trace <run.jsonl> [--entry X] [--params '{"..."}'] [--strict] [--json]` replay
+  recorded execution logs against any `Rule` or `Chart`, checking preconditions, assumptions, scalar and map state
+  observations (including XState-shaped `{value, context}` snapshots and nested parallel states), and optional
+  invariants and step laws. The first divergence is reported with its step, line number, field or law name, and input
+  prefix (exit `0` on conformance, `1` on mismatch/law/assumption failure, `2` on parse or extraction error).
+- **Nested parallel states in statecharts (`core/chart.ts`):** `StateNode` now accepts `parallel: true` at any depth
+  inside a compound state (not only at the chart root), compiling each nested orthogonal region to a parent-gated state
+  variable with child-to-outside exiting transitions, reachability/stuck checks in `check()`, and `in()` / `prove()`
+  support.
+- **XState v5 macrostep & parallel support (`core/xstate.ts`, `core/extract-xstate.ts`):**
+  - Compound-state `onDone` transitions folded into XState's macrostep settlement.
+  - `raise` and `enqueueActions` supported in both `fromXState` (via `assignAction`, `raiseAction`, `ifAction`, and
+    `enqueueAction`) and `extractXState` (`if`/`else`, `check`, `enqueue.assign`, `enqueue.raise`, `enqueue('named')`,
+    transitive guard/action discovery, and static or computed raise payloads), with bounded cycle refusal.
+  - Nested parallel states (with recursive `.value` reconstruction in `conforms`) and disjoint parallel context writes
+    on the same event, while continuing to refuse overlapping writes and cross-region read-after-write dependencies.
+
+## 0.62.0
+
+### Added
+
+- **Ship a proven rule without the runtime (`core/emit.ts`, `core/emit-cli.ts`):** `rule.emit()`, `fun.emit()`,
+  `ratRule` and `chart` emission, and `npx gdp-wired-cli emit <module>#<export> --out <file.ts>` turn a proven rule
+  into a TypeScript file with no imports and no `new Function`/`eval`, byte-identical on every run. It holds the
+  decision or the step and nothing else, with typed `Params`/`Input`/`State` (or `Result`) over the rule's own names;
+  its header names the model it came from, the command that regenerates it, every law with its proof status, the
+  version and the machine's digest. `emit` refuses while a law isn't proven (exit 2). In CI, `--check` exits 1 with a
+  short diff when the file no longer matches its model, and `--verify` runs the emitted module beside the rule's
+  interpreter (exhaustive on small domains, random draws beyond) and exits 1 on the first input where they differ.
+  Every rule the interpreter runs can be emitted: maps of records and variants, conditions over every key, tuple
+  keys, lists, trees, folds, loops, histories, rationals and statecharts; `--verify` passed on all 586 rules of the
+  examples and the 545-law benchmark. `compiled()`, `run()` and `interpreter()` are unchanged: `compiled()` now prints
+  through the same printer as `emit`, and generates the same JavaScript as before. See "Shipping without the runtime"
+  in the skill's shipping reference.
+- **Rounding decimals to their grid (`core/decimal-round.ts`):** `decimal(places, {round: 'half-even'})` rounds a
+  value with more places than its kind half-even on its decimal digits (never through float arithmetic), the same way
+  in `encodeInput` and in emitted code; the laws hold for the rounded values. Without the option, such a value still
+  throws, as before.
+
+## 0.61.0
+
+### Added
+
+- **A sum can be reset to zero (`kernel/kernel.ts`, `lean-kernel/Sums.lean`, `core/sum-reset.ts`):** a step that clears
+  every cell of a summed map at once (a cache clear, a buffer flush, an epoch wipe: `each(k => when(clears, 0, ...))`)
+  used to be refused by the sum's cover check, which only admits writes at known keys. A sum now takes a reset guard
+  that reads no key and no summed cell: where it holds, the kernel checks that every cell's term is 0 after the step
+  and the sum becomes 0; elsewhere the cover check is unchanged. The guard is read from the rule's `each` writes, and
+  Lean checks the new case (`isSum_reset`) as it checks the others. A guard that reads a key, a partial wipe, a reset
+  that also writes, or a guard that reads the summed cells is refused.
+  - Spark's MemoryStore (`sum(Blocks) + sum(Unroll) <= maxMemory` and `sum(Blocks) <= maxMemory`, cleared by `clear`)
+    is now proven; the 19-law real-world cohort it belongs to has no unknown left (`17` proven, `2` refuted).
+  - Plain flags in the goals a sum's cover check states for Lean are now their conditions, as Lean states them, rather
+    than `(if c then 1 else 0) = 1`; no verdict changes (all 545 laws) and every existing sum export checks in Lean.
+
+### Changed
+
+- **More protocol proofs from the invariant search (`core/infer.ts`, `core/counts.ts`, `core/exists.ts`):** maps
+  holding values over a symbolic sort get `1 <= M[k]` literals and no constant caps; projected sort bounds stay in a
+  law's frame, and cubes dropped as subsumed come back when the cube that subsumed them is refuted; relations where at
+  most one entry is ever set get uniqueness views built on demand (the 3-key cap on general views is unchanged, so the
+  protocols wider views used to blow up get none); and ghost binders match tuple keys and `each` writes.
+  - IC3Syn: `23 -> 28` of `29` proven within 60 s (`lock_server`, `toy_consensus_forall`, `sharded_kv`,
+    `sharded_kv_no_lost_keys`, `simple_decentralized_lock`; the last `21.6 s unknown -> 1.2 s proven`).
+- **Laws with `exists` over tuple keys refute (`core/exists.ts`, `core/watch.ts`):** `someHolds` evaluates tuple keys
+  and several bound names over finite domains and the live cells, and an existential it cannot evaluate is reported
+  undecided instead of counted as holding.
+  - IC3Syn mutants: `25 -> 29` of `29` refuted (`firewall`, `client_server_ae`, `client_server_db_ae`,
+    `sharded_kv_no_lost_keys`, `29.3 s -> 0.43 s` together); every refutation is replayed on the compiled rule from
+    the start, and none of the intact protocols is refuted.
+- **The readers read more code:** C safety mode reads files that include `<string.h>` (glibc's internal macros are
+  allowed; a user's macro expanded inside a system header is still refused); Python classes with outside base classes
+  and `x is None` / `Optional[...]` inputs; Go package functions taking a `*Struct`; Ruby `||=`, `&&=`, `&.` and
+  ActiveRecord attributes; Swift contextual `.case` members across nested types and extensions; Java lambdas and
+  method references.
+  - On the language-coverage sample: Python `180 -> 331` of `1,322` units read, Ruby `22 -> 44`, Java `23 -> 29` of
+    `244`; every unit read is checked against its running code (0 mismatches).
+
+Across all 545 real-world, DuoAI and IC3Syn intact and mutant laws (Node `v24.22.1`): 9 verdicts gained (5 proofs, 4 refutations), none lost, no mutant proven, and total wall time `-2.2%` (`2,114.0 s -> 2,067.3 s`).
+
+## 0.60.0
+
+### Changed
+
+- **Early-stop replay-verified refutations during small-instance search (`core/dsl.ts`, `core/exists.ts`, `core/infer.ts`, `core/counts.ts`, `core/early-stop-replay.test.ts`):**
+  `smallOfChecked`, `searchCounted`, and `inferLaws` now check caller safety laws incrementally on each newly reached
+  state during small-instance BFS/walks (plus a bounded tiny-parameter probe) and halt early once an independent
+  `replayRefutation` on the original rule confirms a concrete counterexample trace, without caching partial BFS samples
+  or trusting search-side state. Action-selector active-input pruning (`selectorReads` / `dedupeBySelector`), stateless
+  assumption pre-filtering in `smallRequests`, cached assume-derived carried-map key bounds in `Rule.randomInput`, and
+  radix-key uninterpreted-function sort association keep small-instance exploration compact.
+  - Measured on Node `v24.22.1` across all 545 real-world, DuoAI, and IC3Syn intact and mutant laws (zero verdict losses,
+    zero false refutations): **15 newly refuted protocol mutants** (`ic3syn-mutant` `11 -> 25` of `29`, `duoai-mutant`
+    `9 -> 10` of `10` with `ring_leader_election`), cutting wall time across those 15 mutants **6.4x**
+    (`220.0 s -> 34.3 s`, `-185.7 s`), including `ic3syn-mutant/paxos_epr` **42.4x** (`59.8 s -> 1.4 s`;
+    `bun research/protocols/ic3syn/run.ts --only paxos_epr --skip search --ms 60000`), `consensus_forall` **13.9x**
+    (`18.7 s -> 1.4 s`), `consensus_wo_decide` **10.0x** (`10.0 s -> 1.0 s`), `consensus_epr` **8.3x**
+    (`13.5 s -> 1.6 s`), and `learning_switch_i4` **8.3x** (`58.6 s -> 7.1 s`).
+- **Incremental open-cell tracking and integer-indexed propagation in CDCL (`kernel/cdcl.ts`, `kernel/reader.ts`, `kernel/cdcl-cells.test.ts`, `kernel/cdcl-root.test.ts`):**
+  `growCdcl` replaces full per-decision scans of open map cells with an incremental cell index and trail delta log
+  (`MapCells`, `PairRec`, `cellOp`) alongside integer-indexed literal/clause propagation in `Reader`, preserving the
+  exact decision candidate stream and counted work of `0.59.1` (verified bit-identical across 17.4M decision candidates
+  on non-DAG benchmarks, with `check()` in the unchanged kernel).
+  - Measured on Node `v24.22.1`: `ic3syn/twophase` flips from `unknown` to **proven** within the 60 s budget
+    (`60.6 s unknown -> 53.0 s proven`, `45.6 s` / `43.4 s` in clean alternating pairs;
+    `bun research/protocols/ic3syn/run.ts --only twophase --skip broken --ms 60000`), `ic3syn/consensus_wo_decide`
+    **1.37x** faster (`24.0 s -> 17.5 s`), `ic3syn/consensus_forall` **1.11x** faster (`45.2 s -> 40.7 s`), and all 8
+    TigerBeetle transfer laws **1.13x** faster (`178.7 s -> 157.8 s`, `-20.9 s`;
+    `bun research/realworld/score.ts --item ledger/tigerbeetle/transfers --ms 60000`). Across all 545 laws combined,
+    total wall time drops `-254.9 s` (`2,591.1 s -> 2,336.1 s`, `-9.8%`) with 16 verdict gains and 0 losses.
+- **DAG-safe hashing, open traversal, and per-action step pre-splitting (`kernel/dag-split.ts`, `kernel/prove.ts`, `kernel/reader.ts`, `kernel/dag-split.test.ts`):**
+  untrusted prover paths now handle deeply shared multi-action step ASTs without exponential unrolling or
+  `JSON.stringify` blowup via memoized structural DAG interning (`dagInterner`), O(distinct nodes) DAG open traversal
+  (`openHDag`), and bounded per-action `oneOf` selector pre-splitting (`preSplitBySelector`, assembling a standard
+  kernel-checked split tree). Plain goals below the `16,384`-node blowup floor (`maxHyp`-gated) keep the zero-overhead
+  fast path with bit-identical non-DAG search behavior.
+  - Measured on Node `v24.22.1` (default 4 GiB heap) on multi-action DAG step goals: eliminates 4 GiB heap OOMs on CCF
+    `law1` (`57.9 s OOM -> 14.6 s`, `952 MB` peak RSS), CCF `law12` (`61.1 s OOM -> 22.4 s`, `1.31 GiB` peak
+    RSS), and WiredTiger `mtxn` (`50.6 s OOM -> 31.2 s unknown`, `1.46 GiB` peak RSS); turns Kafka transactions `TypeOK`
+    from `>90 s` timeout to `10.5 s` (`>=8.6x`, `0.71 GiB` peak RSS); reduces WiredTiger `mlog` expanded open atoms
+    **37x** (`1,070,490 -> 28,903`, **4.1x** faster, `409 MB` peak RSS); speeds up CCF `law6` **1.16x**
+    (`2.85 s -> 2.36 s`) and `law4` **1.13x** (`33.4 s -> 29.6 s`). CCF `law1` and `law12` and Kafka `TypeOK` now end
+    with the law shown not inductive on its own (a step from a state the law allows breaks it), where they used to crash
+    or time out; they need an invariant beside them to be proven. It also speeds up synthetic depth-18 shared-DAG goals
+    **59.8x** (`758 ms -> 12 ms`, `97 MB` peak RSS).
+
+## 0.59.1
+
+### Changed
+
+- **Faster invariant search on rules over relations (`core/infer.ts`):** rules declaring `.relations(...)` already skip
+  the convex join rounds in favor of the relational engine, but point-write and counted relational rules still ran the
+  scalar/cell neighbor Houdini pass over Cantor-paired tuple keys and built unused join views, hull spaces, and cube
+  spaces before the relational engine began. `inferLaws` now skips scalar/cell Houdini whenever `m.relations` is
+  present and skips join-only view and space setup whenever join rounds are disabled (`core/infer-relational-houdini.test.ts`).
+  - Measured on Node `v24.22.1` (same-machine alternating 10-run pairs, 5 forward + 5 reverse; zero verdict changes across
+    all 545 real-world, DuoAI, and IC3Syn intact and mutant laws): `ic3syn/lock_server` **6.5x** faster (`19.3 s -> 3.0 s`
+    median wall, `−84.5%`; `bun research/protocols/ic3syn/run.ts --only lock_server --skip broken --ms 60000`),
+    `ic3syn-mutant/firewall` **3.2x** faster (`11.1 s -> 3.5 s`, `−68.6%`), `ic3syn-mutant/client_server_ae` **1.5x**
+    faster (`12.8 s -> 8.5 s`, `−33.4%`), `ic3syn/firewall` **1.4x** faster (`8.7 s -> 6.4 s`, `−26.7%`), and **−7.9%**
+    total wall time across all 32 relational protocol rows (`519.5 s -> 478.7 s`, `−40.9 s`).
+
+## 0.59.0
+
+### Added
+
+- **Model-based testing with `@xstate/graph` (`gdp-wired/xstate`):**
+  - `toLogic(ruleOrChart, {params?, events?, maxValue?})` presents any proven `rule()` or `chart()` as an XState v5
+    `ActorLogic` (`getInitialSnapshot`, `transition`, `getPersistedSnapshot`, `restoreSnapshot`) ready for
+    `@xstate/graph`'s `TestModel`, `getShortestPaths`, `getSimplePaths`, `getPathsFromEvents`, and `getAdjacencyMap`.
+    Every transition steps through `rule.interpreter()` on copied states (never mutating in place), leaves the snapshot
+    unchanged on refused requests, provides canonical `serializeState` (maps and logs included, key-order independent),
+    and supplies a default bounded `events(snapshot)` generator over `oneOf`, booleans, and small edge values for
+    numbers (`0`, `1`, values read from state and params, `maxValue`).
+  - `runToEvents(ruleOrChart, run)` turns a `proveRule()` counterexample or `search()` run into XState event objects
+    (for a chart built with `fromXState`, the machine's own events with payloads) for `getPathsFromEvents(events)`,
+    turning a counterexample into a replayable regression test path against the real application or XState actor.
+  - `serializeState(snapshot)` exports the canonical state serializer directly.
+  - `examples/xstate-mbt.ts` (and `core/xstate-mbt.test.ts`): runnable credit-wallet example pairing a proven rule with
+    `@xstate/graph` path and transition testing and counterexample replay.
+  - `xstate` and `@xstate/graph` stay out of runtime `dependencies` (structural types only in `gdp-wired/xstate` and
+    its published `.d.ts`).
+
+### Changed
+
+- **XState documentation (`docs/xstate.md`, `README.md`, `skills/gdp-wired`):** added `docs/xstate.md` (shipped in the
+  package) and updated `README.md` and `skills/gdp-wired` to cover writing rules/charts with `rule()` and `chart()`
+  first, working with existing XState machines (`fromXState`, `conforms`, `extractXState` when asked, and CLI
+  model-only `unchecked` exit `2`), model-based testing with `@xstate/graph` (`toLogic`, `runToEvents`), and the
+  division of labour between formal proof and model-based testing.
+
+## 0.58.0
+
+### Changed
+
+- **The release gate runs inside the publish workflow** (scripts/release-ci/FULL-GATE.md): its `full-gate` job runs
+  every job of `supercomputer/suite.json` once, as one strict-once `supercomputer run` (supercomputer 1.0.1) on instabox
+  boxes of the repo's image, at the exact commit being published (a dirty checkout, or a submodule off its gitlink,
+  is refused), and `publish` needs it. Its verdict replays the batch's log through supercomputer's own batch rule and
+  passes only when the batch ran this tree, strict-once, as the run's first attempt, with exactly the suite's jobs,
+  each answered 0 or matching its entry in `known-failures.json`. The batch's logs and outputs are the run's artifact,
+  and its boxes are deleted whatever the result. The external receipt it replaces (made on boat and verified from the
+  `release-receipts` branch) is gone, with the runner, worker, native finalizer, contract and verifier.
+- **The repo's instabox image has clang 18's sanitizer runtime** (`libclang-rt-18-dev`, `supercomputer/setup.sh`):
+  C Safety's UBSan harness, built with the system clang, failed 19 tests without it; `extract-c` passes 63 of 63.
+  The `chc` and `term` research images (`[instabox.images.chc]`, `[instabox.images.term]`) are rebuilt on it.
+- **The suite's `check` and `lean-bridge-sweep` ask for 15360 MiB** (was 16384), so they fit the image's 8 vCPU /
+  16 GiB boxes.
+- **research/dag/jobs.ts, research/step/jobs.ts and research/step/suite-times.ts** replace their Python versions
+  (the same jobs, kind by kind, as supercomputer jobs); research/query/jobs.py is removed.
+- **The skill** (`skills/gdp-wired`) is TypeScript first: a rule written with the native API, proven, and the proven
+  rule what runs; law comments and the extractors are for other languages, or when asked for.
+- **The jobs run on instabox through the TypeScript
+  [supercomputer](https://github.com/monotykamary/supercomputer)** (`supercomputer run --jobs <file> --out <dir>`,
+  `supercomputer batch fetch <dir>`): `supercomputer.toml` names the box image (`supercomputer/setup.sh`, on
+  instabox's `ci` template), the `runner` image and the Lean library's cache. Nothing runs on Modal, boat or RunPod.
+  The job lists (`supercomputer/suite.json`, `fuzz.json`, `one.json`, `scale.json`, `smoke.json`) are unchanged, and
+  the CI shards still read `suite.json`. The old `run.py`'s `--native`, `--cyclic` and `--usual` are `--env
+  GDP_LEAN_NATIVE=1`, `--env GDP_CYCLIC=1` and `--env GDP_CERT=usual`.
+- **The bar (`bun bar`, gates/bar.ts) runs each pass as one `supercomputer run`** and reads its `summary.tsv` (now
+  headed `name exit seconds where`; `lost` for a job no box answered) and its jobs' logs. Its groups are `f1`, `f2`,
+  `rw`, `suite`, `suite-usual` (`GDP_CERT=usual` in each job's env) and `onecpu` (`--timing`, each job on one vCPU by
+  `taskset`). The shared baseline is keyed `<sha>-instabox-r1`. `--backend`, `--budget`, `--rivals` and the `spend`
+  command are gone (the report gives the job seconds; instabox's bill isn't read), and so are the bar's
+  boat-then-Modal retries (`supercomputer run` tries a lost job again itself, up to 3 attempts). A tree from before
+  this change gets this checkout's `supercomputer.toml`. `compare` and `report` still read the retired groups' run
+  directories.
+
+### Removed
+
+- The Python supercomputer side: `supercomputer/run.py` (the Modal app), `hooks.py` (the boat image's layers),
+  `treadmill.py`, `treadmill_cost.py`, `treadmill_test.py`, `boat.py`, `fanout.py`, `agent.py`, `runpod.py`, `store.py`
+  and `reap.sh`; the `modal` link to `supercomputer/`; `gates/boat-pass.py`.
+- The bar's `chc`, `its`, `sv`, `tip`, `g332` and `lean` groups, with the Modal runners they launched and the other
+  Modal, boat and RunPod harnesses: compare/chc/modal_chc.py, compare/chc/prof/modal_prof.py and spacer_models.py,
+  compare/chc-adt/modal_adt.py, compare/term/modal_term.py and modal_sv.py, compare/tip/modal_tip.py,
+  compare/modal_compare.py, compare/bench/modal_gpu.py, research/query/modal_query.py (and its goal-pack test),
+  research/dag/modal_dag.py, research/step/modal_step.py, research/table/modal_table.py and run_gpu.py,
+  research/hw/run_gpu.py and run_synth_gpu.py, research/modal-gpu/run_gpu.py, probe.py and probe2.py,
+  research/synth/run_gpu.py, research/perf/enum_gpu.py, research/langs/swift/modal_swift.py,
+  research/distributed/envcheck_modal.py, research/protocols/ic3syn/tlc.py, research/protocols/duoai/duoai.py,
+  research/protocols/enum/duoai_checks.py; the old scheduler's clients (research/mldr-incl/collect-batch.py,
+  research/mldr-rows/recover-batch.py, research/track-m/lane-f-resume-watch.ts), the treadmill's registry test
+  (research/translation-fuzz/treadmill_test.py) and boat's start-limit probes (research/boat-starts/fallback.sh,
+  fakeboat.py, watch_limits.py). Their results, data and READMEs stay; the READMEs say which runner was retired.
+
+## 0.57.0
+
+### Added
+
+- **Native source-law confirmation for atomic Effect services (`gdp-wired/effect`,
+  Effect 3.x and 4.x):** Effect service laws checked by `gdp-wired-cli check`
+  (and `extractEffect()`) are proven or broken again when confirmed on the real
+  service. The check captures real method parameters (including `Effect.fn` and
+  `Effect.fnUntraced` generators) and real `Clock.currentTimeMillis` reads
+  (ignoring `Effect.fn` nanosecond tracing spans and failing closed on
+  conflicting clock reads), evaluating laws on the service's actual `Ref`
+  states rather than a model-only replay.
+
+### Fixed
+
+- **Strict single-step atomicity from the reader's own execution trace:** an
+  Effect method counts as one atomic step only when it performs at most one
+  state operation (for example a single `Ref.modify` or `Ref.update`), wraps
+  all of its state operations in one whole-method `Semaphore(1)` `withPermit` /
+  `withPermits(1)` lock shared across every stateful method, or runs them
+  inside one transaction (`Effect.tx`, `STM.gen`, or `STM.commit` over `TxRef`
+  or `TRef` only). Atomicity is computed directly from what the reader executes
+  and inlines per method (no separate AST walk); any method that reads and
+  writes state in separate steps, updates state across a suspension after
+  reading the clock, leaves a stateful sibling outside the shared `Semaphore(1)`
+  lock, or cannot be classified is analyzed with interleavings and reported
+  `unchecked` (exit `2`) naming the method and fix (`Ref.modify`, a
+  `Semaphore(1)` lock, or a transaction). Mutable closure `let` state in Effect
+  services is refused inside transactions and refused unless provably confined
+  to a single atomic step. Multi-fiber interleaving models, rewritten
+  `Queue`/`Semaphore` models, and `Schedule` conformance checks remain
+  `unchecked`.
+- **Declaration-scoped TypeScript/JavaScript law attribution (`core/cli.ts`):**
+  laws in TS/JS files are scoped from the TypeScript AST and bind strictly to
+  the declaration node they are written over (each individual
+  `VariableDeclaration` in comma-separated `export const a = ..., b = ...`
+  statements, `ClassDeclaration`, `FunctionDeclaration`, `ExportAssignment`, or
+  the specific `PropertyDeclaration`/`MethodDeclaration` for `--entry
+  Class.member`), never by method-name fallback. Anonymous classes, wrapped
+  class expressions, and unrelated declarations never bind to another rule;
+  unbound laws are reported `not read` (exit `2`) in both `--json` and
+  plain-text output.
+- **Trailing same-line laws reported `not read`:** laws written after code on
+  the same line (such as `} // gdp: law ...` or
+  `export const a = ..., b = ... // gdp: law ...`) are no longer bound to a
+  neighbouring declaration (in versions up to `0.56.1`, a trailing law on the
+  same line could bind to an adjacent declaration). They are now reported
+  `not read` (exit `2`) with `write the law on its own line above the
+  declaration it is about`.
+- **Reserved sandbox harness names refused:** TypeScript and JavaScript sources
+  (including relative imports) that mention `__gdp_tick`, `__cov`, or `__now`
+  are explicitly refused before instrumentation or sandbox execution across
+  `extract()`, `extractEffect()`, `extractXState()`, standalone extraction, and
+  `sandbox()`.
+
+### Scope
+
+- **XState status:** XState machines (`extractXState`) remain model-checked /
+  source-law `unchecked` in this release. XState extraction checks conformance
+  through `fromXState`/`conforms` rather than the native parameter-capture and
+  state-journal path; genuine native source-law confirmation for XState will
+  require a live-actor native journal, outside-stub observation capture, and
+  nested event/payload law evaluation.
+- Untrusted frontend, CLI, and test files only (`core/effect.ts`,
+  `core/cli.ts`, `core/extract.ts`, `core/extract-check.ts`,
+  `core/extract-read.ts`, `core/extract-shapes.ts`,
+  `core/extract-standalone.ts`, `core/extract-xstate.ts`,
+  `core/native-domain.ts`, `core/effect-native.test.ts`,
+  `core/cli-failsafe.test.ts`, `core/cli.test.ts`, `core/effect.test.ts`,
+  `core/effect-stm.test.ts`, `research/security/mutants/mutants.test.ts`,
+  `scripts/test-shards.ts`); trusted kernel files (`kernel/`,
+  `lean-kernel/*.lean`) and `bend2/bend.ts` are unchanged.
+
+## 0.56.1
+
+### Fixed
+
+- **CLI silent exit-0 hotfix — upgrade if you run the CLI under Bun (affects
+  `0.46.0` through `0.56.0`).** On some Bun versions (reproduced on Bun 1.3.14),
+  the `node:vm` timeout timer used by the TypeScript/Effect/XState extraction
+  sandbox (`core/extract-check.ts`) could fire after the sandboxed call had
+  already returned and terminate later host JavaScript. When that happened
+  during `gdp-wired check` (or `gdp-wired-cli check`), `finally` blocks did not
+  run, `main()` never settled, `process.exitCode` remained unset, and the
+  process exited `0` without printing any verdict — even with `--json` — so a
+  CI check could pass without checking.
+- **Fail-safe exit codes:** `gdp-wired`, `gdp-wired-cli`, `gdp-wired-check`,
+  and `gdp-wired-agent-consult` (plus its worker) now set a non-zero exit code
+  (`2`) at startup, update it only when completion resolves (with every stated
+  law proven for exit `0`), and on `beforeExit`/`exit` with an unsettled main
+  print `gdp-wired: the check did not complete (...)` to `stderr` and exit `2`.
+- **No leaked Bun VM timers:** on Bun, `core/extract-check.ts` no longer passes
+  `node:vm`'s `timeout` option; instead it enforces the 2000 ms load and
+  1000 ms call deadlines cooperatively via loop/function tick instrumentation
+  on transpiled JS (still throwing `HarnessFailure` on overrun, including when
+  user `try`/`catch` swallows exceptions). Node keeps `node:vm`'s native
+  `timeout` behavior unchanged.
+
+### Scope
+
+- Untrusted CLI, extraction check, and tests only (`core/cli.ts`,
+  `core/extract-check.ts`, `packages/cli/bin.js`, `core/agent-consult/cli.ts`,
+  `core/agent-consult/worker.ts`, `interchange/cli.ts`,
+  `core/cli-failsafe.test.ts`, `scripts/test-shards.ts`); trusted kernel files
+  (`kernel/`, `lean-kernel/*.lean`) and `bend2/bend.ts` are unchanged.
+
+## 0.56.0
+
+### Added
+
+- **Opt-in Stage 1 C memory and undefined-behavior safety (`// gdp: safety` or
+  `extractC(file, {safety: true})`):** checks C state machines over the covered
+  fixed-width subset (8-bit `char`, 16-bit `short`, 32-bit `int`, two's-complement
+  signed arithmetic, fixed arrays of known extent, `const` lookup tables
+  including partial and designated `array_filler` initializers, and either a
+  struct receiver or single-declaration file-local `static` globals) for absence
+  of a first array/table-bounds, signed-overflow, or division/remainder fault
+  across every reachable execution.
+- **Kernel-verified proofs and ASan/UBSan replay:** every `proven` obligation is
+  re-verified by the trusted kernel (`verifyCSafetyProof` via `checkLaws` or
+  `checkKInduction`, with Stage 1 proofs replayed in Lean 4.34.0 under
+  `research/c-safety/`); every `broken` obligation is replayed natively under
+  Clang ASan/UBSan and requires site-matched diagnostics (`matchedSite`, CLI
+  exit `1`); anything outside the covered subset, unproven, or failing replay
+  reports `unproven` or `unchecked` with CLI exit `2` (never `0`).
+- **Stated configuration and closed-world translation-unit audit:** every
+  verdict reports the exact covered functions and inlined file-local `static`
+  helpers (`coveredFunctions`, `coveredHelpers`) together with `macroConfig`
+  (target triple, compiler version and verified absolute `compilerPath`, `libc`
+  version, SHA-256 digests and resolved path lists of every included user file
+  `userFilesSha256`/`userFiles` and system header
+  `systemHeadersSha256`/`systemHeaders`, effective C standard and
+  `__STDC_VERSION__`, scrubbed allowlisted environment status, `-I`/`-D` flags,
+  and `NDEBUG`/`__OPTIMIZE__`/`DEBUG` state). The full include closure (user
+  files and system headers) is discovered from Clang (`-E -H`) on the original
+  tree (with no TypeScript include lexing); every file and `-I` directory is
+  resolved component-wise (refusing `/proc`, `/dev`, `/sys` case-insensitively,
+  non-regular files/FIFOs, absolute user includes, non-system includes outside
+  the project root or listed `-I` directories, `-I` directories overlapping
+  system directories, and user-visible includes resolving into system
+  directories), snapshotted once into a private temporary tree locked read-only
+  (`0500` directories, `0400` files, unlocked and removed on exit as well as CLI
+  `SIGINT`/`SIGTERM`), and analysed under `-nostdinc` with mapped `-I` and
+  `-isystem` directories by timed Clang passes. Every snapshot Clang pass (preprocessor cross-check, AST dump, expanded
+  tokens, alt-path/cwd/mtime/`SOURCE_DATE_EPOCH` differentials, and build-mode
+  alternates — which snapshot any extra variant system headers under `-nostdinc`
+  and never fall back to live system directories) passes `-H` and requires exact
+  include-list, depth, and order equality with the original tree; preprocessor
+  directives, macros, and builtins are audited from Clang's own lexer and
+  preprocessor (`-Xclang -dump-raw-tokens`, `-Xclang -dump-tokens`,
+  `-E -H -dD`) against closed-world allowlists; at the end of analysis the
+  snapshot tree is walked to refuse any modified, removed, or added
+  files/directories, both user files and system headers are digested from the
+  snapshot bytes, and all original user and system files are re-hashed on disk
+  to refuse concurrent writers (modified or added files in the snapshot plus
+  modified original files).
+
+### Scope
+
+- **Documented limits** (returned verbatim in `result.assumptions` and
+  documented in `README.md`, `docs/FRONTENDS.md`, and
+  `research/c-safety/STAGE1.md`): opt-in only; C++ is refused; only sequential
+  execution on one live zero-initialized receiver (or single-declaration
+  file-local `static` globals) with non-aliasing receiver and scalar
+  out-parameters, no concurrency, and no external mutation from other
+  translation units is modeled; system headers are classified strictly by
+  resolved path under Clang's default search directories, so headers under
+  writable default search directories such as `/usr/local/include` on Linux or
+  Homebrew directories (e.g., `/opt/homebrew/include`) on macOS are trusted as
+  system headers; same-UID concurrent processes on the analysis host are trusted
+  (outside the threat model, as a same-UID attacker could equally modify
+  `gdp-wired` or Clang directly); only the first tracked bounds, signed-overflow, or
+  division/remainder fault is checked, and abstract stutter on fault is a
+  monitor convention rather than native rollback; uncovered TU function bodies,
+  symbol aliases/weak/file-scope `__asm__`/attributed or post-definition
+  redeclarations, pointer/function-pointer globals or function-referencing
+  initializers, bodyless prototypes taking the entry type or pointers, custom
+  compilers/flags, files including `<string.h>` in this release (due to glibc
+  `__REDIRECT_NTH` macro expansion triggering the closed-world system-header
+  macro check), and configured `fails` returns after state writes are refused
+  as `unchecked`.
+- Untrusted frontend, CLI, tests, and docs only (`core/c/reader.ts`,
+  `core/c/safety.ts`, `core/extract-c.ts`, `core/extract-go.ts`,
+  `core/extract-step.ts`, `core/cli.ts`, `core/extract-c-safety.test.ts`,
+  `docs/FRONTENDS.md`, `README.md`, `research/c-safety/`); trusted kernel files
+  (`kernel/`, `lean-kernel/*.lean`) and `bend2/bend.ts` are unchanged. Default
+  (non-safety) C/C++ extraction, Lean export, and other frontends are unchanged.
+
+## 0.55.1
+
+### Added
+
+- **Joint-proof fallback for unknown laws:** when an individual reachable-state
+  invariant or step law ends `unknown` (neither proven nor refuted) in
+  `gdp-wired check` or in the real-world corpus scorer
+  (`research/realworld/score.ts` / `proveItemLaw`), it is retried jointly with
+  the other compatible laws stated on the same rule within the time left in that
+  law's own budget. Only the target law is credited, and only when the kernel
+  (and native source translation check, where applicable) checks the whole joint
+  family with the original law included. Proven and refuted verdicts are never
+  changed; if a sibling law is false or the joint proof does not check, the
+  original `unknown` verdict stands.
+- Documented in `README.md`, `docs/search-budgets.md`, and the skill references
+  that callers who pass several laws to `proveRule(rule, laws)` or
+  `proveSteps(rule, laws, stepLaws)` already get joint proof across the full
+  array.
+
+### Scope
+
+- Untrusted CLI, corpus scorer, docs, and tests only (`core/cli.ts`,
+  `research/realworld/lib.ts`, `research/realworld/score.ts`,
+  `core/joint-fallback.test.ts`); trusted kernel files (`kernel/`,
+  `lean-kernel/*.lean`) are unchanged.
+- `from: 'any'`, explicit `--work`, environment (`gdp: env`), security, and
+  proposal paths are unchanged.
+
+## 0.55.0
+
+### Added
+
+- **Per-group totals proven by the kernel and checked in Lean:** default proof
+  search (`proveRule`) now proves universally quantified laws that bound a row's
+  value or count by a per-group running total indexed by a key read from the row
+  (for example, a block's memory charge bounded by its tag's total, or a stored
+  message implying a positive per-subject count).
+- The trusted kernel checks these proofs directly using parameter-indexed sums
+  over a map's keys (`ParamSumMachine`) and fresh observer-key elimination,
+  without adding ghost maps. `toLean` exports the retained proof trees verbatim
+  and replays them in Lean (`Kern.GroupedSums.grouped_sum_sound`) with
+  `decide +kernel` under only the standard axioms (`propext`,
+  `Classical.choice`, `Quot.sound`).
+
+### Scope
+
+- Trusted additions are confined to two new files (`kernel/grouped-sum.ts` and
+  `lean-kernel/GroupedSums.lean`); existing trusted kernel modules
+  (`kernel/kernel.ts`, `lean-kernel/Kernel.lean`, `lean-kernel/Sets.lean`,
+  `lean-kernel/Sums.lean`, and the rest of the existing kernel) are unchanged.
+- `search: false`, `from: 'any'`, and explicit counted-work mode are unchanged.
+
+## 0.54.2
+
+### Fixed
+
+- **Soundness fix — upgrade if you extract C or C++ code (affects `0.46.0`
+  through `0.54.1`; C++ class array field initializers from `0.45.0`).**
+  A partially or designated-initialized C or C++ `const`/`constexpr` lookup
+  table could make a false law report as `proven` (CLI exit `0`). Clang's JSON
+  AST emits `InitListExpr` elements under `array_filler` (with no `inner` key)
+  whenever an initializer list has an array filler; the default C/C++ reader
+  (`core/c/reader.ts`) read only `inner` and treated every entry as `0`. Small
+  tables were caught by the native cross-check, but sparse or mid-index tables
+  (such as `T[64] = {[37] = 9}`, `T[200] = {[137] = 9}`, or
+  `T[16][16] = {[7][11] = 9}`) collapsed to constant `0` with no branch witness
+  for the non-zero index, passing the cross-check and proving false laws.
+  The reader now walks `array_filler` in `locate()` and reads `array_filler` in
+  semantic order in `table()`, failing closed on union/unknown shapes, non-zero
+  fillers, or unexpected designated/no-init nodes.
+- String-literal `const` char tables (such as `static const char T[8] = "hi"`)
+  and partially initialized non-zero mutable arrays (both global arrays in
+  globals mode from `0.46.0` and C++ class array fields from `0.45.0`) were
+  likewise read or skipped as all zeros and are now refused up front.
+
+### Scope
+
+- Untrusted C/C++ frontend only (`core/c/reader.ts` and
+  `core/extract-c.test.ts`); trusted kernel files (`kernel/`,
+  `lean-kernel/*.lean`) are unchanged.
+
+## 0.54.1
+
+### Fixed
+
+- Preserve AST sharing across substitution (`substE` and `substC`) by
+  memoizing per call and reusing unchanged subterms, rather than cloning
+  unchanged subtrees on every map read when inlining step updates into large
+  laws.
+- Skip `wordDivisionFacts` in `goal()` whenever a machine, its laws, and its
+  instances contain no `worddiv$` read (checked by a shared-aware
+  `hasWordDivision` walk), and remove finished word-free nodes from the local
+  `seen` `Set` when `wordDivisionFacts` runs. Together these eliminate
+  pre-solver `RangeError: Set maximum size exceeded` and out-of-memory crashes
+  on large shared terms without changing what the kernel accepts or rejects.
+
+### Scope
+
+- Trusted kernel edits are limited to traversal and caching in
+  `kernel/kernel.ts` and `kernel/word-division.ts`; acceptance rules and
+  `lean-kernel/*.lean` are unchanged.
+
+## 0.54.0
+
+### Added
+
+- Default wall-mode proof search (`proveRule`) now proposes covering-sum
+  invariants for one-key `forall` laws stating that a guarded item weight (or
+  membership count) is bounded by a running total. The untrusted stage proposes
+  filtered map sums, companion map sums, and supporting per-key cell facts
+  within at most half the requested wall budget (capped at 25 seconds), and
+  returns a verdict only when the kernel checks the complete family together
+  with the original law. Uncovered broadcast (`each`) map writes continue to be
+  skipped, and `search: false`, `from: 'any'`, and explicit counted-work mode
+  are unchanged.
+- Default invariant search (`proveRule`) now extracts guard-decoupled per-key
+  multi-map accounting candidates from latched universally quantified laws
+  (`∀ k. G(k) ⇒ P₁(k) ∧ ...`), filters them on short reachable runs, and
+  accepts a candidate only when the unmodified kernel checks it together with
+  the original law. `from: 'any'` and `search: false` are unchanged.
+- Added `minimizeRun` and `minimizeRunDetailed` to shrink concrete refuting
+  runs (`Verdict.run` or a request array with `{params}`) on the original rule
+  until no single request can be removed while still breaking the law or step
+  law, with optional bounded shortest-subsequence search (`opts.ms`, default
+  2,000 ms). Exported from `gdp-wired`, `gdp-wired/minimize`, and every
+  language frontend subpath; see [Minimizing refuting runs](docs/minimize.md).
+
+### Changed
+
+- Split candidate-form evaluation in `inferLaws` (shape columns, guard-bound
+  pass, per-row evaluation, and Houdini filtering) into small functions with
+  per-row value reuse and a small-value guard table. Counted-work counters
+  advance in the same order and measured corpus verdicts are preserved while
+  reducing invariant-search wall time.
+
+### Scope
+
+- Trusted kernel files (`kernel/`, `lean-kernel/*.lean`) are unchanged.
+
+## 0.53.2
+
+### Fixed
+
+- Skip `@cover` solver checks when invariant inference only tests whether to
+  reserve time for a follow-up map-sum pass (`withMapSums(false)`). Rules with
+  uncovered broadcast (`each`) map writes no longer spend extra solver work
+  inside the invariant-search clock before the sums pass runs. Full `@cover`
+  checks remain unchanged whenever `withMapSums()` actually adds map sums, and
+  trusted kernel checking is untouched.
+
+## 0.53.1
+
+### Fixed
+
+- Keep declared map sums exact across broadcast (`each`) writes in both
+  runtimes (`interpret` and compiled JavaScript), recomputing from the
+  post-step map cells instead of applying an uncovered finite-cover delta
+  (and throwing `RangeError` when a broadcast leaves a non-zero default
+  outside the stored cells).
+- Independently replay every concrete refutation on the original rule with
+  map sums computed directly from the maps before reporting a counterexample.
+- Refuse sum maintenance (`stuck: 'unknown'`) in `proveRule`, `proveSteps`,
+  `proveLeadsTo`, and `inferLaws` whenever a summed map's `@cover` goal does
+  not check, and skip uncovered broadcast maps in `withMapSums()`. Covered
+  map writes and point writes remain unchanged, and trusted kernel checking
+  is untouched.
+
+## 0.53.0
+
+### Added
+
+- The default prover checks two more kinds of aggregate invariant: bounded
+  counters maintained by a point write or a reset, and weighted sums maintained
+  as rows are added or removed. The kernel checks the original invariant and
+  its kind laws, and the original invariant can be replayed in Lean.
+- This proves two tally laws in the etcd Raft model and two transfer limit
+  laws in the TigerBeetle model without a separate Lean call. The opt-in
+  [`gdp-wired/lean-aggregate`](docs/lean-aggregate.md) API still returns
+  separate Lean-only evidence when called explicitly.
+
+## 0.52.0
+
+### Added
+
+- Ordinary search can discover versioned-row and allocation guards for step
+  laws, ordered row-pair invariants, and scalar updates that stay in lockstep.
+  Candidates never replace the original law or the kind-law obligations.
+- Liveness search can find guard-distance ranks with strong-fair handoffs and
+  supports for weakly fair progress. A refutation may now report a checked
+  `fairRing`, with a finite stem and recurring sets that stay pending.
+- A refutation that needs a long repeat can return `acceleratedRun` with its
+  exact length instead of materializing each request. The existing kernel
+  checks the repeat and the original model is replayed at its boundaries.
+- `gdp-wired/lean-aggregate` is an explicit opt-in for a supported subset of
+  finite counts and weighted sums. It returns separate evidence labelled
+  **checked in Lean, not by the kernel**. It runs only when called, requires
+  Lean 4.34.0, and does not change native `checked` verdicts or corpus scores.
+  See [Lean aggregate evidence](docs/lean-aggregate.md).
+
+## 0.51.0
+
+### Added
+
+- Fixed-width integers (signed and unsigned 8/16/32/64, WRAP/SATURATE/TRAP)
+  and FLOOR/TRUNCATING/EUCLIDEAN division in the rule DSL, decided by the
+  kernel and exported to Lean (UIntN/IntN/BitVec, Int.fdiv/tdiv/ediv).
+- Existing rules and readers are unchanged, with no verdict changes.
+
+## 0.50.6
+
+### Fixed
+
+- Evaluate every quantified key in bounded counterexample search. Multi-key
+  `forall` laws such as the translated Peterson invariant no longer throw for
+  an unbound secondary key; true and false quantified cases are regression-tested.
+  Finding no bounded counterexample remains distinct from proving a law.
+
+## 0.50.5
+
+### Fixed
+
+- Restore Python native parameter capture for ordinary `functools.wraps`
+  methods, including the pinned LiteLLM `_PROXY_MaxIterationsHandler`. A wrapped
+  target must match the source and actually execute with unchanged call-bound
+  arguments; forged metadata, missing/repeated entries and changed receivers or
+  inputs remain refused. Native evidence is still sampled, not source equivalence.
+- Give that unit's four laws independently interpreted source expressions and
+  capture the actual scalar outcomes of its answered native calls. The older
+  model-only callback results do not bypass source-law admission. Native store
+  snapshots include the actual backing maps, and kept exceptions retain the
+  runtime failure flag rather than being recorded as successful calls.
+- Require positive and deceptive-wrapper regressions plus the actual pinned
+  LiteLLM unit in the canonical release gate; keep the new Python tests in the
+  native CI set. Existing known-failure policy and proof acceptance are unchanged.
+
+## 0.50.4
+
+### Added
+
+- Package the agent consultation library (`gdp-wired/agent-consult`) and installed
+  `gdp-wired-agent-consult` stdio MCP command. Five data-only tools (`prove`,
+  `why_not`, `suggest`, `check_change`, `status`) expose existing checked scalar
+  model proofs, bounded real traces, checked helper supports and revision-local
+  evidence. This adds no new proof engine or native conformance certification.
+- Add the sixth tool, `check`, for Python and plain TypeScript/JavaScript source
+  through the existing CLI engine. It is disabled without explicit server-owned
+  trusted roots; callers cannot grant roots. Root containment is a trust grant,
+  **not an OS sandbox**: extraction/replay can execute project code and imports
+  with worker permissions, including access outside the root. No transitive import
+  confinement, atomic snapshot or descendant-process sandbox is claimed.
+
+### Scope
+
+- Python/TypeScript source-law journals are sampled, not exhaustive source
+  equivalence. Unchecked translation remains unknown even with a model proof;
+  `ok` alone is not proof. Retain per-law checked evidence and actual native runs.
+- Counted-work profiles remain provisional existing-engine accounting, not CPU
+  instruction limits. Initialization, filesystem/hash work, unmetered parsing,
+  interpreter runtime and project execution are excluded; byte/API caps are
+  separate and candidate/sample counts are hints. Refusal or exhaustion is unknown.
+
+## 0.50.3
+
+### Fixed
+
+- Explicit counted-work budgets keep their authority across public proof, inference and nested search calls. Nested
+  callers cannot mint fresh capacity or silently replace counted work with a wall deadline; optional wall watchdogs
+  remain separate safety limits.
+- Unknown CLI results retain their actual termination cause, including counted-work exhaustion versus a wall deadline.
+  Completed evidence survives bookkeeping interruption, while ancestor cancellation and rejected work remain authoritative.
+- Native source checks preserve actual entry bindings, historical snapshots, source names and original call outcomes.
+  Python set snapshots retain set type and membership; source fields named `failed` or `result` no longer inherit the
+  unrelated pseudo-value. Unsupported foreign container equality remains refused.
+- Release policy now requires the repaired source-fixture groups to pass instead of accepting their old failure
+  signatures. The remaining Rust/Swift native feature gaps and the unresolved Lean protocol job remain explicit.
+
+### Scope
+
+- This is an incremental counted-budget release, not a claim that the immutable 509-site inventory is fully migrated.
+  The deferred Effect-pool conversion and broader unsupported native feature families remain deferred.
+- No expanded MLDR bound, native lift-CLI acceptance or global slowdown-performance claim is made. Existing proof
+  scope qualifications remain unchanged.
+
+## 0.50.2
+
+### Fixed
+
+- From 0.32.0 through 0.50.1, `gdp-wired-cli check` exited 0 when a stated law came back unknown, so CI could
+  pass on an unproven law. This included unknown laws with a sampled source translation in 0.48.0–0.50.1.
+  Unknown stated laws now exit 2; review-only candidates still do not affect the exit code.
+
+- Fixed a soundness issue in `toLean` exports of laws over lists of plain values, present since 0.34.0. A claim about
+  the values could be proved about their positions instead: for example, “every value is nonnegative” could be
+  accepted even for a list containing a negative value. The 0.50.1 CLI already refused these source proofs. Laws
+  that quantify over plain list values are now explicitly refused until they can be supported faithfully; laws
+  over record items remain supported. Re-check and re-export affected laws.
+- `toLean` now refuses source laws whose translation was rejected or was not checked, rather than exporting the
+  substituted model theorem as if the source check had succeeded.
+- Corrected generated Lean proofs and axiom-report handling for eleven previously failing export checks. The
+  known-failure list shrinks from 22 to 11 entries; the remaining entries are not claimed to pass.
+- Source validation no longer loses its native observations when recording timing details. Python ordered-list
+  observations preserve the actual values and object identities instead of using symbolic positions as native data.
+- Proof search now rejects arithmetic intermediates outside the exact integer range, matching the proof checker's
+  existing restriction instead of proposing a certificate that the checker rejects.
+
+## 0.50.1
+
+- **Paxos joins the every-size source-model results.** Lean checks the complete `paxos_epr` family
+  (25 entries and 50 obligations) and the original atomic-source safety law for every reachable state,
+  including size zero, without a size-64 premise. The accepted Lean-source capsule remains distinct from
+  the data-only lift CLI; no new native-CLI support is claimed.
+- **No other coverage change:** MLDR remains proven up to size 64, not unrestricted. The existing 27
+  source-model results retain their theorem and axiom checks.
+- **Release verification:** the complete provisioned suite is checked against a committed, hash-bound list of
+  inherited failures. Matching exceptions remain recorded as failures, not passing tests; any new or changed failure
+  blocks release. The fixed `exists` test is required to pass. The inherited generated-Lean export failures remain
+  unresolved; this does not mean that every example export checks successfully.
+- **Clean example checks:** the counted, keyed, and JevFabric Lean examples compile their `QAlpha` and
+  `BridgeRules` prerequisites explicitly, rather than depending on cached objects from another job.
+
+### Fixed
+
+- A law with a forall nested inside another forall (positive position) was proven as a weaker law with both variables equal, e.g. forall a. forall b. M[a] <= M[b] became M[k] <= M[k]. Such laws are now refused with a typed error pointing to the two-key form forall((a, b) => ...). Present since 0.3.0. If you wrote such a law, rewrite it in the two-key form and re-prove.
+
+- A quantifier's generated variable could capture a parameter, input or state of the same name (e.g. a parameter k inside everyKey(k => ...)), so the law was proven about the wrong variable. Generated variables are now capture-avoiding. Present since 0.3.0; re-prove laws whose quantified variable shares a name with a declaration.
+
+- inferLaws no longer mutates the rule it is given: a second inference on the same rule (e.g. with remainders off after a default run) could return unknown for a congruence it proves from a cold start.
+
+### Known issues
+
+Some toLean exports (keyed maps, cyclic proofs, k-step laws and some protocol exports) don't yet type-check in Lean; the kernel's own checks are unaffected. A fix is planned for 0.50.2.
+
+## 0.50.0
+
+- **BAPA source proofs:** checked safety theorems for 27 encoded source models, including their symbolic size parameters
+  and declared assumptions. These results are not extrapolated from tests through size 64 and do not automatically
+  establish equivalence to a separate implementation or specification.
+- **One proof-lifting command:** `gdp-wired lift` turns a retained proof capsule and source model into a self-contained
+  Lean project, without new invariant search or a handwritten proof for each protocol. It selects the required bound
+  substitution, key translation, inclusion, simulation, or witness-renaming steps from the supplied data.
+- **Complete, checked results:** public safety laws, quantifiers, witnesses, and supporting proof families are
+  preserved. Successful checks produce hash-bound `SOURCE_CHECKED` receipts; `--emit-only` does not claim acceptance.
+  Unsupported transformations, incomplete families, changed inputs, and unapproved axioms are refused.
+- **Compatibility:** historical theorem names can be preserved through checked aliases. Cut-free Lean exports retain
+  their existing format.
+
+Unrestricted source-model coverage:
+
+| Group | Models |
+|---|---|
+| Locks and elections | `lock_server`, `lockserv`, `lockserv_automaton`, `simple_election`, `quorum_leader_election`, `majorityset_leader_election`, `simple_decentralized_lock` |
+| Consensus | `consensus`, `consensus_epr`, `naive_consensus`, `toy_consensus`, `toy_consensus_epr`, `consensus_forall`, `consensus_wo_decide`, `toy_consensus_forall` |
+| Transactions and switches | `tcommit`, `twophase`, `two_phase_commit`, `learning_switch`, `learning_switch_i4` |
+| Client and witness models | `simple`, `simple_regular`, `firewall`, `client_server_ae`, `client_server_db_ae` |
+| Sharded models | `sharded_kv`, `sharded_kv_no_lost_keys` |
+
+**Remaining bounds:** Paxos (`paxos_epr`) and MLDR remain proven up to size 64, not unrestricted. This release does not
+claim unrestricted proofs for all 29 benchmark protocols.
+
+## 0.49.0
+
+- **IC3Syn: all 29 protocols proven with nothing written** and kernel-checked (0.45.0: 22 of 29 within 60 s), at larger
+  budgets than those runs, under the documented canonical configuration, in our harness. 27 verdicts come from the main
+  verification run; sharded_kv and MLDR come from separate runs of the same prover code and configuration. The release
+  source differs from the verified source only in the Lean exporter, so these verdicts are carried to it rather than
+  produced by 29 fresh runs. **Not claimed:** that all 29 fit within the reference budget W (counted work equal to 600
+  reference CPU seconds, IC3Syn's default timeout). That result is pending and will be published as an addendum.
+- **IC3Syn's broken variants:** 11/29 refuted with an actual counterexample run, 11/29 small-instance-only (a failure
+  without an execution trace), 7/29 unknown or incomplete. A SAT result or a small-instance rejection is not counted as
+  a refutation.
+- **Lean family certificates checked for all 29 IC3Syn protocols** (67 theorems, Lean 4.34.0; axioms propext,
+  Classical.choice and Quot.sound only). MLDR's family was checked as 35 obligation proofs joined into the family
+  theorem. Lean certifies the exported families; binding to the original machine (QAlpha transport exists; the counted
+  search's auxiliary count still needs a transport proof) is not claimed.
+- **Lean export:** families whose obligations use frame, monotone or linear cuts export those cuts and are checked by a
+  cut-aware family check; retained ghost laws no longer reference undeclared definitions; counted proofs of cut-carrying
+  families are `noncomputable`. Families without cuts export byte-identically to before.
+- **Prover:** separate fixed recipe inventories per model/law context (at most four per admission attempt); counted
+  search deadlines keep their own clock domain while legacy calls keep real-wall cancellation; memoized proof hints are
+  rechecked against the current model, with a cold fallback when stale. Preparatory BAPA features stay opt-in and
+  default-off.
+- **Known limitations:** a fifth inventory context is refused; a structured-fallback completeness regression is deferred
+  to 0.49.1 (it does not admit an invalid certificate); some counted-law failures return no execution trace (witness
+  search deferred to 0.50); checking MLDR in Lean on a 32 GB machine needs the split check, which the exporter does not
+  yet produce automatically.
+
 ## 0.48.0
 
 - **Breaking — source validation:** source translation is cross-checked against native execution by default;

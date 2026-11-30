@@ -2,10 +2,15 @@
 // soundness theorems (Kernel.lean, Progress.lean, StepLaw.lean, Steps.lean, History.lean, Sets.lean) with `decide +kernel`. The
 // emitter is untrusted: it names columns, orders rows and claims cell equalities; Lean checks every claim. Pure string
 // building, so it ships in the package (`gdp-wired/lean`); export-kernel.ts is the repo's script around it.
-import type {C, E, Law, Machine, Recurrence} from '../core/machine.ts'
+import {type C, type E, type Law, type Machine, type Recurrence} from '../core/machine.ts'
+export {primitiveFunctionLean, toLeanIntegerPrimitive, primitiveSpecimenLean} from './integer-primitives.ts'
+export {wordReads, wordDigitLean, wordKeyPartsLean, wordMapOverlayLean} from './word-division-export.ts'
+// Legacy restricted scalar digit-range convenience lane; generic words use WordSReach below.
+export {q8RangeMachineToLean, wordDigitRangeMachineToLean} from './word-division-lower.ts'
+import {wordReads, wordMachineBridgeLean, wordSchemaMapNames} from './word-division-export.ts'
 import {atMost, n, not, pointWrite} from '../core/machine.ts'
 import {type Lin, type RowSrc, type Step, add, k, scale, sub} from '../core/solver.ts'
-import {type CountCert, type CountedGoal, type CountInst, type LemmaCut, lemmaPath, checkCounted, checkCountedLaws, type Ghosted, countedGoal, countedObligations, countHyps, mcGoal, postName, type Fold, type Goal, type Instances, type KInduction, type Liveness, type Loop, type Path, type Recur, type RecurCases, type StepLaw, type Tree, boundOf, caseGoals, cellParts, check, checkRecur, checkRecurCases, coverGoal, recurGoal, canon, decided, factorsOf, isCell, isMonomial, columnTerm, stateName, termColumn, truth, historyMachine, sumMachine, sumCovers, sumParts, foldObligations, kInductionStart, kInductionSteps, leafConstraints, loopLiveness, loopMachine, linear, livenessHelpful, livenessParts, livenessLevels, livenessRanks, strongly, loopObligations, trueC, obligations, progressObligations, stepLawObligations, substC, witnessesOf, withProducts} from '../kernel/kernel.ts'
+import {type CountCert, type CountDecl, type CountedGoal, type CountInst, type FrameCut, type MonoCut, type LinCut, type LemmaCut, framePath, lemmaPath, checkMC, checkCounted, checkCountedLaws, checkLaws, type Ghosted, countedGoal, countedObligations, countHyps, mcGoal, postName, type Fold, type Goal, type Instances, type KInduction, type Liveness, type Loop, type Path, type Recur, type RecurCases, type StepLaw, type Tree, boundOf, caseGoals, cellParts, check, checkRecur, checkRecurCases, coverGoal, recurGoal, canon, decided, factorsOf, isCell, isMonomial, columnTerm, stateName, termColumn, truth, historyMachine, sumMachine, sumCovers, sumParts, foldObligations, kInductionStart, kInductionSteps, leafConstraints, loopLiveness, loopMachine, linear, livenessHelpful, livenessParts, livenessLevels, livenessRanks, strongly, loopObligations, trueC, obligations, progressObligations, stepLawObligations, substC, witnessesOf, withProducts} from '../kernel/kernel.ts'
 import {chooseLevels, clock, grow, minimal, proveBuilt, proveLaws, proveSetFast, proveStepLaws, withDeadline} from '../kernel/prove.ts'
 import {refinement, refinementSides} from '../core/compose.ts'
 import {exactNat, leanConnective, leanSurface, leanTerms} from './lean-terms.ts'
@@ -13,8 +18,19 @@ import {type Cyclic, descentGoal, mainGoal, premiseGoal} from '../kernel/cyclic.
 import {allowNode, certMs, closingInsts, reqTS, withWitness, foldNodes, certMode, quietly, uncoveredWhy, hasQuantified, kWhens, machineNodes, type NodeSpec, proveCyclic, routeOf, searchedStepNodes, skMachine, stepLawNodes, tBack, tSub} from '../core/cyclic.ts'
 import type {Fact} from '../kernel/cyclic.ts'
 import {leanLibrary} from './library.ts'
+import {legacyFamilyLibrary} from './legacy-family-library.ts'
+import {legacyFamilyOrder} from './legacy-family-order.ts'
 import {proveKInduction} from '../core/kind.ts'
 import {quantifiedRenames} from './qalpha.ts'
+import {countsForReads} from '../core/count-facts.ts'
+import {requireSourceTranslation} from '../core/source-check.ts'
+import {finiteSumToLean} from './finite-sum-export.ts'
+import {ghostWriteToLean} from './ghost-write-export.ts'
+import {groupedSumToLean} from './grouped-sum-export.ts'
+import type {FiniteSumCertificate} from '../kernel/finite-sum.ts'
+import type {GhostWriteCertificate} from '../kernel/ghost-write.ts'
+import type {GroupedSumCertificate} from '../kernel/grouped-sum.ts'
+import type {AggregateKinds} from '../core/aggregate-kinds.ts'
 export {leanLibrary}
 
 export type Exported = {name: string, goal: Goal, tree: Tree}
@@ -87,7 +103,7 @@ function reachedChoices(goal: Goal, leafList: {leaf: Tree & {leaf: Step[], produ
   return out
 }
 
-export function encode(ex: Exported, tamper = false, dropStep = true, globalVars?: string[], globalMaps?: string[], slim = false, reach = false, context: {path?: Path, lemmas?: LemmaCut[], cols?: string[]} = {}) {
+export function encode(ex: Exported, tamper = false, dropStep = true, globalVars?: string[], globalMaps?: string[], slim = false, reach = false, context: {path?: Path, lemmas?: LemmaCut[], frames?: FrameCut[], monos?: MonoCut[], lins?: LinCut[], cols?: string[]} = {}) {
   const {goal, tree} = ex
   // `slim`: the table only has the columns Lean reads. Each row a leaf uses has a hint (where Lean looks for it first),
   // and Lean computes only the hinted hypotheses' linear forms (Kernel.lean's srcRows), so the columns are the
@@ -98,7 +114,7 @@ export function encode(ex: Exported, tamper = false, dropStep = true, globalVars
   // Each leaf with its path and rows, found once (the passes below and the tree's text read them in the same order).
   const leafList: {leaf: Tree & {leaf: Step[], products?: [number, number][], squares?: Lin[]}, path: Path, base: ReturnType<typeof leafConstraints>}[] = []
   leaves(tree, context.path ?? new Map(), (leaf, path) => {
-    const visible = lemmaPath(context.lemmas ?? [], path)
+    const visible = context.frames?.length || context.monos?.length || context.lins?.length ? framePath(context.frames ?? [], context.lemmas ?? [], path, context.monos, context.lins) : lemmaPath(context.lemmas ?? [], path)
     leafList.push({leaf, path: visible, base: leafConstraints(goal, visible)})
   })
   const reads = new Set<number>(), hintTerms = new Set<string>()
@@ -112,11 +128,11 @@ export function encode(ex: Exported, tamper = false, dropStep = true, globalVars
       else if ('term' in src) hintTerms.add(src.term)
     }
   }
-  const readHyps = whole ? goal.hyps : goal.hyps.filter((_, i) => reads.has(i))
+  const readHyps = [...(whole ? goal.hyps : goal.hyps.filter((_, i) => reads.has(i))), ...(context.monos ?? []).flatMap(m => m.when), ...(context.lins ?? []).flatMap(l => l.when)]
   const readTerms = whole ? [] : [...hintTerms].map(name => columnTerm(name)!)
   // Columns: every variable of the hypotheses, then every cell any leaf uses (and the cells inside their keys),
   // shallower cells first so a key reads only earlier columns.
-  const vars = globalVars ?? [...new Set(goal.hyps.flatMap(varsOf))]
+  const vars = globalVars ?? [...new Set([...goal.hyps.flatMap(varsOf), ...lemmaNames([], context.frames, context.monos, context.lins).vars])]
   const cells = new Set<string>(), terms = new Set<string>()
   // Monomials: every one a leaf's rows or products use, or that a product term has under the leaf's path, with the
   // cells among their factors.
@@ -160,6 +176,12 @@ export function encode(ex: Exported, tamper = false, dropStep = true, globalVars
       if (e.op === 'prod') for (const key of Object.keys(linear(e, path) ?? {})) if (isMonomial(key)) addMono(key)
       if (e.op === 'get') for (const key of Object.keys(linear(e, path) ?? {})) if (isCell(key)) addCell(key)
     }
+  }
+  // Conditions can name columns a certificate never uses at a leaf; they still need encoding.
+  for (const f of context.frames ?? []) for (const r of f.when) for (const key of Object.keys(r)) {
+    if (isMonomial(key)) addMono(key)
+    else if (isCell(key)) addCell(key)
+    else if (key.startsWith('⟦')) terms.add(key)
   }
   const depth = (name: string) => name.split('[').length
   // Term columns (open choices, each standing for its term's value) before the cells, whose keys may read them; a
@@ -238,7 +260,7 @@ export function encode(ex: Exported, tamper = false, dropStep = true, globalVars
     // Each row with where Lean finds it (a hint: missed, Lean looks among all of the leaf's rows).
     const hint = (src?: RowSrc): string => {
       if (!src) return '.any'
-      if ('atom' in src) return context.path || context.lemmas?.length ? '.any' : `.atom ${path.size - 1 - src.atom}` // Lean's path has the latest decision first
+      if ('atom' in src) return context.path || context.lemmas?.length || context.frames?.length || context.monos?.length || context.lins?.length ? '.any' : `.atom ${path.size - 1 - src.atom}` // Lean's path has the latest decision first
       if ('fact' in src) return `.fact ${src.fact}`
       const j = 'pair' in src ? pairs.indexOf([...src.pair].sort().join('\n')) : col.get('nat' in src ? src.nat : src.term) ?? -1
       return j < 0 ? '.any' : 'pair' in src ? `.eq ${eqAt.get(j)}` : 'nat' in src ? `.nat ${j}` : `.term ${j}`
@@ -277,7 +299,7 @@ theorem ${name} : ∀ env maps, ¬ ∀ c ∈ ${name}_goal.hyps, evalC env maps c
 const varsOfE = (t: E): string[] => [...JSON.stringify(t).matchAll(/"op":"var","name":"([^"]+)"/g)].map(m => m[1]!)
 const mapsOf = (t: E | C): string[] => [...JSON.stringify(t).matchAll(/"op":"get","map":"([^"]+)"/g)].map(m => m[1]!)
 // Extra row names may appear only in a lemma. Resolve their column dependencies with the same rules as encode.
-function lemmaNames(lemmas: LemmaCut[]): {vars: string[], maps: string[]} {
+function lemmaNames(lemmas: LemmaCut[], frames: FrameCut[] = [], monos: MonoCut[] = [], lins: LinCut[] = []): {vars: string[], maps: string[]} {
   const vars = new Set<string>(), maps = new Set<string>(), seen = new Set<string>()
   const name = (s: string): void => {
     if (s === '1' || seen.has(s)) return
@@ -294,12 +316,15 @@ function lemmaNames(lemmas: LemmaCut[]): {vars: string[], maps: string[]} {
     else t.squares?.forEach(row)
   }
   for (const l of lemmas) { l.when.forEach(row); row(l.cut); tree(l.tree) }
+  for (const f of frames) { f.when.forEach(row); name(f.post); name(f.pre) }
+  for (const m of monos) { m.when.flatMap(varsOf).forEach(name); m.when.flatMap(mapsOf).forEach(v => maps.add(v)); name(m.post); name(m.pre); tree(m.tree) }
+  for (const l of lins) { l.when.flatMap(varsOf).forEach(name); l.when.flatMap(mapsOf).forEach(v => maps.add(v)); [...l.pos, ...l.neg].forEach(([, v]) => name(v)); tree(l.tree) }
   return {vars: [...vars], maps: [...maps]}
 }
 
 // Every independent proof uses one common table, but its own exact slice and initial path. Two passes establish
 // the union of dependency-ordered columns before printing any rows. The old path stays unchanged for no lemmas.
-export function encodeCounted(id: string, goal: Goal, cert: {tree: Tree, lemmas?: LemmaCut[]}, vars: string[], maps: string[]) {
+export function encodeCounted(id: string, goal: Goal, cert: {tree: Tree, lemmas?: LemmaCut[], frames?: FrameCut[], monos?: MonoCut[], lins?: LinCut[]}, vars: string[], maps: string[]) {
   const ls = cert.lemmas ?? []
   const sources = ls.map((l, i) => {
     const path: Path = new Map()
@@ -315,14 +340,14 @@ export function encodeCounted(id: string, goal: Goal, cert: {tree: Tree, lemmas?
     return {ex: {name: `${id}: lemma ${i}`, goal: {...goal, hyps: selected}, tree: l.tree}, path}
   })
   const main = {name: id, goal, tree: cert.tree}
-  const first = encode(main, false, true, vars, maps, false, false, {lemmas: ls})
+  const first = encode(main, false, true, vars, maps, false, false, {lemmas: ls, frames: cert.frames, monos: cert.monos, lins: cert.lins})
   if (!ls.length) return {...first, lemmas: '[]', lemmaList: (entries: LemmaCut[]) => {
     if (entries.length) throw new Error(`${id}: no source contexts for added lemmas`)
     return '[]'
   }}
   const initial = sources.map(s => encode(s.ex, false, true, vars, maps, false, false, {path: s.path}))
   const cols = [...new Set([first, ...initial].flatMap(e => e.cols))]
-  const base = encode(main, false, true, vars, maps, false, false, {lemmas: ls, cols})
+  const base = encode(main, false, true, vars, maps, false, false, {lemmas: ls, frames: cert.frames, monos: cert.monos, lins: cert.lins, cols})
   const proofs = sources.map(s => encode(s.ex, false, true, vars, maps, false, false, {path: s.path, cols}))
   const lemmaList = (entries: LemmaCut[]) => list(entries.map((l, i) => {
     const source = sources[i]
@@ -332,6 +357,70 @@ export function encodeCounted(id: string, goal: Goal, cert: {tree: Tree, lemmas?
     return `⟨${list(l.when.map(base.row))}, ${base.row(l.cut)}, ${t}, ${l.slice === undefined ? 'none' : `some ${list(l.slice.map(String))}`}⟩`
   }))
   return {...base, lemmas: lemmaList(ls), lemmaList}
+}
+
+// The three cut lists of one counted certificate as Lean literals: frames over the certificate's own row encoder, per-key
+// monotone and linear cuts each with the table and tree of its own auxiliary goal. One code path for the single-goal
+// export (mcToLean) and the family export (cmachineToLean).
+function cutLits(id: string, cert: CountCert, decls: CountDecl[], enc: {row: (lin: Lin) => string}, vars: string[], maps: string[], c: (c: C) => string, ix: (name: string) => number): {frames: string, monos: string, lins: string} {
+  const frames = list((cert.frames ?? []).map(f => `⟨${list(f.when.map(enc.row))}, ${ix(f.post)}, ${ix(f.pre)}⟩`))
+  const counts = countsForReads(decls, cert.reads)
+  if (!counts) throw new Error(`${id}: invalid count reads`)
+  const monos = list((cert.monos ?? []).map((m, i) => {
+    const post = counts.find(c => c.v === m.post)!, pre = counts.find(c => c.v === m.pre)!
+    const auxiliary: Goal = {name: `${id}: per-key cut ${i}`, hyps: [...m.when,
+      {op: '<', a: {op: 'var', name: post.key}, b: post.below}, {op: '<', a: pre.body, b: post.body}]}
+    const proof = encode({name: auxiliary.name, goal: auxiliary, tree: m.tree}, false, true, vars, maps)
+    return `⟨${list(m.when.map(c))}, ${ix(m.post)}, ${ix(m.pre)}, ${proof.tab}, ${proof.tree}⟩`
+  }))
+  const lins = list((cert.lins ?? []).map((l, i) => {
+    const first = counts.find(c => c.v === [...l.pos, ...l.neg][0]![1])!
+    const term = (side: [number, string][]): E => side.reduceRight<E>((rest, [k, v]) => ({op: 'add', a: {op: 'mul', k, a: counts.find(c => c.v === v)!.body}, b: rest}), {op: 'const', value: 0})
+    const auxiliary: Goal = {name: `${id}: linear cut ${i}`, hyps: [...l.when,
+      {op: '<', a: {op: 'var', name: first.key}, b: first.below}, {op: '<', a: term(l.neg), b: term(l.pos)}]}
+    const proof = encode({name: auxiliary.name, goal: auxiliary, tree: l.tree}, false, true, vars, maps)
+    const side = (xs: [number, string][]) => list(xs.map(([k, v]) => `(${k}, ${ix(v)})`))
+    return `⟨${list(l.when.map(c))}, ${side(l.pos)}, ${side(l.neg)}, ${proof.tab}, ${proof.tree}⟩`
+  }))
+  return {frames, monos, lins}
+}
+
+// A single counted obligation, including conditional frames. This is a conditional
+// goal theorem through mcF_sound, not a claim that the source machine's INIT or
+// its other operation goals have been proved.
+export function mcToLean(id: string, hyps: C[], decls: CountDecl[], cert: CountCert): string {
+  if (!checkMC(hyps, decls, cert)) throw new Error(`${id}: counted certificate does not check`)
+  const goal = mcGoal(hyps, decls, cert)!
+  const extra = lemmaNames(cert.lemmas ?? [], cert.frames, cert.monos, cert.lins)
+  const vars = [...new Set([...extra.vars, ...goal.hyps.flatMap(varsOf),
+    ...decls.flatMap(d => [d.j, d.lo ?? d.j, d.key, ...varsOfE(d.below), ...varsOfE(d.body)]),
+    ...cert.reads.flatMap(r => [r[0], ...varsOfE(r[2])]),
+    ...cert.insts.flatMap(i => [i.wit, ...varsOfE(i.below)]),
+    ...(cert.picks ?? []).flatMap(([v, ks]) => [v, ...ks.flatMap(varsOfE)])])]
+  const maps = [...new Set([...extra.maps, ...goal.hyps.flatMap(mapsOf), ...decls.flatMap(d => [d.map, ...mapsOf(d.below), ...mapsOf(d.body)])])]
+  const enc = encodeCounted(id, goal, cert, vars, maps), {e, c} = enc
+  const ix = (name: string) => { const i = vars.indexOf(name); if (i < 0) throw new Error(`${id}: unknown variable ${name}`); return i }
+  const mx = (name: string) => maps.indexOf(name)
+  const {frames, monos, lins} = cutLits(id, cert, decls, enc, vars, maps, c, ix)
+  const linRef = cert.lins?.length ? `${id}_lins` : '[]'
+  const linDefinition = cert.lins?.length ? `def ${id}_lins : List LinCut := ${lins}\n` : ''
+  const monoRef = cert.monos?.length ? `${id}_monos` : '[]'
+  const monoDefinition = cert.monos?.length ? `def ${id}_monos : List MonoCut := ${monos}\n` : ''
+  return `-- Goal-local counted certificate; no whole-machine reachability claim.
+def ${id}_hyps : List C := ${list(hyps.map(c))}
+-- CDecl.post is unused by checkMCF/GHolds; this packet already contains PRE/POST declarations.
+def ${id}_decls : List CDecl := ${list(decls.map(d => `⟨${mx(d.map)}, ${mx(d.map)}, ${ix(d.j)}, ${ix(d.key)}, ${e(d.below)}, ${e(d.body)}, ${ix(d.lo ?? d.j)}, ${d.base ?? 0}⟩`))}
+def ${id}_cert : CCert := ⟨${id}_hyps,
+  ${list(cert.reads.map(r => `(${ix(r[0])}, ${mx(r[1])}, ${e(r[2])})`))},
+  ${list(cert.insts.map(i => `⟨${ix(i.wit)}, ${e(i.below)}, ${list(i.terms.map(([z, v]) => `(${int(z)}, ${ix(v)})`))}, ${int(i.unit)}⟩`))},
+  ${enc.tab}, ${enc.tree},
+  ${list((cert.picks ?? []).map(([v, ks]) => `(${ix(v)}, ${list(ks.map(e))})`))}, ${enc.lemmas}⟩
+def ${id}_frames : List FrameCut := ${frames}
+${monoDefinition}${linDefinition}theorem ${id}_check : checkMCF ${id}_hyps ${id}_decls ${id}_cert ${id}_frames ${monoRef}${cert.lins?.length ? ` ${linRef}` : ''} = true := by ${checkBy}
+theorem ${id} (ρ : Nat → Nat) (M : Nat → Nat → Nat) (hd : GHolds ${id}_decls ρ M)
+    (hH : ∀ ρw : Nat → Nat, (∀ j, (∀ i ∈ ${id}_cert.insts, i.wit ≠ j) → ρw j = ρ j) →
+      ∀ h ∈ ${id}_hyps, evalC ρw M h = true) : False :=
+  mcF_sound ${id}_hyps ${id}_decls ${id}_cert ${id}_frames ${monoRef} ${linRef} ${id}_check ρ M hd hH`
 }
 
 export function countedToLean(id: string, g: CountedGoal, cert: {insts: CountInst[], tree: Tree, lemmas?: LemmaCut[]}, tampered: {what: string, insts: CountInst[]}[] = []): string {
@@ -366,12 +455,12 @@ example : checkCounted ${id}_goal ${instsLit(t.insts)} ${id}_tab ${id}_tree ${id
 // instances and the tree. The count maps go to Lean as maps the request carries, each with its post name. `tampers`:
 // certificates kernel.ts refuses, which Lean computes to false.
 export function cmachineToLean(id: string, m: Machine, laws: Law[], proof: {instances: Record<string, Instances>, certs: Record<string, CountCert>},
-    tampers: {what: string, certs: Record<string, CountCert>}[] = []): string {
+    tampers: {what: string, certs: Record<string, CountCert>}[] = [], options: {extraVars?: string[], extraMaps?: string[], after?: (basis: {vars: readonly string[], maps: readonly string[], ix: (name: string) => number, mx: (name: string) => number, machine: (m: Machine) => string, condition: (c: C) => string, decls: (counts: Machine['counts']) => string}) => string} = {}): string {
   const obl = countedObligations(m, laws, proof.instances), counts = Object.entries(m.counts ?? {})
   const sm: Machine = {...m, counts: undefined, inputMaps: [...(m.inputMaps ?? []), ...counts.map(([cn]) => cn)]}
   const named = machineNames(sm, laws, [], [], {})
   const allCerts = [proof.certs, ...tampers.map(t => t.certs)]
-  const extra = allCerts.flatMap(cs => Object.values(cs).map(k => lemmaNames(k.lemmas ?? [])))
+  const extra = allCerts.flatMap(cs => Object.values(cs).map(k => lemmaNames(k.lemmas ?? [], k.frames, k.monos, k.lins)))
   const goals = obl.map(o => { const g = mcGoal(o.goal.hyps, o.decls, proof.certs[o.goal.name]!); if (!g) throw new Error(`${id}: ${o.goal.name}: a read of no count`); return g })
   const certVars = allCerts.flatMap(cs => Object.values(cs).flatMap(k => [...k.reads.flatMap(r => [r[0], ...varsOfE(r[2])]), ...k.insts.flatMap(i => [i.wit, ...varsOfE(i.below)]), ...(k.picks ?? []).flatMap(([v2, ks]) => [v2, ...ks.flatMap(varsOfE)])]))
   const vars = [...new Set([...named.vars, ...extra.flatMap(n => n.vars), ...counts.flatMap(([, d]) => [d.j, d.lo ?? d.j, d.key, ...varsOfE(d.below), ...varsOfE(d.body)]), ...laws.map(l => (l.forall ? `${l.forall}#` : '#')),
@@ -382,10 +471,14 @@ export function cmachineToLean(id: string, m: Machine, laws: Law[], proof: {inst
   // checker alpha-renames colliding local binders; QAlpha proves its original semantics.
   const renames = quantifiedRenames(sm, laws, [...vars, ...maps])
   vars.push(...renames.map(r => r.fresh))
+  for (const v of options.extraVars ?? []) if (!vars.includes(v)) vars.push(v)
+  for (const map of options.extraMaps ?? []) if (!maps.includes(map)) maps.push(map)
   const checked = renames.length ? `${id}_checkedMachine` : `${id}_machine`
   const {e, c} = leanTerms(vars, maps, id)
   const ix = (name: string) => { const j = vars.indexOf(name); if (j < 0) throw new Error(`${id}: no variable for ${name}`); return j }
   const mx = (name: string) => { const j = maps.indexOf(name); if (j < 0) throw new Error(`${id}: no map for ${name}`); return j }
+  const decls = (ds: Machine['counts']) => list(Object.entries(ds ?? {}).map(([cn, d]) => `⟨${mx(cn)}, ${mx(postName(cn))}, ${ix(d.j)}, ${ix(d.key)}, ${e(d.below)}, ${e(d.body)}, ${ix(d.lo ?? d.j)}, ${d.base ?? 0}⟩`))
+  const after = options.after?.({vars, maps, ix, mx, machine: mm => machineLit(mm, {e, c}, ix, mx), condition: c, decls}) ?? ''
   const lawIx = (name: string) => laws.findIndex(l => l.name === name)
   const facts = m.facts ?? [], facts1 = facts.filter(f => !f.keys?.length), factsN = facts.filter(f => f.keys?.length)
   const tuples = (keys: E[], n2: number) => Array.from({length: Math.floor(keys.length / n2)}, (_, t) => keys.slice(t * n2, t * n2 + n2))
@@ -415,12 +508,28 @@ export function cmachineToLean(id: string, m: Machine, laws: Law[], proof: {inst
   ${list((k.picks ?? []).map(([v2, ks]) => `(${ix(v2)}, ${list(ks.map(e))})`))},
   ${tt.lemmaList(k.lemmas ?? [])}⟩`
   }
+  // A certificate's cuts, encoded against the same table as its tree (a tampered certificate keeps the cuts of the one
+  // it tampers with, as it keeps its table and tree). Emitted only when some certificate of this export has a cut: an
+  // export without cuts is the text it was before.
+  const hasCuts = (k: CountCert) => !!(k.frames?.length || k.monos?.length || k.lins?.length)
+  const withAux = allCerts.some(cs => Object.values(cs).some(hasCuts))
+  const auxLit = (name: string, certs: Record<string, CountCert>) => {
+    const o = obl.find(o2 => o2.goal.name === name)!, k = certs[name]!, k0 = proof.certs[name]!
+    if (!hasCuts(k) && !hasCuts(k0)) return '⟨[], [], []⟩'
+    // The table is the original certificate's (as for its tree); the cuts are this certificate's own, so a tamper
+    // that drops or alters a cut is exported as altered and Lean computes the check without it.
+    const tt = encodeCounted(`${id}: ${name}`, mcGoal(o.goal.hyps, o.decls, k0)!, k0, vars, maps)
+    const cuts = cutLits(`${id}: ${name}`, {...k0, frames: k.frames, monos: k.monos, lins: k.lins}, o.decls, tt, vars, maps, c, ix)
+    return `⟨${cuts.frames}, ${cuts.monos}, ${cuts.lins}⟩`
+  }
   const entries = (certs: Record<string, CountCert>) => laws.map(law => {
     const inst = proof.instances[law.name] ?? {}
     return `⟨⟨⟨${c(law.holds)}, ${law.forall ? `some ${ix(law.forall)}` : 'none'}⟩, ${ix(law.forall ? `${law.forall}#` : '#')}, ${list((law.keys ?? []).map(key => String(ix(key))))}, ${list(insts(inst))}, ${list(qinsts(inst))}, ${list(finsts(inst))}, ${list(pinsts(inst))}, ${list(pfinsts(inst))},
   ([], [], .leaf [] [] [] []), ([], [], .leaf [] [] [] [])⟩,
   ${certLit(`${law.name} @start`, certs)},
-  ${certLit(`${law.name} @step`, certs)}⟩`
+  ${certLit(`${law.name} @step`, certs)}${withAux ? `,
+  ${auxLit(`${law.name} @start`, certs)},
+  ${auxLit(`${law.name} @step`, certs)}` : ''}⟩`
   })
   return `-- ${m.name}: ${laws.map(l => l.name).join('; ')}, with counts ${counts.map(([cn]) => cn).join(', ')}
 --   (variables ${vars.map((v2, j) => `${j} ${v2}`).join(', ')}; maps ${maps.map((v2, j) => `${j} ${v2}`).join(', ')})
@@ -429,13 +538,13 @@ def ${id}_machine : SMachine := ${machineLit(sm, {e, c}, ix, mx)}${renames.lengt
 def ${id}_renames : List QAlpha.Rename := ${list(renames.map(r => `⟨${ix(`?${r.flag}`)}, ${ix(r.old)}, ${ix(r.fresh)}⟩`))}
 def ${id}_checkedMachine : SMachine := QAlpha.renameAll ${id}_machine ${id}_renames` : ''}
 def ${id}_decls : List CDecl := ${list(counts.map(([cn, d]) => `⟨${mx(cn)}, ${mx(postName(cn))}, ${ix(d.j)}, ${ix(d.key)}, ${e(d.below)}, ${e(d.body)}, ${ix(d.lo ?? d.j)}, ${d.base ?? 0}⟩`))}
-def ${id}_proof : List CEntry := ${list(entries(proof.certs))}
-theorem ${id}_check : checkCMachine ${checked} ${id}_decls ${id}_proof = true := by ${checkBy}
+${withAux ? 'noncomputable ' : ''}def ${id}_proof : List ${withAux ? 'CEntryF' : 'CEntry'} := ${list(entries(proof.certs))}
+theorem ${id}_check : ${withAux ? 'checkCMachineF' : 'checkCMachine'} ${checked} ${id}_decls ${id}_proof = true := by ${checkBy}
 /-- ${laws.map(l => l.name).join('; ')}: each holds in every reachable state, each count map read as the state's count. -/
 theorem ${id}_laws : ∀ ρ M, CReach ${id}_machine ${id}_decls ρ M → ∀ ce ∈ ${id}_proof, ce.e.Holds ρ (withCnt ${id}_decls ρ M) :=
-  ${renames.length ? `QAlpha.cmachine_sound ${id}_machine ${id}_renames ${id}_decls ${id}_proof (by ${checkBy}) ${id}_check` : `cmachine_sound ${id}_machine ${id}_decls ${id}_proof ${id}_check`}${tampers.map(t => `
+  ${renames.length ? `QAlpha.${withAux ? 'cmachineF_sound' : 'cmachine_sound'} ${id}_machine ${id}_renames ${id}_decls ${id}_proof (by ${checkBy}) ${id}_check` : `${withAux ? 'cmachineF_sound' : 'cmachine_sound'} ${id}_machine ${id}_decls ${id}_proof ${id}_check`}${tampers.map(t => `
 -- TAMPERED: ${t.what}. Lean computes the check to false, as kernel.ts refuses it.
-example : checkCMachine ${checked} ${id}_decls ${list(entries(t.certs))} = false := by ${checkBy}`).join('')}`
+example : ${withAux ? 'checkCMachineF' : 'checkCMachine'} ${checked} ${id}_decls ${list(entries(t.certs))} = false := by ${checkBy}`).join('')}${after}`
 }
 
 // Whole machines through Kern.machine_sound: Lean builds the goals from the machine; the trees are the kernel's.
@@ -715,12 +824,13 @@ theorem ${id}_laws : ∀ maps ρ, evalC ρ maps ${id}_fold.pre = true → ∀ t,
 // abbreviation for its column), proven from the machine's theorem by unfolding the law's own definition. The statement
 // is what a Lean development cites; the column numbers stay inside the namespace.
 // `have`: the line that gives each law as a hypothesis hl (an SEntry's Holds by default; a cyclic proof's, holdsOver).
+// `lawDef`: the separate condition definition wrapped by a cyclic MLaw; other exporters inline the condition.
 // A law with "there exists" (core/exists.ts, `ex` on the law the kernel proved) is stated as the existential it is:
 // `<id>_someN`, ∃ w1 .. wn, P with the bound naturals set to them (updAll, Ghost.lean), from the law proven with its
 // witness terms in place (some_of_subst) or over the machine's ghosts at every reachable state of the machine without
 // them (some_of_ghost); and `<id>.lawN` the same over named variables, each bound natural as w1, w2, ... (`lit`: the
 // condition printer, for P's literal).
-export function readable(id: string, laws: Law[], vars: string[], maps: string[], reach: {binders: string, hyp: string, call: string, have?: (j: number) => string, lit?: (c: C) => string, eLit?: (e: E) => string}): string {
+export function readable(id: string, laws: Law[], vars: string[], maps: string[], reach: {binders: string, hyp: string, call: string, have?: (j: number) => string, lit?: (c: C) => string, eLit?: (e: E) => string, ghosts?: boolean, explicitExistentials?: ReadonlySet<string>, lawDef?: (j: number) => string}): string {
   for (const name of [...vars, ...maps]) if (name === 'ρ' || name === 'μ' || name.includes('«') || name.includes('»')) throw new Error(`${id}: the name ${name} can't be a Lean abbreviation here`)
   const q = (name: string) => `«${name}»`
   // Division and remainder by a constant (div$k, mod$k): Lean's x / k and x % k, under the hypothesis that the map is
@@ -740,11 +850,11 @@ export function readable(id: string, laws: Law[], vars: string[], maps: string[]
         case 'sub': return `(${t(e.a)} - ${t(e.b)})`
         case 'mul': return `(${e.k} * ${t(e.a)})`
         case 'prod': return `(${t(e.a)} * ${t(e.b)})`
-        case 'min': case 'max': return `(${e.op} ${t(e.a)} ${t(e.b)})`
+        case 'min': case 'max': return `(${e.op} (${t(e.a)}) (${t(e.b)}))`
         case 'if': return `(if ${p(e.c)} then ${t(e.then)} else ${t(e.else)})`
         case 'get': { const a = plain ? arithOf(e.map) : undefined; return a ? `(${t(e.key)} ${a.op} ${a.k})` : `(μ ${q(e.map)} (${t(e.key)}))` }
-        case 'tup': return `(Kern.cpair ${t(e.a)} ${t(e.b)})`
-        case 'proj': return `(Kern.pickP ${e.k} ${t(e.a)})`
+        case 'tup': return `(Kern.cpair (${t(e.a)}) (${t(e.b)}))`
+        case 'proj': return `(Kern.pickP ${e.k} (${t(e.a)}))`
       }
     }
     const p = (c: C): string => {
@@ -770,10 +880,15 @@ export function readable(id: string, laws: Law[], vars: string[], maps: string[]
     const ix = (name: string) => { const i = vars.indexOf(name); if (i < 0) throw new Error(`${id}: no variable for ${name}`); return i }
     const ws = ex.vars.map((_, i) => `w${i + 1}`), at = (env: string, vals: string[]) => `updAll ${env} [${ex.vars.map((n, i) => `(${ix(n)}, ${vals[i]})`).join(', ')}]`
     const P = `(${lit(ex.body)})`, key = law.forall ? ix(law.forall) : undefined
-    const sigma = ex.sub ? `[${ex.vars.map(n => `(${ix(n)}, ${eLit(ex.sub![n]!)})`).join(', ')}]` : ''
-    const machine = ex.ghost ? `${id}_ghosted.orig` : `${id}_machine`
+    // A retained family may carry ex.ghost metadata without exporting the
+    // original/ghosted pair. In that case its theorem is about this machine:
+    // choose its current witness values, not a nonexistent _ghosted.orig.
+    const throughGhosts = ex.ghost && reach.ghosts
+    const sub = ex.sub ?? (ex.ghost && !throughGhosts ? Object.fromEntries(ex.vars.map(n => [n, {op: 'var', name: n} as E])) : undefined)
+    const sigma = sub ? `[${ex.vars.map(n => `(${ix(n)}, ${eLit(sub[n]!)})`).join(', ')}]` : ''
+    const machine = throughGhosts ? `${id}_ghosted.orig` : `${id}_machine`
     const head = `theorem some${j} : ∀ ρ μ, SReach ${machine} ρ μ → ${key !== undefined ? '∀ k : Nat, ' : ''}∃ ${ws.join(' ')} : Nat, evalC (${at(key !== undefined ? `(upd ρ ${key} k)` : 'ρ', ws)}) μ ${P} = true`
-    const proof = ex.ghost
+    const proof = throughGhosts
       ? `  intro ρ μ h
   obtain ⟨ρg, hg⟩ := some_of_ghost ${id}_ghosted ${id}_ghostOk [${ex.vars.map(ix).join(', ')}] ${P} (by ${checkBy}) (fun ρ μ h => by
     ${haveOf(j)}
@@ -788,7 +903,7 @@ export function readable(id: string, laws: Law[], vars: string[], maps: string[]
 theorem law${j} ${reach.binders} (h : SReach ${machine} ρ μ) : ${statement(law)} := by
   ${key !== undefined ? 'intro k\n  ' : ''}obtain ⟨${ws.join(', ')}, hg⟩ := some${j} ρ μ h${key !== undefined ? ' k' : ''}
   exact ⟨${ws.join(', ')}, (evalC_iff (${at(key !== undefined ? `(upd ρ ${key} k)` : 'ρ', ws)}) μ ${P}).mp hg⟩`
-    return `-- ${law.name}: there exists, proven ${ex.ghost ? 'through ghosts the machine carries' : 'with its witness terms in place'}
+    return `-- ${law.name}: there exists, proven ${throughGhosts ? 'through ghosts the machine carries' : ex.ghost ? 'with current-machine witness values' : 'with its witness terms in place'}
 ${head} := by
 ${proof}
 ${plain}`
@@ -864,11 +979,15 @@ ${plain}`
   return `namespace ${id}
 ${[...vars.filter(v => used.has(v)).map(v => `abbrev ${q(v)} : Nat := ${vars.indexOf(v)}`), ...maps.filter(mp => used.has(mp)).map(mp => `abbrev ${q(mp)} : Nat := ${maps.indexOf(mp)}`)].join('\n')}
 ${laws.map((law, j) => {
-    if (law.ex) return someOf(law, j)
+    if (law.ex) {
+      if (reach.explicitExistentials?.has(law.name) && (law.keys?.length || (law.forall && law.ex.ghost)))
+        return '-- Multi-key existential source theorem is emitted by the explicit ghost-substitution projection.'
+      return someOf(law, j)
+    }
     if (JSON.stringify(law.holds).includes('"op":"if"')) return `-- ${law.name}: its terms read an if, so no plain statement here (${id}_laws holds it)`
     const hyps = arithBinders(law), names = arithIn(law).map(hypName)
     // Proof terms retain neutral Boolean children; surface statements omit them.
-    const surfaceProof = `by simpa [${id}_l${j}, holdsC, evalE, upd] using hl'`
+    const surfaceProof = `by simpa [${id}_l${j}${reach.lawDef ? `, ${reach.lawDef(j)}` : ''}, holdsC, evalE, upd] using hl'`
     const rw = names.length ? `have hμ : ${statement(law, false)} := ${surfaceProof}\n  rw [${names.join(', ')}] at hμ\n  exact hμ` : `exact ${surfaceProof}`
     const own = law.keys?.length ? `${reach.have ? reach.have(j) : `have hl : ${id}_e${j}.Holds ρ μ := ${reach.call} ${id}_e${j} (by simp [${id}_proof])`}
   have hl' := fun k ${law.keys.map((_, i) => `k${i + 2}`).join(' ')} => (evalC_iff (upd (${law.keys.reduce((acc, key, i) => `upd (${acc}) ${vars.indexOf(key)} k${i + 2}`, 'ρ')}) ${vars.indexOf(law.forall!)} k) μ ${id}_l${j}.holds).mp (hl ${law.keys.map((_, i) => `k${i + 2}`).join(' ')} k)
@@ -1057,19 +1176,24 @@ function machineNames(m: Machine, laws: Law[], allSteps: StepLaw[], stepLaws: St
 // A tampered twin: its k, the base depths it keeps (indices into the k-step laws' base), the law, and kernel.ts's answer.
 export type KindLean = {kl: KInduction, start: {goal: Goal, tree: Tree, inst: Instances}, tampers?: {what: string, k: number, base: number[], law?: C, expect: boolean}[]}
 export function smachineToLean(id: string, given: Machine, laws: Law[], opts: {stepLaws?: StepLaw[], liveness?: Liveness[], tamper?: {what: string, machine: Machine}, simp?: string[], free?: string[],
-    ghosts?: string[], after?: (ix: (name: string) => number, mx: (name: string) => number, lit: (m: Machine) => string) => string, historyTampers?: {what: string, relations: {when: C, holds: C}[], withRecordTrees: boolean}[],
+    ghosts?: string[], after?: (ix: (name: string) => number, mx: (name: string) => number, lit: (m: Machine) => string, c: (condition: C) => string, e: (term: E) => string, enc: (goal: Goal, tree: Tree) => {tab: string, hyps: string, tree: string}) => string, historyTampers?: {what: string, relations: {when: C, holds: C}[], withRecordTrees: boolean}[],
     // (ghost maps: `given` is kernel.ts's ghostedMachine(ghosted), exported as GhostMap.lean's SGhostedM; `forallSome`, the
     // laws read ∀∃, each with the ghost map it reads, at the key term `at`, read as the variable `as`)
     ghosted?: Ghosted, forallSome?: {law: string, map: string, at: E, as: string}[],
     // (`ghostSubst`: a law with "there exists" as kernel.ts's someOfGhostsOk admits it, read by forall_some_of_ghostsubst:
     // the plain law `law` (proven) is `body` with each bound name at its term in `sub`; the bound names given in `free`)
-    ghostSubst?: {law: string, body: C, sub: Record<string, E>}[],
+    ghostSubst?: {law: string, body: C, sub: Record<string, E>, boundGhosts?: boolean}[],
     refined?: {impl: Machine, spec: Machine, wit: Record<string, E>, stutter: C, specPre: number}, loop?: {loop: Loop, tamper?: {what: string, loop: Loop}}, noFacts?: boolean,
     kind?: KindLean,
     // (core/conformance.ts's twins: a sums machine tampered, with kernel.ts's answer; the cover goals' trees as found; a
     // liveness under strong fairness tampered, with kernel.ts's answer)
     sumTampers?: {what: string, m: Machine, covers?: Record<string, E[]>, coverLaws?: Law[], expect: boolean}[], coverTrees?: Record<string, Tree>,
     liveTampers?: {what: string, l: Liveness, expect: boolean}[]} = {}): string {
+  const words = wordReads([given, laws, opts]).length > 0
+  // Higher-level temporal/refinement bridges require their own framed-world proof.
+  // Never route them through the arbitrary-map soundness theorem by accident.
+  if (words && (given.history || given.sums || opts.refined || opts.ghosted || opts.ghosts?.length || opts.kind || opts.loop || opts.liveness?.length || opts.tamper || opts.ghostSubst?.length))
+    throw new Error(`${id}: word export supports generic SMachine invariants; this auxiliary bridge needs a concrete-world theorem`)
   const hm = given.history ? {...given, history: {...given.history, prune: undefined}} : undefined
   const hplain = hm ? historyMachine(hm) : undefined, stepLaws = opts.stepLaws ?? [], rf = opts.refined, gv = opts.ghosts ?? []
   // A machine with sums goes as its plain machine too (kernel.ts's sumMachine), built in Lean (Sums.lean's
@@ -1108,8 +1232,8 @@ export function smachineToLean(id: string, given: Machine, laws: Law[], opts: {s
   // The machine's own step laws, one step or k (Sets.lean's skstep_sound).
   if (!rf) stepLaws.forEach((sl, j) => claims.push({steps: [sl], allows: [], render: h => `-- Step law${(sl.steps ?? 1) > 1 ? ` over ${sl.steps} steps` : ''}: ${sl.name}
 def ${id}_step${j} : SKStep := ${skLit(h, sl)}
-theorem ${id}_step${j}_holds : SKStepHolds ${id}_machine ${id}_step${j} :=
-  skstep_sound ${id}_machine ${id}_proof ${id}_step${j} ${id}_check (by ${checkBy})`}))
+theorem ${id}_step${j}_holds : ${words ? `Kern.WordSMachine.WordSKStepHolds ${id}_word ${id}_step${j}` : `SKStepHolds ${id}_machine ${id}_step${j}`} :=
+  ${words ? `Kern.WordSMachine.word_skstep_sound ${id}_word ${id}_proof ${id}_step${j} ${id}_word_extra ${id}_check ${id}_word_extra_sound (by ${checkBy})` : `skstep_sound ${id}_machine ${id}_proof ${id}_step${j} ${id}_check (by ${checkBy})`}`}))
   // k-induction (KInd.lean's kind_sound): Lean builds each base goal's and the step's whens and then from the law; the
   // trees, instances and names are the k-step laws' kernel.ts made (kInductionSteps), the start goal's tree its own.
   const kd = opts.kind
@@ -1264,9 +1388,9 @@ theorem ${id}_some${j} : ∀ ρ M, SReach ${id}_gm.orig ρ M → ∀ v, ∃ val,
       if (!law) throw new Error(`${id}: ${gs.law}: no such law`)
       const sigma = list(Object.entries(gs.sub).map(([x, t]) => `(${ix(x)}, ${e(t)})`))
       return `
-/-- ${law.name}, read ∃: for every value of its keys, some natural for each of ${Object.keys(gs.sub).join(', ')} (at the ghosts' terms) where its body holds; no ghost read. -/
+/-- ${law.name}, read ∃: for every value of its keys, some natural for each of ${Object.keys(gs.sub).join(', ')} (at the ghosts' terms) where its body holds; no unbound ghost read. -/
 theorem ${id}_ex${j} : ∀ ρ M, SReach ${id}_gm.orig ρ M → ExHolds (${c(gs.body)}) ${id}_e${li}.law.key ${list(Object.keys(gs.sub).map(x => String(ix(x))))} M ${id}_e${li}.keys2 ρ :=
-  forall_some_of_ghostsubst ${id}_gm ${id}_gmOk ${id}_proof ${id}_check ${id}_e${li} (${memOf(li)}) ${sigma} (${c(gs.body)})
+  ${gs.boundGhosts ? 'forall_some_of_ghostsubst_bound' : 'forall_some_of_ghostsubst'} ${id}_gm ${id}_gmOk ${id}_proof ${id}_check ${id}_e${li} (${memOf(li)}) ${sigma} (${c(gs.body)})
     (by ${checkBy}) (by ${checkBy}) (by ${checkBy})`
     }).join('')}`
   }})
@@ -1335,12 +1459,28 @@ theorem ${id}_orig_laws : ∀ ρ M, SReach ${id}_ghosted.orig ρ M → ∀ e ∈
     return r2.proven ? r2 : undefined
   })] as const))
   const allowGoals = [...allowed.values()].flatMap(a => (a ? [a.out.goal!] : []))
-  // Each sum's cover goals (kernel.ts builds them as Sums.lean's sumCoverGoal does), per sum in order.
-  const covers = sm ? Object.keys(sm.sums!).map(s2 => sumMachine(sm, undefined, laws).goals.filter(g => g.name.startsWith(`${s2} @cover `))) : []
+  // Each sum's cover goals (exact `${s} @cover ${mp}` in step.maps order) and optional reset goal (`${s} @reset`).
+  const sumGoalMap = sm ? new Map(sumMachine(sm, undefined, laws).goals.map(g => [g.name, g])) : new Map<string, Goal>()
+  const sumSideGoals = sm ? Object.entries(sm.sums!).map(([s2, sum]) => {
+    const readMaps = new Set([...JSON.stringify(sum.term).matchAll(/"op":"get","map":"([^"]+)"/g)].map(x2 => x2[1]!))
+    const covers = Object.entries(sm.step.maps ?? {}).flatMap(([mp, w]) => {
+      if (!('each' in w) || !readMaps.has(mp)) return []
+      const g = sumGoalMap.get(`${s2} @cover ${mp}`)
+      if (!g) throw new Error(`${id}: missing cover goal ${s2} @cover ${mp}`)
+      return [g]
+    })
+    const reset = sum.reset !== undefined ? sumGoalMap.get(`${s2} @reset`) : undefined
+    if (sum.reset !== undefined && !reset) throw new Error(`${id}: missing reset goal ${s2} @reset`)
+    return {covers, reset}
+  }) : []
   const named = machineNames(m, laws, allSteps, stepLaws, {...opts, ...(hm ? {record: hm.history.record} : {})})
   const sumNames = sm ? Object.entries(sm.sums!).flatMap(([s2, sum]) => { const {flag, x} = sumParts(s2); return [s2, sum.key, `?${flag}`, `w?${flag}`, x] }) : []
-  const vars = [...new Set([...named.vars, ...sumNames, ...[...goalsL, ...goalsS, ...allowGoals, ...(hplain?.goals ?? []), ...covers.flat(), ...(opts.kind ? [opts.kind.start.goal] : [])].flatMap(g => g.hyps.flatMap(varsOf))])]
-  const mapNames = [...new Set([...named.maps, ...[...JSON.stringify([...goalsL, ...goalsS, ...allowGoals]).matchAll(/"op":"get","map":"([^"]+)"/g)].map(x2 => x2[1]!)])]
+  const sumAllGoals = sumSideGoals.flatMap(sg => (sg.reset ? [...sg.covers, sg.reset] : sg.covers))
+  const vars = [...new Set([...named.vars, ...sumNames, ...[...goalsL, ...goalsS, ...allowGoals, ...(hplain?.goals ?? []), ...sumAllGoals, ...(opts.kind ? [opts.kind.start.goal] : [])].flatMap(g => g.hyps.flatMap(varsOf))])]
+  // A computation irrelevant to a proved law is still part of the source machine.
+  // Include its getter namespace and all native schema helpers, not only goal reads.
+  const sourceTerms = words ? [m, laws, allSteps] : []
+  const mapNames = [...new Set([...named.maps, ...[...JSON.stringify([...goalsL, ...goalsS, ...allowGoals, ...sumAllGoals, ...sourceTerms]).matchAll(/"op":"get","map":"([^"]+)"/g)].map(x2 => x2[1]!), ...wordSchemaMapNames(sourceTerms)])]
   const enc = (g: Goal, tree: Tree) => encode({name: `${id}: ${g.name}`, goal: g, tree}, false, true, vars, mapNames)
   const {e, c} = leanTerms(vars, mapNames, id)
   const ix = (name: string) => { const j = vars.indexOf(name); if (j < 0) throw new Error(`${id}: no variable for ${name}`); return j }
@@ -1367,25 +1507,30 @@ theorem ${id}_orig_laws : ∀ ρ M, SReach ${id}_ghosted.orig ρ M → ∀ e ∈
   ${list(rels.map(rel => { if (rel.holds.op !== '<=') throw new Error(`${id}: a relation is a <= b`); return `(${c(rel.when)}, ${e(rel.holds.a)}, ${e(rel.holds.b)})` }))}⟩`
   }
   // The sums: the rule without them (its state without their variables) and each sum (Sums.lean's SumDecl: the
-  // variable, the term's key, the term, the cover keys, the quantified flag and its witness, the cover goals' key).
+  // variable, the term's key, the term, the cover keys, the quantified flag and its witness, the cover/reset goals'
+  // key, and the optional reset guard).
   const sumsDef = () => {
     const sums = Object.entries(sm!.sums!), cov = sumCovers(sm!)
     const base: Machine = {...sm!, sums: undefined, state: Object.fromEntries(Object.entries(sm!.state).filter(([n2]) => !(n2 in sm!.sums!)))}
     return `def ${id}_sums : SumMachine := ⟨${lit(base)},
-  ${list(sums.map(([s2, sum]) => { const {flag, x} = sumParts(s2); return `⟨${ix(s2)}, ${ix(sum.key)}, ${e(sum.term)}, ${list(cov[s2]!.map(e))}, ${ix(`?${flag}`)}, ${ix(`w?${flag}`)}, ${ix(x)}⟩` }))}⟩
+  ${list(sums.map(([s2, sum]) => { const {flag, x} = sumParts(s2); return `⟨${ix(s2)}, ${ix(sum.key)}, ${e(sum.term)}, ${list(cov[s2]!.map(e))}, ${ix(`?${flag}`)}, ${ix(`w?${flag}`)}, ${ix(x)}, ${sum.reset ? `some (${c(sum.reset)})` : 'none'}⟩` }))}⟩
 def ${id}_machine : SMachine := ${id}_sums.plain`
   }
-  // Each cover goal's tree, the sums' check, and what it gives: each sum exact, the rule's assumption the plain
+  // Each cover/reset goal's tree, the sums' check, and what it gives: each sum exact, the rule's assumption the plain
   // machine's, the laws.
   const sumsBlock = () => {
-    const trees = covers.map(gs => list(gs.map(g => {
-      const t2 = opts.coverTrees?.[g.name] ?? (() => { const out = grow(g); if (!('tree' in out)) throw new Error(`${id}: ${g.name} not proven`); return out.tree })()
+    const treeOf = (g: Goal): string => {
+      const t2 = opts.coverTrees?.[g.name] ?? (() => {
+        if (retainedOnly) throw new Error(`${id}: missing retained sum side-goal tree for ${g.name}`)
+        const out = grow(g); if (!('tree' in out)) throw new Error(`${id}: ${g.name} not proven`); return out.tree
+      })()
       const x2 = enc(g, t2); return `(${x2.tab}, ${x2.tree})`
-    })))
+    }
+    const certs = sumSideGoals.map(({covers: gs, reset: rg}) => `(${list(gs.map(treeOf))}, ${rg ? `some ${treeOf(rg)}` : 'none'})`)
     const tamperLit = (t: {m: Machine, covers?: Record<string, E[]>}) => {
       const cov = t.covers ?? sumCovers(t.m), base: Machine = {...t.m, sums: undefined, state: Object.fromEntries(Object.entries(t.m.state).filter(([n2]) => !(n2 in t.m.sums!)))}
       return `(⟨${lit(base)},
-  ${list(Object.entries(t.m.sums!).map(([s2, sum]) => { const {flag, x} = sumParts(s2); return `⟨${ix(s2)}, ${ix(sum.key)}, ${e(sum.term)}, ${list(cov[s2]!.map(e))}, ${ix(`?${flag}`)}, ${ix(`w?${flag}`)}, ${ix(x)}⟩` }))}⟩ : SumMachine)`
+  ${list(Object.entries(t.m.sums!).map(([s2, sum]) => { const {flag, x} = sumParts(s2); return `⟨${ix(s2)}, ${ix(sum.key)}, ${e(sum.term)}, ${list(cov[s2]!.map(e))}, ${ix(`?${flag}`)}, ${ix(`w?${flag}`)}, ${ix(x)}, ${sum.reset ? `some (${c(sum.reset)})` : 'none'}⟩` }))}⟩ : SumMachine)`
     }
     // The laws a twin's cover goals read: each the entry of its name, with its law and further keys as the twin has them.
     const coverLit = (ls: Law[]) => list(ls.map(l => {
@@ -1396,7 +1541,7 @@ def ${id}_machine : SMachine := ${id}_sums.plain`
     const tampered = (opts.sumTampers ?? []).map(t => `-- TAMPERED: ${t.what}. Lean computes the check to ${t.expect}, kernel.ts's answer.
 example : (checkSums ${tamperLit(t)} ${t.coverLaws ? coverLit(t.coverLaws) : `${id}_proof`} ${id}_covers && checkSMachine ${tamperLit(t)}.plain ${id}_proof) = ${t.expect} := by ${checkBy}`)
     return `
-def ${id}_covers : List (List (List VDef × Tree)) := ${list(trees)}
+def ${id}_covers : List (List (List VDef × Tree) × Option (List VDef × Tree)) := ${list(certs)}
 theorem ${id}_scheck : checkSums ${id}_sums ${id}_proof ${id}_covers = true := by ${checkBy}
 /-- Each sum's variable is, in every state the machine reaches, the sum over every key of its term there. -/
 theorem ${id}_exact : ∀ ρ M, SReach ${id}_machine ρ M → ∀ d ∈ ${id}_sums.sums, IsSum (gAt d.g M) (ρ d.v) :=
@@ -1483,13 +1628,17 @@ def ${id}_machine : SMachine := ${id}_hist.plain` : sm ? sumsDef() : lp0 ? `def 
 def ${id}_machine : SMachine := ${id}_loop.machine` : `def ${id}_machine : SMachine := ${lit(m)}`}
 ${entries.join('\n')}
 def ${id}_proof : List SEntry := ${list(laws.map((_, j) => `${id}_e${j}`))}
-theorem ${id}_check : checkSMachine ${id}_machine ${id}_proof = true := by ${checkBy}
+${words ? `${wordMachineBridgeLean(id, [m, laws, goalsL, goalsS], vars, mapNames)}
+theorem ${id}_check : Kern.WordSMachine.checkSMachineWithFacts ${id}_machine ${id}_proof ${id}_word_extra = true := by ${checkBy}
+theorem ${id}_laws : ∀ ρ M, Kern.WordReach.WordSReach ${id}_word ρ M → ∀ e ∈ ${id}_proof, e.Holds ρ M :=
+  Kern.WordSMachine.concrete_smachine_sound ${id}_word ${id}_proof ${id}_word_extra ${id}_check ${id}_word_extra_sound` : `theorem ${id}_check : checkSMachine ${id}_machine ${id}_proof = true := by ${checkBy}
 theorem ${id}_laws : ∀ ρ M, SReach ${id}_machine ρ M → ∀ e ∈ ${id}_proof, e.Holds ρ M :=
-  smachine_sound ${id}_machine ${id}_proof ${id}_check
-${hm ? histBlock() : readable(id, laws, vars, mapNames, {binders: '(ρ : Nat → Nat) (μ : Nat → Nat → Nat)', hyp: `SReach ${id}_machine ρ μ`, call: `${id}_laws ρ μ h`, lit: c, eLit: e})}${sm ? sumsBlock() : ''}${opts.noFacts ? '' : factsProof(id, m, mapNames, vars, opts.simp)}${opts.tamper ? `
+  smachine_sound ${id}_machine ${id}_proof ${id}_check`}
+
+${hm ? histBlock() : readable(id, laws, vars, mapNames, {binders: '(ρ : Nat → Nat) (μ : Nat → Nat → Nat)', hyp: words ? `Kern.WordReach.WordSReach ${id}_word ρ μ` : `SReach ${id}_machine ρ μ`, call: `${id}_laws ρ μ h`, lit: c, eLit: e, ghosts: !rf && !gm && gv.length > 0, explicitExistentials: new Set((opts.ghostSubst ?? []).map(g => g.law))})}${sm ? sumsBlock() : ''}${opts.noFacts ? '' : factsProof(id, m, mapNames, vars, opts.simp)}${opts.tamper ? `
 -- TAMPERED: ${opts.tamper.what}. Lean computes the check to false.
 def ${id}_tampered : SMachine := ${lit(opts.tamper.machine)}
-example : checkSMachine ${id}_tampered ${id}_proof = false := by ${checkBy}` : ''}${records.length ? `\n\n${records.join('\n\n')}` : ''}${opts.after ? `\n\n${opts.after(ix, mx, lit)}` : ''}`
+example : checkSMachine ${id}_tampered ${id}_proof = false := by ${checkBy}` : ''}${records.length ? `\n\n${records.join('\n\n')}` : ''}${opts.after ? `\n\n${opts.after(ix, mx, lit, c, e, enc)}` : ''}`
 }
 
 // --- the cyclic certificate's export (GDP_CERT=cyclic) -------------------------------------------------------------
@@ -1508,12 +1657,14 @@ example : checkSMachine ${id}_tampered ${id}_proof = false := by ${checkBy}` : '
 // is made with no cyclic certificate of its own (quietly): the export makes the certificate it exports from the usual
 // trees (cycMachineProof), and the usual export reads the trees, so a certificate made here is never read.
 const usualMade = new Map<string, ReturnType<typeof proveStepLaws>>()
+let retainedOnly = false
 // Where the usual proof fails and there are no step laws, the search's own set proof (proveSetFast: per-law instances
 // of each law's sort, a refutation's core widened to its goal, its trees checked by checkLaws): the laws the engine
 // proved that way (ring's) go to Lean from the trees that proof made, which Lean checks as any (`certReport.fast`).
 function proveStepLawsOnce(m: Machine, laws: Law[], stepLaws: StepLaw[]): ReturnType<typeof proveStepLaws> {
   const key = JSON.stringify([m, laws, stepLaws]), had = usualMade.get(key)
   if (had) return had
+  if (retainedOnly) throw new Error('retained-only export requested an uncaptured family; search is forbidden')
   // (with no step laws, the usual proof within usualMs of the cost model's clock (GDP_LEAN_USUAL_MS, 60 s): past it, the
   // fast one; wo's set with its ghost ran the usual proof 8 minutes and more)
   const fastToo = !stepLaws.length && !laws.some(l => l.some?.length)
@@ -1527,6 +1678,49 @@ function proveStepLawsOnce(m: Machine, laws: Law[], stepLaws: StepLaw[]): Return
 }
 // A proof made elsewhere (core/kind.ts's k-induction search), as the one the export reads for these step laws.
 export const seedStepProof = (m: Machine, laws: Law[], stepLaws: StepLaw[], r: ReturnType<typeof proveStepLaws>) => { usualMade.set(JSON.stringify([m, laws, stepLaws]), r) }
+// Captured-data entry points: validate and export only the supplied certificates.
+// These APIs may extend kernel term interning; use a fresh process for capsule
+// replay. Only exporter mode/cache globals are restored, not kernel term state.
+function retainedShape(id: string, m: Machine, laws: Law[]): void {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(id)) throw new Error('invalid retained Lean identifier')
+  if (Object.keys(m.fns ?? {}).length) throw new Error('retained function declarations require separate qualification')
+  if (m.history || m.sums && Object.keys(m.sums).length) throw new Error('retained history/sums projection requires separate qualification')
+  if (laws.some(l => l.some?.length)) throw new Error('retained export needs the already-resolved witness family')
+}
+export function retainedCMachineToLean(id: string, m: Machine, laws: Law[], proof: {instances: Record<string, Instances>, certs: Record<string, CountCert>}, options: NonNullable<Parameters<typeof cmachineToLean>[5]> = {}): string {
+  retainedShape(id, m, laws)
+  if (!checkCountedLaws(m, laws, proof)) throw new Error('captured counted family does not check')
+  const old = checkBy
+  checkBy = 'decide +kernel'
+  try { return cmachineToLean(id, m, laws, proof, [], options) } finally { checkBy = old }
+}
+export function retainedSMachineToLean(id: string, m: Machine, laws: Law[], proof: {instances: Record<string, Instances>, trees: Record<string, Tree>},
+    projection: Pick<NonNullable<Parameters<typeof smachineToLean>[3]>, 'ghosts' | 'ghosted' | 'ghostSubst' | 'forallSome' | 'free' | 'after'> = {}): string {
+  retainedShape(id, m, laws)
+  if (!checkLaws(m, laws, proof)) throw new Error('captured usual family does not check')
+  return emitRetainedSMachine(id, m, m, laws, proof, projection)
+}
+// Sum machinery and all source transport still check in Lean; this only reuses
+// the instrumented family's retained local trees and forbids fresh cover search.
+export function retainedSumMachineToLean(id: string, m: Machine, laws: Law[], proof: {instances: Record<string, Instances>, trees: Record<string, Tree>},
+    projection: Pick<NonNullable<Parameters<typeof smachineToLean>[3]>, 'free' | 'after'>): string {
+  if (!m.sums || !Object.keys(m.sums).length || m.history) throw new Error('retained sum export needs a sums machine without history')
+  retainedShape(id, {...m, sums: undefined}, laws)
+  if (!checkLaws(m, laws, proof)) throw new Error('captured sums family does not check')
+  return emitRetainedSMachine(id, m, sumMachine(m).machine, laws, proof, {...projection, coverTrees: proof.trees})
+}
+function emitRetainedSMachine(id: string, given: Machine, plain: Machine, laws: Law[], proof: {instances: Record<string, Instances>, trees: Record<string, Tree>},
+    options: NonNullable<Parameters<typeof smachineToLean>[3]>): string {
+  const old = checkBy, oldRetained = retainedOnly, oldCache = [...usualMade]
+  try {
+    usualMade.clear(); retainedOnly = true; checkBy = 'decide +kernel'
+    seedStepProof(plain, laws, [], {proven: true, checked: true, nodes: 0, leaves: 0, proof: {laws: proof, instances: {}, perStep: {}, trees: {}}})
+    return smachineToLean(id, given, laws, options)
+  } finally {
+    usualMade.clear(); for (const [key, value] of oldCache) usualMade.set(key, value)
+    retainedOnly = oldRetained; checkBy = old
+  }
+}
 const envOf = () => (globalThis as {process?: {env?: Record<string, string | undefined>}}).process?.env
 export const cyclicCerts = certMode
 let certsOn = false, cycTexts = 0
@@ -1611,6 +1805,7 @@ function cycMachineProofBy(m: Machine, laws: Law[], allSteps: StepLaw[], allows:
 export function cycMachineToLean(id: string, given: Machine, laws: Law[], opts: {stepLaws?: StepLaw[], liveness?: Liveness[], simp?: string[], free?: string[],
     ghosts?: string[], after?: (ix: (name: string) => number) => string, loop?: {loop: Loop}, noFacts?: boolean,
     refined?: {impl: Machine, spec: Machine, wit: Record<string, E>, stutter: C, specPre: number, step: StepLaw}} = {}): {text: string} | {why: string} {
+  if (wordReads([given, laws, opts]).length) return {why: 'word primitives require the concrete SMachine export route'}
   const hm = given.history ? {...given, history: {...given.history, prune: undefined}} : undefined
   const hplain = hm ? historyMachine(hm) : undefined, m = hplain ? hplain.machine : given
   const stepLaws = opts.stepLaws ?? [], gv = opts.ghosts ?? [], lp0 = opts.loop
@@ -1705,7 +1900,7 @@ theorem ${id}_laws : ∀ ρ M, SReach ${id}_machine ρ M → ∀ e ∈ ${id}_mla
 theorem ${id}_hcheck : checkHMachine ${id}_hist [] ${id}_records = true := by ${checkBy}
 theorem ${id}_hlaws : ∀ ρ M hist, HReach ${id}_hist ρ M hist → ∀ e ∈ ${id}_mlaws, holdsOver e.1 M e.2 ρ :=
   fun ρ M hist h => ${id}_laws ρ M (hreach_plain ${id}_hist ${id}_records ${id}_hcheck ρ M hist h)
-${readable(id, laws, vars, maps, {binders: '(ρ : Nat → Nat) (μ : Nat → Nat → Nat) (hist : List (Nat → Nat))', hyp: `HReach ${id}_hist ρ μ hist`, call: '',
+${readable(id, laws, vars, maps, {binders: '(ρ : Nat → Nat) (μ : Nat → Nat → Nat) (hist : List (Nat → Nat))', hyp: `HReach ${id}_hist ρ μ hist`, call: '', lawDef: j => `${id}_law${j}`,
   have: j => `have hl : holdsOver ${id}_l${j} μ ${keys2(laws[j]!)} ρ := cyc_machine_holds (${id}_law${j}_holds ρ μ ${reach('h')})`})}`
   }
   // The machine's own step laws, one step or k (BridgeRules.lean's cyc_kstep_sound): the SKStep as the usual export
@@ -1796,7 +1991,7 @@ ${cycProofText(id, p, [], vars, maps)}
 ${okLemmas}
 ${lawBlocks}
 ${lawsThm}
-${hm ? histBlock() : readable(id, laws, vars, maps, {binders: '(ρ : Nat → Nat) (μ : Nat → Nat → Nat)', hyp: `SReach ${id}_machine ρ μ`, call: '', lit: c, eLit: e,
+${hm ? histBlock() : readable(id, laws, vars, maps, {binders: '(ρ : Nat → Nat) (μ : Nat → Nat → Nat)', hyp: `SReach ${id}_machine ρ μ`, call: '', lit: c, eLit: e, ghosts: !rf && gv.length > 0, lawDef: j => `${id}_law${j}`,
   have: j => `have hl : holdsOver ${id}_l${j} μ ${keys2(laws[j]!)} ρ := cyc_machine_holds (${id}_law${j}_holds ρ μ h)`})}${opts.noFacts ? '' : factsProof(id, m, maps, vars, opts.simp)}${records.length ? `\n\n${records.join('\n\n')}` : ''}${opts.after ? `\n\n${opts.after(ix)}` : ''}`}
 }
 
@@ -2084,6 +2279,9 @@ export type LeanItem =
   // A law proven by k-induction (core/kind.ts's search, from k = 1, or at `k`), through KInd.lean's kind_sound, with the
   // laws it assumes (proven inductive as ever); `<id>_kind_holds`.
   | {id: string, kInduction: {machine: Machine, laws: Law[], law: Law, k?: number, ms?: number}}
+  // Construct from an aggregate node retained by proofOutput.on; keep the
+  // independently checked kind family with the aggregate claim when present.
+  | {id: string, aggregate: {source: Machine, law: Law, certificate: FiniteSumCertificate | GhostWriteCertificate | GroupedSumCertificate, kinds?: AggregateKinds}}
   | {id: string, countedGoal: CountedGoal, certificate: {insts: CountInst[], tree: Tree, lemmas?: LemmaCut[]}}
   | {id: string, countedMachine: Machine, laws: Law[], proof: {instances: Record<string, Instances>, certs: Record<string, CountCert>}}
   | {id: string, goal: Goal}
@@ -2107,6 +2305,23 @@ export type LeanItem =
 // `cyclic`: each machine, loop and fold the cyclic route covers from cyclic certificates (see cycMachineToLean); defaults
 // to GDP_CERT=cyclic. `certReport` then says which items went which way.
 export function toLean(items: LeanItem[], opts: {title?: string, native?: boolean, cyclic?: boolean} = {}): string {
+  // Generic intrinsic machines use the same serialized certificates, with every
+  // extra hypothesis constructed and discharged by WordFacts under WordSReach.
+  // Other item kinds need their own concrete-world simulation, never SReach.
+  for (const item of items) if (wordReads(item).length && !('machine' in item))
+    throw new Error('word primitives require the concrete SMachine export route')
+  // Admit source-derived models before changing exporter state or emitting any text.
+  // Ordinary typed DSL machines have no provenance entry and pass unchanged.
+  for (const item of items) {
+    if ('machine' in item) requireSourceTranslation(item.machine, [...item.laws, ...(item.stepLaws ?? []), ...(item.liveness ?? [])])
+    else if ('kInduction' in item) requireSourceTranslation(item.kInduction.machine, [...item.kInduction.laws, item.kInduction.law])
+    else if ('aggregate' in item) requireSourceTranslation(item.aggregate.source, [item.aggregate.law])
+    else if ('countedMachine' in item) requireSourceTranslation(item.countedMachine, item.laws)
+    else if ('refinement' in item) {
+      requireSourceTranslation(item.refinement.impl, item.refinement.relation)
+      requireSourceTranslation(item.refinement.spec, item.refinement.relation)
+    } else if ('cyclic' in item && item.bridge) requireSourceTranslation(item.bridge.machine, item.bridge.laws)
+  }
   const outer = checkBy, outerCerts = certsOn
   const env = (globalThis as {process?: {env?: Record<string, string | undefined>}}).process?.env
   checkBy = (opts.native ?? env?.GDP_LEAN_NATIVE === '1') ? 'native_decide' : 'decide +kernel'
@@ -2137,7 +2352,22 @@ function toLeanWith(items: LeanItem[], opts: {title?: string}): string {
   }).join('')
   for (let item of items) {
     const id = ident(item.id), tItem = performance.now()
-    if ('countedGoal' in item) {
+    if ('aggregate' in item) {
+      const {source, law, certificate, kinds} = item.aggregate
+      if (kinds) {
+        const kindId = `${id}_kinds`
+        parts.push(retainedSMachineToLean(kindId, source, kinds.laws, kinds.proof))
+        theorems.push(`${kindId}_laws`)
+      }
+      const save = checkBy
+      checkBy = 'decide +kernel'
+      try {
+        parts.push(certificate.kind === 'finite-sum' ? finiteSumToLean(id, source, law, certificate)
+          : certificate.kind === 'ghost-write' ? ghostWriteToLean(id, source, law, certificate)
+          : groupedSumToLean(id, source, law, certificate))
+      }
+      finally { checkBy = save }
+    } else if ('countedGoal' in item) {
       if (!checkCounted(item.countedGoal, item.certificate)) throw new Error(`${item.id}: counted certificate does not check`)
       parts.push(countedToLean(id, item.countedGoal, item.certificate))
       theorems.push(id)
@@ -2174,7 +2404,7 @@ function toLeanWith(items: LeanItem[], opts: {title?: string}): string {
       // (a machine with sums has no cyclic twin: the usual trees, Sums.lean)
       // (nor a liveness under strong fairness: Live.lean's sleads_sf_soundA reads the usual step laws)
       const sums = !!(m.sums && Object.keys(m.sums).length), sf = (item.liveness ?? []).some(strongly)
-      const cyc = certsOn && !sums && !sf ? cycMachineToLean(id, m, item.laws, mopts) : undefined
+      const cyc = certsOn && !sums && !sf && !wordReads([m, item.laws, item.stepLaws, item.liveness]).length ? cycMachineToLean(id, m, item.laws, mopts) : undefined
       if (cyc && 'text' in cyc) certReport.cyclic.push(item.id); else if (cyc) certReport.usual.push({id: item.id, why: cyc.why})
       parts.push(`-- ${item.id}\n${defs}${cyc && 'text' in cyc ? cyc.text : smachineToLean(id, m, item.laws, mopts)}`)
       theorems.push(`${id}_laws`, ...item.laws.flatMap((l, j) => (l.ex ? [`${id}.some${j}`] : [])), ...(m.history ? [`${id}_hlaws`] : []), ...(sums ? [`${id}_exact`, `${id}_own`] : []), ...(item.stepLaws ?? []).map((_, j) => `${id}_step${j}_holds`), ...(item.liveness ?? []).map((_, j) => `${id}_live${j}_holds`))
@@ -2230,8 +2460,11 @@ function toLeanWith(items: LeanItem[], opts: {title?: string}): string {
     if (envOf()?.GDP_LEAN_TIMES === '1') console.error(`lean item ${item.id}: ${Math.round(performance.now() - tItem)} ms, ${parts.at(-1)?.length ?? 0} bytes`)
   }
   // The file the items need: Live.lean for a liveness or a loop, Sets.lean (which imports Steps.lean) for any machine.
+  const finiteImport = items.some(item => 'aggregate' in item && item.aggregate.certificate.kind === 'finite-sum') ? 'import FiniteSumComposition\n' : ''
+  const ghostImport = items.some(item => 'aggregate' in item && item.aggregate.certificate.kind === 'ghost-write') ? 'import Sums\nimport GhostWriteTransport\nimport GhostSourceViews\n' : ''
+  const groupedImport = items.some(item => 'aggregate' in item && item.aggregate.certificate.kind === 'grouped-sum') ? 'import GroupedSums\n' : ''
   return `import History
-${items.some(item => 'countedGoal' in item || 'countedMachine' in item) ? 'import QAlpha\n' : ''}${items.some(item => 'machine' in item && item.machine.sums && Object.keys(item.machine.sums).length) ? 'import Sums\n' : ''}${items.some(item => 'neverEnds' in item) ? 'import NonTerm\n' : ''}${items.some(item => 'kInduction' in item) ? 'import KInd\n' : ''}${cycTexts ? 'import BridgeRules\n' : ''}${items.some(item => 'cyclic' in item) ? (items.some(item => 'cyclic' in item && (item.bridge || item.recur || item.fold)) ? 'import Bridge\n' : 'import Cyclic\n') : ''}${items.some(item => 'cyclic' in item && item.data) ? 'import Data\n' : ''}import ${items.some(item => 'refinement' in item) ? 'Refine' : items.some(item => 'machine' in item && (item.ghosts?.length || item.laws.some(l => l.some?.length))) ? 'Ghost' : items.some(item => ('machine' in item && item.liveness?.length) || 'loop' in item) ? 'Live' : items.some(item => 'machine' in item) ? 'Sets' : 'Steps'}
+${finiteImport}${ghostImport}${groupedImport}${wordReads(items).length ? 'import WordFacts\nimport WordSMachine\n' : ''}${items.some(item => 'countedGoal' in item || 'countedMachine' in item) ? 'import QAlpha\n' : ''}${items.some(item => 'machine' in item && item.machine.sums && Object.keys(item.machine.sums).length) ? 'import Sums\n' : ''}${items.some(item => 'neverEnds' in item) ? 'import NonTerm\n' : ''}${items.some(item => 'kInduction' in item) ? 'import KInd\n' : ''}${cycTexts ? 'import BridgeRules\n' : ''}${items.some(item => 'cyclic' in item) ? (items.some(item => 'cyclic' in item && (item.bridge || item.recur || item.fold)) ? 'import Bridge\n' : 'import Cyclic\n') : ''}${items.some(item => 'cyclic' in item && item.data) ? 'import Data\n' : ''}import ${items.some(item => 'refinement' in item) ? 'Refine' : items.some(item => 'machine' in item && (item.ghosts?.length || item.laws.some(l => l.some?.length))) ? 'Ghost' : items.some(item => ('machine' in item && item.liveness?.length) || 'loop' in item) ? 'Live' : items.some(item => 'machine' in item) ? 'Sets' : 'Steps'}
 open Kern Cert
 set_option maxRecDepth 100000
 set_option maxHeartbeats 0
@@ -2249,12 +2482,20 @@ ${theorems.map(t => `#print axioms ${t}`).join('\n')}
 export {rationalsToLean} from './qlean.ts'
 
 // A Lake project that builds the twin and the file: `lake build` in its folder checks every proof.
-export function leanProject(file: string, opts: {name?: string} = {}): Record<string, string> {
+export function leanProject(file: string, opts: {name?: string, currentFamily?: boolean} = {}): Record<string, string> {
   const name = opts.name ?? 'Proofs'
-  const modules = [...Object.keys(leanLibrary).map(f => f.replace(/\.lean$/, '')), name]
+  // Only generated cut-family declarations need the new family library. Merely
+  // mentioning CEntryF in a comment or identifier must not change a cut-free project.
+  const cutFamily = /^(?:noncomputable )?def [^\s:]+ : List CEntryF :=/m.test(file)
+  const oldNames:ReadonlySet<string> = new Set(legacyFamilyOrder)
+  const modernNames = new Set(Object.keys(leanLibrary).filter(n => !oldNames.has(n)).map(n => n.slice(0, -5)))
+  const modernImport = [...file.matchAll(/^\s*import\s+([^\n]+)/gm)].some(m => m[1]!.split(/\s+/).some(n => modernNames.has(n)))
+  const current = opts.currentFamily === true || cutFamily || modernImport || file.includes('RowAlpha.') || file.includes('forall_some_of_ghostsubst_bound')
+  const library = current ? leanLibrary : Object.fromEntries(legacyFamilyOrder.map(n => [n, legacyFamilyLibrary[n] ?? leanLibrary[n]!]))
+  const modules = [...Object.keys(library).map(f => f.replace(/\.lean$/, '')), name]
   return {
-    ...leanLibrary,
-    [`${name}.lean`]: file,
+    ...library,
+    [`${name}.lean`]: (file.includes('RowAlpha.') ? 'import RowAlpha\n' : '') + (file.includes('forall_some_of_ghostsubst_bound') ? 'import BoundGhost\n' : '') + file,
     'lean-toolchain': 'leanprover/lean4:v4.34.0\n',
     'lakefile.lean': `import Lake
 open Lake DSL
@@ -2496,6 +2737,6 @@ theorem ${id}_law${j}_holds : ∀ ρ M, SReach ${id}_machine ρ M → ∀ ρ' : 
 ${(b.tampered ?? []).map((tm, j) => `-- TAMPERED: ${tm.what}. Lean computes the check against the proof to false.
 def ${id}_tamperedm${j} : SMachine := ${machineLit(tm.machine, t, ix, mx)}
 example : cycMOk ${id}_tamperedm${j} ${id}_enc ${id}_facts ${id}_law0 ${keysL(b.laws[0]!)} ${id}_node0 = false := by ${checkBy}`).join('\n')}
-${readable(id, b.laws, vars, maps, {binders: '(ρ : Nat → Nat) (μ : Nat → Nat → Nat)', hyp: `SReach ${id}_machine ρ μ`, call: '',
+${readable(id, b.laws, vars, maps, {binders: '(ρ : Nat → Nat) (μ : Nat → Nat → Nat)', hyp: `SReach ${id}_machine ρ μ`, call: '', lawDef: j => `${id}_law${j}`,
   have: j => `have hl : holdsOver ${id}_l${j} μ ${list((b.laws[j]!.keys ?? []).map(k2 => String(ix(k2))))} ρ := cyc_machine_holds (${id}_law${j}_holds ρ μ h)`})}`
 }

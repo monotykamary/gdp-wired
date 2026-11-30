@@ -23,7 +23,7 @@ const built = existsSync(`${root}dist/core/dsl.js`)
 // directory of core/ but TypeScript, examples and build output.
 const runtimeAssets = (): string[] => readdirSync(`${root}core`, {withFileTypes: true}).filter(d => d.isDirectory())
   .flatMap(d => readdirSync(`${root}core/${d.name}`, {recursive: true, encoding: 'utf8'}).map(f => `${d.name}/${f}`))
-  .filter(f => !/(^|\/)(examples|generated|target|\.build|__pycache__|node_modules)(\/|$)|\.ts$|\.class$/.test(f) && statSync(`${root}core/${f}`).isFile())
+  .filter(f => !/(^|\/)(examples|generated|target|\.build|__pycache__|node_modules)(\/|$)|\.ts$|\.class$|(^|\/)\.(gitignore|npmignore)$/.test(f) && statSync(`${root}core/${f}`).isFile())
 // The assets the code names: asset('<dir>/<file>'), and each helper's (here('<file>') where here = f => asset(`<dir>/${f}`)).
 const referenced = (): string[] => readdirSync(`${root}core`).filter(f => f.endsWith('.ts') && !f.endsWith('.test.ts')).flatMap(f => {
   const text = readFileSync(`${root}core/${f}`, 'utf8'), out = [...text.matchAll(/\basset\('([^']+)'\)/g)].map(m => m[1]!)
@@ -45,8 +45,10 @@ for (const [sub, fn, beside] of FRONT) {
     }
     const mod = await import(built ? `${pkg.name}/${sub.slice(2)}` : `${root}${src}`) as Record<string, unknown>
     expect(typeof mod[fn]).toBe('function')
-    // (one import: the rule read is proven from the same module)
+    // (one import: the rule read is proven and minimized from the same module)
     expect(typeof mod.proveRule).toBe('function')
+    expect(typeof mod.minimizeRun).toBe('function')
+    expect(typeof mod.minimizeRunDetailed).toBe('function')
   })
 }
 
@@ -78,6 +80,33 @@ test('mutation runner: separate public subpath with no runtime dependencies', as
   expect(typeof mod.deriveDecisionMutants).toBe('function')
 })
 
+test('run minimization: exported from root and ./minimize subpath', async () => {
+  const e = pkg.exports['./minimize']!
+  expect(e.types).toBe('./dist/core/minimize.d.ts')
+  expect(build.files).toContain('core/minimize.ts')
+  for (const [sub, src] of [['', 'core/dsl.ts'], ['/minimize', 'core/minimize.ts']] as const) {
+    const mod = await import(built ? `${pkg.name}${sub}` : `${root}${src}`) as Record<string, unknown>
+    expect(typeof mod.minimizeRun).toBe('function')
+    expect(typeof mod.minimizeRunDetailed).toBe('function')
+  }
+})
+
+test('source emit: exported from root and ./emit subpath with no runtime dependencies', async () => {
+  const e = pkg.exports['./emit']!
+  expect(e.types).toBe('./dist/core/emit.d.ts')
+  expect(build.files).toContain('core/emit.ts')
+  expect(build.files).toContain('core/emit-cli.ts')
+  for (const [sub, src] of [['', 'core/dsl.ts'], ['/emit', 'core/emit.ts']] as const) {
+    const mod = await import(built ? `${pkg.name}${sub}` : `${root}${src}`) as Record<string, unknown>
+    expect(typeof mod.emitRule).toBe('function')
+    expect(typeof mod.emitFun).toBe('function')
+    expect(typeof mod.emitRatRule).toBe('function')
+    expect(typeof mod.emitChart).toBe('function')
+    expect(typeof mod.machineDigest).toBe('function')
+    expect(typeof mod.GDP_WIRED_VERSION).toBe('string')
+  }
+})
+
 test('Effect Schema: public typed frontend stays on the existing optional Effect subpath', async () => {
   const mod = await import(built ? `${pkg.name}/effect` : `${root}core/effect.ts`)
   expect(typeof mod.fromSchema).toBe('function')
@@ -89,6 +118,28 @@ test('Effect Schema: public typed frontend stays on the existing optional Effect
     expect(declarations).not.toMatch(/from ['"]effect(?:\/[^'"]*)?['"]/)
     expect(declarations).not.toContain('Kind<any>')
   }
+})
+
+test('xstate: public subpath exports MBT and v5 action helpers without xstate type imports', async () => {
+  const e = pkg.exports['./xstate']!
+  expect(e.types).toBe('./dist/core/xstate.d.ts')
+  expect(build.files).toContain('core/xstate.ts')
+  const mod = await import(built ? `${pkg.name}/xstate` : `${root}core/xstate.ts`) as Record<string, unknown>
+  for (const fn of ['fromXState', 'conforms', 'eventsOf', 'toLogic', 'runToEvents', 'serializeState', 'assignAction', 'raiseAction', 'ifAction', 'enqueueAction']) expect(typeof mod[fn]).toBe('function')
+  if (built) {
+    const declarations = readFileSync(`${root}dist/core/xstate.d.ts`, 'utf8')
+    expect(declarations).not.toMatch(/from ['"](?:xstate|@xstate\/graph)(?:\/[^'"]*)?['"]/)
+  }
+})
+
+test('offline trace conformance: separate public subpath with no runtime dependencies', async () => {
+  const e = pkg.exports['./trace']!
+  expect(e.types).toBe('./dist/core/trace.d.ts')
+  expect(build.files).toContain('core/trace.ts')
+  const mod = await import(built ? `${pkg.name}/trace` : `${root}core/trace.ts`) as Record<string, unknown>
+  expect(typeof mod.conformTrace).toBe('function')
+  expect(typeof mod.parseTraceJsonl).toBe('function')
+  expect(typeof mod.formatTraceResult).toBe('function')
 })
 
 test('security templates: public subpath, declarations and both builders', async () => {
@@ -148,6 +199,14 @@ test('Browser & Web Worker core bundles: exported, pure zero-dep, no node: impor
   }
 })
 
+test('lift: product subpath ships its data-only generator and axiom audit', async () => {
+  const e = pkg.exports['./lift']!
+  expect(e.types).toBe('./dist/lean-kernel/lift.d.ts')
+  expect(build.files).toContain('lean-kernel/lift.ts')
+  const mod = await import(built ? `${pkg.name}/lift` : `${root}lean-kernel/lift.ts`) as Record<string, unknown>
+  for (const name of ['lift', 'emitGenericLift', 'auditLiftLog']) expect(typeof mod[name]).toBe('function')
+})
+
 test('gdp-wired-cli: gdp-wired\'s CLI with TypeScript beside it, at gdp-wired\'s own version (they release together)', async () => {
   const cli = JSON.parse(readFileSync(`${root}packages/cli/package.json`, 'utf8')) as {name: string, version: string, bin: Record<string, string>, dependencies: Record<string, string>}
   expect(cli.name).toBe('gdp-wired-cli')
@@ -180,13 +239,21 @@ test('the standalone checker is the package\'s second bin, and its reader and ch
 // The tarball as npm packs it (built first where dist/ isn't): every export's module and types, the bin, and every
 // file a front end runs beside its module, for every language (its reader, its harness, Solidity's replay contracts),
 // each one the code names too. (0.43.0's lacked sol/harness.py and Replay.sol: a .sol check waited forever.)
-test('the packed tarball holds every export, the bin and every runtime asset the code references', () => {
+test('the packed tarball holds every export, the bin and every runtime asset the code references', async () => {
   if (!existsSync(`${root}dist/core/dsl.js`)) execFileSync('bun', ['scripts/build.ts'], {cwd: root, stdio: 'ignore'})
   const pack = (dir: string) => new Set((JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']})) as {files: {path: string}[]}[])[0]!.files.map(f => f.path))
   const files = pack(root)
   const missing = (want: string[]) => want.filter(f => !files.has(f))
   expect(missing(Object.values(pkg.exports).filter(e => typeof e === 'object').flatMap(e => [e.default, e.types].map(p => p.replace(/^\.\//, ''))))).toEqual([])
   expect(missing(Object.values(pkg.bin ?? {}))).toEqual([])
+  expect(missing(['dist/core/agent-consult.js','dist/core/agent-consult.d.ts',
+    'dist/core/agent-consult/cli.js','dist/core/agent-consult/worker.js',
+    'dist/core/agent-consult/session.js','dist/core/agent-consult/protocol.js',
+    'dist/core/agent-consult/service.js','docs/agent-consult.md','examples/agent-consult.json'])).toEqual([])
+  const {leanLibraries} = await import('../lean-kernel/lean-aggregate/assets.ts')
+  const leanFiles = [...new Set(Object.values(leanLibraries).flat())].map(f =>
+    f.startsWith('../') ? `dist/lean-kernel/${f.slice(3)}` : `dist/lean-kernel/lean-aggregate/${f.slice(2)}`)
+  expect(missing(['docs/lean-aggregate.md', 'docs/minimize.md', 'docs/xstate.md', 'dist/lean-kernel/lean-aggregate/worker.js', ...leanFiles])).toEqual([])
   const assets = runtimeAssets()
   for (const dir of ['py', 'rb', 'ex', 'jvm', 'rs', 'go', 'swift', 'sol']) expect(assets.some(f => f.startsWith(`${dir}/`))).toBe(true)
   expect(missing(assets.map(f => `dist/core/${f}`))).toEqual([])

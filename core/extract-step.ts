@@ -28,6 +28,8 @@ import * as I from './extract-ir.ts'
 import type {B, K, L, N} from './extract-ir.ts'
 import {type Arg, type Event, type Layout, type Fold, type LeastRead, type MapDecl, type Model, Refusal, type Term, type Var, mergeOps, mergeWrites} from './extract-read.ts'
 import {type Extraction, type Name, fromModel} from './extract.ts'
+import {nativeWireDecoder, snapshotNativeBindings} from './native-wire.ts'
+import {type NativeExecutionObservation, nativeObservationSequence} from './native-observations.ts'
 import type {Rule} from './dsl.ts'
 import {type Sorts, nonneg} from './extract-print.ts'
 import {type CodeSide, type Coverage, type Evidence, type Snap, HarnessFailure, Outside, constantsOf, draw, drive, evalTerm, noEvidence, retried, tiesIn} from './extract-check.ts'
@@ -50,7 +52,7 @@ export type SFunc = {id: string, name: string, cls?: string, p: string, span: [s
   // recursion check, or after it)
   recv?: string, results?: number, why?: string, late?: string}
 // (rets: the declared result types of its methods, another module's class's too: an inferred answer's type)
-export type SRec = {initializers?: string[], orm?: {framework: 'django' | 'sqlalchemy' | 'prisma' | 'typeorm', key: string, why?: string}, name: string, short: string, fields: {name: string, t: SType, dflt?: SX, inject?: boolean}[], methods: Record<string, string | null>, kinds: string[], own: boolean, module: string, p: string, rets?: Record<string, SType>, cattrs?: Record<string, number | string | boolean | null>, mro?: string[] | null, declared?: string[], classCollections?: Record<string, string>}
+export type SRec = {initializers?: string[], orm?: {framework: 'django' | 'sqlalchemy' | 'prisma' | 'typeorm', key: string, why?: string}, name: string, short: string, fields: {name: string, t: SType, dflt?: SX, inject?: boolean}[], methods: Record<string, string | null>, kinds: string[], own: boolean, module: string, p: string, rets?: Record<string, SType>, cattrs?: Record<string, number | string | boolean | null>, mro?: string[] | null, knownMro?: string[] | null, abstractMethods?: string[], declared?: string[], classCollections?: Record<string, string>}
 export type SModule = {lang: string, file: string, path: string, module: string, root: string, consts?: Record<string, number | string | boolean>, entries: ({k: 'class', rec: string} | {k: 'func', id: string} | {k: 'missing', name: string})[], recs: Record<string, SRec>, funcs: Record<string, SFunc>, enums?: Record<string, {values: string[], discs: number[], data: boolean}>, error?: string,
   // false: a condition the path takes is kept whole (a negated disjunction not split into its parts: Go's reader's);
   // 'nil-false': only nil and false are false (Ruby's), not Python's truthiness
@@ -134,7 +136,7 @@ const or = (a: number, b: number): number => a + b - and(a, b)
 const xor = (a: number, b: number): number => a + b - 2 * and(a, b)
 
 type V =
-  | {t: 'num', e: N, ty?: IntTy, cmp?: [N, N], slen?: K, bits?: Bits} | {t: 'bool', e: B} | {t: 'str', e: K} | {t: 'choice', e: L}
+  | {t: 'num', e: N, ty?: IntTy, cmp?: [N, N], slen?: K, bits?: Bits, range?: [number, number]} | {t: 'bool', e: B} | {t: 'str', e: K} | {t: 'choice', e: L}
   | {t: 'none'} | {t: 'opt', has: B, v: V}
   | {t: 'ref', id: string} | {t: 'cell', map: string, key: K}
   // A string made by a format with one hole (a store's key): its template and the hole's value.
@@ -142,7 +144,7 @@ type V =
   // (firm: a value merged only with itself, refused where a path would make it another; Go's)
   // (ask: the value of a call of other code left out by inference, answered by the next run where it is read)
   // (sink: a field the rule leaves out that the code may write, a C float's: written as the code writes it, never kept)
-  | {t: 'opaque', why: string, firm?: boolean, ask?: string, sattr?: {store: string, path: string}, sink?: boolean}
+  | {t: 'opaque', why: string, firm?: boolean, ask?: string, sattr?: {store: string, path: string}, sink?: boolean, inert?: boolean, opt?: {name: string, role: Var['role'], parg: PArg, none?: string}}
   // (ret: the callee's declared result type; recv: the object its method is called on)
   | {t: 'ext', q: string, text: string, patch?: Patch, ret?: SType, recv?: V, nothrow?: boolean}
   | {t: 'fn', id: string, self?: V, caps?: Map<string, V>} | {t: 'cls', rec: string, patch?: Patch} | {t: 'builtin', n: string} | {t: 'lib', q: string}
@@ -264,12 +266,49 @@ const KEYED: Record<string, StoreOp> = Object.fromEntries([
 const keyShape = (m: string): StoreOp | undefined => KEYED[m.replace(/^async_?|_?async$/gi, '').replace(/[_-]/g, '').toLowerCase()]
 
 // --- the executor ---------------------------------------------------------------------------------------------------
+export type SafetySite = {where: string, kind: 'bounds' | 'overflow' | 'division'}
 export class Stepper {
   readonly vars = new Map<string, Var>()
   readonly inputs: Var[] = []
   readonly params: Var[] = []
   readonly notes = new Set<string>()
   readonly refusals: B[] = []
+  safety?: Map<string, SafetySite & {condition: B}>
+  safetyCutSites?: Set<string>
+  safetyDeadSites?: Set<string>
+  registerSafety(site: SafetySite) {
+    const key = `${site.kind}:${site.where}`
+    if (!this.safety?.has(key)) this.safety?.set(key, {...site, condition: I.F})
+    return this.safety?.get(key)
+  }
+  markSafetyDead(node: unknown, seenFns = new Set<string>()): void {
+    if (!this.safety || !node || typeof node !== 'object') return
+    if (Array.isArray(node)) { for (const x of node) this.markSafetyDead(x, seenFns); return }
+    const o = node as Record<string, unknown>
+    if (o.site && typeof o.site === 'object') {
+      const s = o.site as SafetySite
+      this.safetyDeadSites?.add(`${s.kind}:${s.where}`)
+      this.registerSafety(s)
+    }
+    if (Array.isArray(o.sites)) for (const s of o.sites as SafetySite[]) {
+      this.safetyDeadSites?.add(`${s.kind}:${s.where}`)
+      this.registerSafety(s)
+    }
+    if (o.e === 'gcall' && typeof o.fn === 'string' && !seenFns.has(o.fn)) {
+      seenFns.add(o.fn)
+      const f = this.mod.funcs[o.fn]
+      if (f) this.markSafetyDead(f.body, seenFns)
+    }
+    for (const v of Object.values(o)) this.markSafetyDead(v, seenFns)
+  }
+  safetyCut(p: Path, at: SX, kind: SafetySite['kind'], bad: B): Path {
+    const site = at.site as SafetySite | undefined
+    if (!site || site.kind !== kind) return refuse(at, `missing typed C ${kind} site`)
+    const alarm = this.registerSafety(site)!
+    this.safetyCutSites?.add(`${site.kind}:${site.where}`)
+    alarm.condition = I.or(alarm.condition, I.and(this.cond(p), bad))
+    return this.assume(p, I.not(bad))
+  }
   fails: B[] = []
   failPaths: Path[] = []
   readonly maps: MapDecl[] = []
@@ -354,7 +393,13 @@ export class Stepper {
         return [{t: 'opt', has: I.not(I.bvar(none.name)), v}, {k: 'opt', none: none.name, v: a}]
       }
       const inner = this.scalar(t.of)
-      if (!inner) return refuse(at, `${name}: an optional ${this.why(t.of)}`)
+      if (!inner) {
+        if (this.mod.lang !== 'python') return refuse(at, `${name}: an optional ${this.why(t.of)}`)
+        const innerA: PArg = (t.of.k === 'opaque' && /^dict\b/.test(t.of.why)) || (t.of.k === 'map' && !t.of.set) ? {k: 'inert', dict: true} : {k: 'inert'}
+        if (role !== 'input') return [{t: 'opaque', why: `${name}: an optional ${this.why(t.of)}`, inert: true}, innerA]
+        const none = this.newVar(`${name}_none`, {k: 'bool'}, role, `whether ${name} is None`)
+        return [{t: 'opt', has: I.not(I.bvar(none.name)), v: {t: 'opaque', why: `${name}: ${this.why(t.of)}`, inert: true}}, {k: 'opt', none: none.name, v: innerA}]
+      }
       const v = this.newVar(name, inner, role, `0 where ${name} is None`), none = this.newVar(`${name}_none`, {k: 'bool'}, role, `whether ${name} is None`)
       this.typed(v, t.of, role, t.of.k === 'int' && t.of.unit?.startsWith('datetime-') ? I.and(this.sel, I.not(I.bvar(none.name))) : this.sel)
       return [{t: 'opt', has: I.not(I.bvar(none.name)), v: this.timeField(this.valueOf(v), t.of, true, at)}, {k: 'opt', none: none.name, v: {k: 'in', name: v.name, z: zeroRaw(inner), ...(t.of.k === 'int' && t.of.unit?.startsWith('datetime-') ? {time: t.of.unit} : {}), ...(t.of.k === 'float' ? {float: true} : {}), ...(t.of.k === 'str' && t.of.bytes ? {bytes: true} : {})}}]
@@ -381,7 +426,8 @@ export class Stepper {
     }
     // A value of another type: kept only where nothing the rule keeps reads it (the harness gives an inert one).
     // (a dict of no stated types: an empty one, as JSON takes it, where the code serializes it)
-    return [{t: 'opaque', why: `${name}: ${this.why(t)}`}, t.k === 'opaque' && /^dict\b/.test(t.why) ? {k: 'inert', dict: true} : {k: 'inert'}]
+    const parg: PArg = (t.k === 'opaque' && /^dict\b/.test(t.why)) || (t.k === 'map' && !t.set) ? {k: 'inert', dict: true} : {k: 'inert'}
+    return [{t: 'opaque', why: `${name}: ${this.why(t)}`, inert: true, ...(this.mod.lang === 'python' && role === 'input' ? {opt: {name, role, parg}} : {})}, parg]
   }
   // A fixed-width integer variable: its type, and (for a request) a value outside it refused: the claim is for the
   // type's values.
@@ -1053,7 +1099,13 @@ export class Stepper {
     if (c.op === 'const') return c.v ? a : b
     if (a === b) return a
     // (a number keeps its type)
-    if (a.t === 'num' && b.t === 'num') return {t: 'num', e: I.nite(c, a.e, b.e), ...(a.ty ? {ty: a.ty} : {})}
+    if (a.t === 'num' && b.t === 'num') {
+      if (this.safety) {
+        const [al, ah] = this.safetyBounds(a, at as SX), [bl, bh] = this.safetyBounds(b, at as SX)
+        return {t: 'num', e: I.nite(c, a.e, b.e), ...(a.ty ? {ty: a.ty} : {}), range: [Math.min(al, bl), Math.max(ah, bh)]}
+      }
+      return {t: 'num', e: I.nite(c, a.e, b.e), ...(a.ty ? {ty: a.ty} : {})}
+    }
     if (firm(a) || firm(b)) return this.iteFirm(c, a, b, at)
     if (keyV(a) === keyV(b)) return a
     if (a.t === 'opaque') return a
@@ -1107,6 +1159,7 @@ export class Stepper {
 
   // A value that may be None, read where the path has decided which (after `if x is None: return`).
   narrow(v: V, p: Path): V {
+    if (v.t === 'opaque' && v.opt?.none) return this.narrow({t: 'opt', has: I.not(I.bvar(v.opt.none)), v: {...v, opt: undefined}}, p)
     if (v.t !== 'opt') return v
     const c = this.cond(p)
     if (I.and(c, I.not(v.has)).op === 'const') return this.narrow(v.v, p)
@@ -1227,11 +1280,12 @@ export class Stepper {
   block(ss: SS[], p: Path): Flow {
     let live: Path | undefined = p, ft: Path | undefined
     const rets: [Path, V][] = [], brk: Path[] = []
-    for (const s of ss) {
-      if (!live) break
+    for (let i = 0; i < ss.length; i++) {
+      const s = ss[i]!
+      if (!live) { if (this.safety) this.markSafetyDead(ss.slice(i)); break }
       // (a path a failure ended inside an expression: nothing after it runs)
-      if (dead(live)) { live = undefined; break }
-      if (s.s === 'fallthrough') { ft = live; live = undefined; break }
+      if (dead(live)) { if (this.safety) this.markSafetyDead(ss.slice(i)); live = undefined; break }
+      if (s.s === 'fallthrough') { if (this.safety) this.markSafetyDead(ss.slice(i + 1)); ft = live; live = undefined; break }
       const f = this.stmt(s, live)
       rets.push(...f.rets)
       if (f.brk) brk.push(...f.brk)
@@ -1256,6 +1310,8 @@ export class Stepper {
         const c = c0 ?? (s.strict ? (cv!.t === 'bool' ? cv!.e : refuse({p: s.cp as string}, s.strict as string)) : this.truthy(cv!, sc, q))
         if (!(c.op === 'const' && !c.v)) this.arm(s.then as SS[])
         if (!(c.op === 'const' && c.v)) this.arm(s.else as SS[])
+        if (this.safety && c.op === 'const' && !c.v) this.markSafetyDead(s.then)
+        if (this.safety && c.op === 'const' && c.v) this.markSafetyDead(s.else)
         const t = c.op === 'const' && !c.v ? undefined : this.block(s.then as SS[], this.assume(q0, c))
         const e = c.op === 'const' && c.v ? undefined : this.block(s.else as SS[], this.assume(q0, I.not(c)))
         const lives = [t?.live, e?.live].filter((x): x is Path => !!x)
@@ -2193,6 +2249,10 @@ export class Stepper {
       return refuse(x, `${b.refusal}; it is given the rule's state, which ${b.own ? 'its code' : 'other code'} may change (if it doesn't, state it: skip: [${JSON.stringify(b.key.split('.').pop())}], or a \`gdp: skip\` comment on its line)`)
     const t = tag?.k === 'answer' ? (tag.arg ? tag.arg : b.ret && answerable(b.ret) ? b.ret : refuse(x, `${x.text}: tagged gdp: answer, and ${b.name} declares no type an answer takes: give it (gdp: answer float)`)) : this.inf!.answers.get(b.key)
     if (t) return this.answer(b.key, [b.name], b.patch, x, q, awaited, t, tag ? 'tagged' : 'inferred')
+    if (this.init && !tag) {
+      const inertArg = vals.find(v => v.t === 'opaque' && v.inert) as {why: string} | undefined
+      if (inertArg) return refuse(x, `${b.refusal}; it is given an inert constructor argument (${inertArg.why})`)
+    }
     const why = `${x.text ?? b.name}: the value of ${b.name}, other code left out`
     // (a call on an attribute of a store the rule doesn't state, a registry its constructor adds to: inert in the check)
     const ra = b.recv?.t === 'opaque' ? b.recv.sattr : b.recv?.t === 'sattr' ? {store: b.recv.store, path: b.recv.path} : undefined
@@ -2218,6 +2278,7 @@ export class Stepper {
     if (v.t === 'ptr') return this.cases(v.to).objs.some(c => st(c.id))
     if (v.t === 'opt') return this.stateRef(v.v, p)
     if (v.t === 'tuple' || v.t === 'struct') return [...(v.t === 'tuple' ? v.xs : v.f.values())].some(y => this.stateRef(y, p))
+    if (v.t === 'fn' && v.caps && [...v.caps.values()].some(y => this.stateRef(y, p))) return true
     const by = v.t === 'fn' ? v.self : v.t === 'ext' ? v.recv : undefined
     return !!by && this.stateRef(by, p)
   }
@@ -2242,7 +2303,7 @@ export class Stepper {
     const fn = this.mod.funcs[id]
     if (!fn) return true
     const rs = new Set(roots)
-    const mentions = (x: unknown) => deep(x, o => o.e === 'var' && rs.has(String(o.n)))
+    const mentions = (x: unknown) => deep(x, o => (o.e === 'var' && rs.has(String(o.n))) || (o.e === 'closure' && (o.caps as string[] | undefined)?.some(n => rs.has(n))))
     const isVar = (x: unknown) => !!x && typeof x === 'object' && (x as SX).e === 'var'
     const targets = (s: SS): unknown[] => [s.to, ...((s.l as unknown[] | undefined) ?? []), s.pl, (s.at as SX | undefined)?.m, s.s === 'del' ? s.x : undefined].filter(Boolean)
     // (aliases first: a local set from a root's parts is one)
@@ -2453,17 +2514,35 @@ export class Stepper {
         const [v, q] = this.ev(x.x as SX, p), ty = x.ity as IntTy | undefined
         // (a bit form to an unsigned type: its bits below the type's width, the same form)
         if (ty && v.t === 'num' && v.bits && !ty.mod && ty.signed === false && ty.bits > 0 && ty.bits < 53) { const m = 2 ** ty.bits, f = {...v.bits, A: v.bits.A % m, B: v.bits.B % m}; return [{t: 'num', e: f.A === v.bits.A && f.B === v.bits.B ? v.e : this.ofBits(f, x), ty, bits: f}, q] }
+        if (this.safety) {
+          if (!ty || v.t !== 'num') return refuse(x, String(x.why))
+          const [lo, hi] = this.safetyRange(ty, x), [fromLo, fromHi] = this.safetyBounds(v, x)
+          if (lo <= fromLo && fromHi <= hi) return [{t: 'num', e: v.e, ty, range: [fromLo, fromHi]}, q]
+          if (ty.signed) return refuse(x, 'a conversion with a potentially out-of-range signed result (implementation-defined)')
+          return [{t: 'num', e: this.safetyWrapUnsigned(v.e, BigInt(fromLo), BigInt(fromHi), hi + 1), ty, range: [lo, hi]}, q]
+        }
         if (ty && v.t === 'num') return [{t: 'num', e: this.wrap(v.e, ty.ub ? {bits: ty.bits, signed: ty.signed, name: ty.name, t: ty.t} : ty, x, q), ty}, q]; return refuse(x, v.t === 'opaque' && v.ask ? `${String(x.why)}: of ${v.why}` : String(x.why)) }
-      case 'binop': { const [a, q] = this.ev(x.x as SX, p), [b, q2] = this.ev(x.y as SX, q); return [this.binop(String(x.op), a, b, x, q2), q2] }
+      case 'binop': {
+        const [a, q] = this.ev(x.x as SX, p), [b, q2] = this.ev(x.y as SX, q), op = String(x.op)
+        if (this.safety && !['==', '!=', '<', '<=', '>', '>='].includes(op)) return this.safetyArith(op, a, b, x, q2)
+        return [this.binop(op, a, b, x, q2), q2]
+      }
       case 'andalso': {
         // The right side runs only where the left doesn't decide: its failures and effects only there.
         const and = x.op === '&&', [a, q] = this.ev(x.x as SX, p), ab = this.boolv(a, x.x as SX), c = and ? ab : I.not(ab)
+        if (this.safety && c.op === 'const' && !c.v) { this.markSafetyDead(x.y); return [{t: 'bool', e: ab}, q] }
         const [b, q2] = this.ev(x.y as SX, this.assume(q, c)), bb = this.boolv(b, x.y as SX)
+        if (this.safety) return [{t: 'bool', e: and ? I.and(ab, bb) : I.or(ab, bb)}, this.merge(q2, this.assume(q, I.not(c)), x)]
         return [{t: 'bool', e: and ? I.and(ab, bb) : I.or(ab, bb)}, q2.heap === q.heap ? q : this.merge({...q2, pc: [...q.pc, c]}, q, x)]
       }
       case 'unop': {
         const [a, q] = this.ev(x.x as SX, p), op = String(x.op)
         if (op === '!') return [{t: 'bool', e: I.not(this.boolv(a, x))}, q]
+        if (this.safety) {
+          if (op === '+') return [a, q]
+          if (op === '-') return this.safetyArith('-', {t: 'num', e: I.num(0)}, a, x, q)
+          return refuse(x, `unsupported C safety unary operator: ${op}`)
+        }
         if (op === '-') { if (a.t !== 'num') return refuse(x, `- of a ${a.t}`); return [{t: 'num', e: this.wrap(I.neg(a.e), a.ty!, x, q), ty: a.ty}, q] }
         if (op === '+') return [a, q]
         // (~x: −x − 1 in two's complement, at x's width)
@@ -2518,6 +2597,37 @@ export class Stepper {
       case 'panic': { let q = p; for (const a of x.args as SX[]) q = this.ev(a, q)[1]; this.refuseWhere(q, I.T, x, (x.what as string | undefined) ?? 'a panic'); return [{t: 'tuple', xs: []}, {...q, pc: [...q.pc, I.F]}] }
       case 'midx': { const [b, q] = this.ev(x.m as SX, p), [i, q2] = this.ev(x.k as SX, q); return [this.mapRead(b, i, x, q2).v, q2] }
       case 'lidx': { const [b, q] = this.ev(x.s as SX, p), [i, q2] = this.ev(x.i as SX, q); return this.listGet(b, i, x, q2) }
+      case 'table': {
+        if (!this.safety) return refuse(x, 'table lookup requires C safety mode')
+        const dims = x.dims as number[], vals = x.vals as number[], sites = x.sites as SafetySite[], idxExprs = x.indices as SX[], isBool = Boolean(x.isBool)
+        if (!dims?.length || dims.length !== sites?.length || dims.length !== idxExprs?.length) return refuse(x, 'malformed C safety table lookup')
+        let q = p
+        const idxs: N[] = []
+        for (let k = 0; k < dims.length; k++) {
+          const [iv, q2] = this.ev(idxExprs[k]!, q), idx = this.numv(iv, idxExprs[k]!)
+          const inside = I.and(I.cmp('<=', I.num(0), idx), I.cmp('<', idx, I.num(dims[k]!)))
+          q = this.safetyCut(q2, {...x, site: sites[k]!}, 'bounds', I.not(inside))
+          idxs.push(idx)
+        }
+        const total = dims.reduce((a, b) => a * b, 1)
+        if (vals.length !== total) return refuse(x, 'C safety table size mismatch')
+        const buildN = (k: number, off: number, stride: number): N => {
+          if (k === dims.length) return I.num(vals[off]!)
+          const next = stride / dims[k]!
+          let acc = buildN(k + 1, off + (dims[k]! - 1) * next, next)
+          for (let j = dims[k]! - 2; j >= 0; j--) acc = I.nite(I.cmp('=', idxs[k]!, I.num(j)), buildN(k + 1, off + j * next, next), acc)
+          return acc
+        }
+        const buildB = (k: number, off: number, stride: number): B => {
+          if (k === dims.length) return vals[off]! ? I.T : I.F
+          const next = stride / dims[k]!
+          let acc = buildB(k + 1, off + (dims[k]! - 1) * next, next)
+          for (let j = dims[k]! - 2; j >= 0; j--) acc = I.bite(I.cmp('=', idxs[k]!, I.num(j)), buildB(k + 1, off + j * next, next), acc)
+          return acc
+        }
+        if (isBool) return [{t: 'bool', e: buildB(0, 0, total)}, q]
+        return [{t: 'num', e: buildN(0, 0, total), ty: x.ity as IntTy, range: [Math.min(...vals), Math.max(...vals)]}, q]
+      }
       case 'pop': {
         const [s, q] = this.ev(x.s as SX, p)
         if (s.t === 'list' && x.ok) {
@@ -2558,7 +2668,7 @@ export class Stepper {
         const [cv, q] = this.ev(x.c as SX, p)
         if (cv.t === 'opaque') return [cv, q]
         const c = this.truthy(cv, x.c as SX, q)
-        if (c.op === 'const') return this.ev((c.v ? x.a : x.b) as SX, q)
+        if (c.op === 'const') { if (this.safety) this.markSafetyDead(c.v ? x.b : x.a); return this.ev((c.v ? x.a : x.b) as SX, q) }
         const [a, qa] = this.ev(x.a as SX, this.assume(q, c)), [b, qb] = this.ev(x.b as SX, this.assume(q, I.not(c)))
         return [this.ite(c, a, b, x), this.merge(qa, qb, x)]
       }
@@ -2671,7 +2781,10 @@ export class Stepper {
   get(x: SX, p: Path): [V, Path] {
     const [o, q] = this.ev(x.x as SX, p), f = String(x.f)
     switch (o.t) {
-      case 'opaque': if (o.sattr) return this.storeAttr(o.sattr.store, `${o.sattr.path}.${f}`, x, q); return [{t: 'opaque', why: o.why, ...(o.ask ? {ask: o.ask} : {})}, q]
+      case 'opaque':
+        if (o.opt?.none) return this.get({...x, x: {e: 'var', n: '$v', p: x.p}}, {...q, locals: new Map(q.locals).set('$v', {t: 'opt', has: I.not(I.bvar(o.opt.none)), v: {...o, opt: undefined}})})
+        if (o.sattr) return this.storeAttr(o.sattr.store, `${o.sattr.path}.${f}`, x, q)
+        return [{t: 'opaque', why: o.why, ...(o.ask ? {ask: o.ask} : {})}, q]
       case 'ext': return [{t: 'ext', q: `${o.q}.${f}`, text: `${o.text}.${f}`, ...(o.patch?.path ? {patch: {...o.patch, path: [...o.patch.path, f]}} : {}), ...(o.nothrow ? {nothrow: true} : {})}, q]
       case 'none': this.fail(q, I.T, x, `${x.text}: a field of None (an AttributeError)`); return [{t: 'opaque', why: 'unreachable'}, {...q, pc: [...q.pc, I.F]}]
       case 'opt': { this.fail(q, I.not(o.has), x, `${x.text}: a field of None (an AttributeError)`); const [v2, q3] = this.get({...x, x: {e: 'var', n: '$v', p: x.p}}, {...this.assume(q, o.has), locals: new Map(q.locals).set('$v', o.v)}); return [v2, {...q3, locals: q.locals}] }
@@ -2689,7 +2802,8 @@ export class Stepper {
         if (r.classCollections?.[f]) return [this.classCollection(r.classCollections[f]!, f), q]
         return [{t: 'ext', q: `${o.rec}.${f}`, text: x.text ?? f, ...(o.patch?.path ? {patch: {...o.patch, path: [...o.patch.path, f]}} : {}), ...(r.rets?.[f] ? {ret: r.rets[f]} : {})}, q]
       }
-      case 'bool': case 'builtin': case 'choice': case 'fmt': case 'fn': case 'lib': case 'lock': case 'num': case 'str': case 'tuple': case 'res': case 'ptr': case 'struct': case 'err': case 'nil': case 'map': case 'list': case 'push': case 'pop': case 'val': return refuse(x, `${x.text}: a field of a ${o.t === 'val' ? o.ty.slice(1) : o.t}`)
+      case 'fn': if (x.sam) return [o, q]; return refuse(x, `${x.text}: a field of a fn`)
+      case 'bool': case 'builtin': case 'choice': case 'fmt': case 'lib': case 'lock': case 'num': case 'str': case 'tuple': case 'res': case 'ptr': case 'struct': case 'err': case 'nil': case 'map': case 'list': case 'push': case 'pop': case 'val': return refuse(x, `${x.text}: a field of a ${o.t === 'val' ? o.ty.slice(1) : o.t}`)
     }
     if (o.t === 'sattr') return this.storeAttr(o.store, o.path ? `${o.path}.${f}` : f, x, q)
     const obj = q.heap.get(o.id)
@@ -2699,9 +2813,10 @@ export class Stepper {
     // Python super starts after the defining owner in the actual receiver's
     // C3 order. Only an owner's own binding may win, not its flattened methods.
     if (typeof x.superFrom === 'string') {
-      const index = r.mro?.indexOf(x.superFrom) ?? -1
+      const mro = r.mro ?? r.knownMro
+      const index = mro?.indexOf(x.superFrom) ?? -1
       if (index < 0) return refuse(x, `${x.text}: the receiver's MRO cannot be bound`)
-      const owner = r.mro!.slice(index + 1).find(name => this.rec(name, x).declared?.includes(f))
+      const owner = mro!.slice(index + 1).find(name => this.rec(name, x).declared?.includes(f))
       if (!owner) {
         if (f === '__init__') return [{t: 'builtin', n: '$object_init'}, q]
         return refuse(x, `${x.text}: no inherited attribute ${f} after ${x.superFrom}`)
@@ -2859,13 +2974,42 @@ export class Stepper {
     const op = String(x.op)
     const [a, q] = this.ev(x.x as SX, p), [b, q2] = this.ev(x.y as SX, q)
     const out = (e: B): [V, Path] => [{t: 'bool', e}, q2]
-    if (a.t === 'opaque' || b.t === 'opaque') return [a.t === 'opaque' ? a : b, q2]
-    if (op === 'is' || op === 'is not') {
-      const isNone = (v: V): B => (v.t === 'none' ? I.T : v.t === 'opt' ? I.not(v.has) : I.F)
-      if (b.t !== 'none' && a.t !== 'none') return refuse(x, `${x.text}: an identity test of other than None`)
-      const e = b.t === 'none' ? isNone(a) : isNone(b)
-      return out(op === 'is' ? e : I.not(e))
+    if (op === 'is' || op === 'is not' || ((op === '==' || op === '!=') && (a.t === 'none' || b.t === 'none'))) {
+      const eq = op === 'is' || op === '=='
+      if (a.t === 'none' || b.t === 'none') {
+        const other = b.t === 'none' ? a : b
+        if (other.t === 'opaque') {
+          if (other.sattr && this.inf) {
+            const {store, path} = other.sattr
+            const held = this.inertAttrs.some(i => i.store === store && (i.path === path || i.path.startsWith(`${path}.`)))
+            if (!held) {
+              const d = this.storeDecl(store)
+              d.attrs = {...d.attrs, [path]: null}
+              this.notes.add(`${store}.${path} (${x.p}): an unstated store attribute tested against None (inferred as None; state stores: {${store}: {attrs: {${JSON.stringify(path)}: ...}}} to configure it)`)
+            }
+            const isN = held ? I.F : I.T
+            return out(eq ? isN : I.not(isN))
+          }
+          if (other.opt) {
+            if (!other.opt.none) {
+              const nv = this.newVar(`${other.opt.name}_none`, {k: 'bool'}, other.opt.role, `whether ${other.opt.name} is None`)
+              const inner: PArg = {...other.opt.parg}
+              for (const k of Object.keys(other.opt.parg)) delete (other.opt.parg as Record<string, unknown>)[k]
+              Object.assign(other.opt.parg, {k: 'opt', none: nv.name, v: inner})
+              other.opt.none = nv.name
+            }
+            const isN = I.bvar(other.opt.none)
+            return out(eq ? isN : I.not(isN))
+          }
+          return [other, q2]
+        }
+        const isNone = (v: V): B => (v.t === 'none' ? I.T : v.t === 'opt' ? I.not(v.has) : I.F)
+        const e = isNone(other)
+        return out(eq ? e : I.not(e))
+      }
     }
+    if (a.t === 'opaque' || b.t === 'opaque') return [a.t === 'opaque' ? a : b, q2]
+    if (op === 'is' || op === 'is not') return refuse(x, `${x.text}: an identity test of other than None`)
     if ((op === 'in' || op === 'not in') && this.listOf(b, q2, x)) {
       // (an item of a list, the request's or the state's: any(item == a for item in it), the fold)
       if (!callFree(x.y)) return refuse(x, `${x.text}: in a list made by a call`)
@@ -3054,7 +3198,7 @@ export class Stepper {
         if (cut) return this.boundary(x, cut, q, !!fn.async)
         try { return this.evArgs(x, q, (args, kw, q2) => this.callFunc(fn, f.self, args, kw, x, q2, awaited || !fn.async, f.caps)) } catch (e) {
           // (refused before its body runs, an argument or the call itself: the function is where it may be cut)
-          if (e instanceof Refusal && this.inf && !(e as Framed).frames?.length) (e as Framed).frames = [{id: fn.id, roots: f.self && this.stateRef(f.self, q) ? fn.params.filter(x => x.self).map(x => x.name) : []}]
+          if (e instanceof Refusal && this.inf && !(e as Framed).frames?.length) (e as Framed).frames = [{id: fn.id, roots: [...(f.self && this.stateRef(f.self, q) ? fn.params.filter(x => x.self).map(x => x.name) : []), ...(f.caps ? [...f.caps].filter(([, v]) => this.stateRef(v, q)).map(([n]) => n) : [])]}]
           throw e
         }
       }
@@ -3151,15 +3295,24 @@ export class Stepper {
   initMethod(r: SRec, at: {p: string}): string | null | undefined {
     const id = r.methods.__init__
     if (this.mod.lang !== 'python') return id
+    if (r.kinds.includes('direct-protocol')) return refuse(at, `${r.short}: a typing.Protocol cannot be instantiated`)
+    if (r.kinds.includes('abc') && r.abstractMethods?.length) return refuse(at, `${r.short}: abstract class cannot be instantiated (unimplemented abstract method: ${r.abstractMethods.join(', ')})`)
     const generated = r.kinds.includes('dataclass') || !!r.orm
-    if (!r.mro && !generated) return refuse(at, `${r.short}: construction needs a known static MRO`)
-    const order = (r.mro ?? [r.name]).map(n => this.rec(n, at))
+    const external = r.kinds.some(k => k === 'abc' || k === 'protocol' || k === 'pydantic' || k === 'generic' || k.startsWith('outside-base:'))
+    const mro = r.mro ?? (external ? r.knownMro : undefined)
+    if (!mro && !generated) return refuse(at, `${r.short}: construction needs a known static MRO`)
+    const order = (mro ?? [r.name]).map(n => this.rec(n, at))
     if (order.some(b => b.declared?.some(n => ['__new__', '__init_subclass__', '__getattribute__', '__getattr__', '__setattr__', '__delattr__'].includes(n))))
       return refuse(at, `${r.short}: custom allocation or attribute hooks are outside modeled construction`)
     const owner = order.find(b => b.declared?.includes('__init__'))
     if (owner && (!id || owner.methods.__init__ !== id)) return refuse(at, `${r.short}: final __init__ binding is not a known method`)
     if (id && this.func(id, at).decorators.some(d => !['override', 'typing.override', 'abstractmethod'].includes(d.name)))
       return refuse(at, `${r.short}: decorated __init__ is outside modeled construction`)
+    if (!r.mro && external) {
+      const extBases = r.kinds.filter(k => k.startsWith('outside-base:')).map(k => k.slice(13))
+      const label = extBases.length ? extBases.join(', ') : r.kinds.filter(k => ['abc', 'protocol', 'pydantic', 'generic'].includes(k)).join(', ')
+      this.notes.add(`${r.short}: external base (${label}) read as other code holding no state the methods read`)
+    }
     return id
   }
   construct(rec: string, args: V[], kw: [string, V][], x: SX, p: Path): [V, Path] {
@@ -3201,6 +3354,8 @@ export class Stepper {
       if (n === 'str' || n === 'repr') for (const v of args) this.checkOrmDisplay(v, x)
       // (int of a timestamp: its whole seconds)
       if (n === 'int' && args[0]?.t === 'val') return args[0].ty === '$ts' ? [{t: 'num', e: I.divk(1000, this.numOf(args[0].f.get('ms')!, x, q))}, q] : refuse(x, `${x.text}: int of a ${args[0].ty.slice(1)}`)
+      const inertOp = args.find(a => a.t === 'opaque' && a.inert) as {why: string} | undefined
+      if (inertOp && ['len', 'round', 'int', 'float'].includes(n)) return refuse(x, `${x.text}: ${n}() of ${inertOp.why}`)
       if (args.some(a => a.t === 'opaque') && ['str', 'repr', 'len', 'isinstance', 'round', 'int', 'float', 'bool'].includes(n)) { const ask = args.find(a => a.t === 'opaque' && a.ask) as {why: string, ask: string} | undefined; return [{t: 'opaque', why: `${x.text}: of a value outside the subset${ask ? ` (${ask.why})` : ''}`, ...(ask ? {ask: ask.ask} : {})}, q] }
       const v = args[0]
       // (a list the request carries: its length, an input)
@@ -3565,6 +3720,96 @@ export class Stepper {
     if ((a.t === 'list' || a.t === 'map') && b.t === 'nil') return refuse(x, `a ${a.t === 'list' ? 'slice' : 'map'} compared with nil (nil and empty are one ${a.t === 'list' ? 'list' : 'map'} in the subset)`)
     return refuse(x, `${a.t === 'opaque' && a.ask ? a.why : `a ${a.t}`} compared with ${b.t === 'opaque' && b.ask ? b.why : `a ${b.t}`}`)
   }
+  // Model only widths and intermediates representable exactly by the number-based IR.
+  safetyRange(ty: IntTy | undefined, at: SX): [number, number] {
+    if (!ty || ty.bits < 1 || ty.bits > 32 || ty.mod) return refuse(at, 'an integer type outside the exact C safety subset (1–32 bits)')
+    return rangeOf(ty)
+  }
+  safetyBounds(v: Extract<V, {t: 'num'}>, at: SX): [number, number] {
+    if (v.e.op === 'const' && Number.isSafeInteger(v.e.v)) return [v.e.v, v.e.v]
+    if (v.range) return v.range
+    return this.safetyRange(v.ty, at)
+  }
+  safetyModulo(e: N, m: number, lo?: number): N {
+    if (e.op === 'const') return I.num(Number((BigInt(e.v) % BigInt(m) + BigInt(m)) % BigInt(m)))
+    if (lo !== undefined && lo >= 0) return I.modk(m, e)
+    // The DSL's remainder is natural. Keep both operands in the natural domain.
+    const r = I.modk(m, I.neg(e))
+    return I.nite(I.cmp('<', e, I.num(0)), I.nite(I.cmp('=', r, I.num(0)), I.num(0), I.sub(I.num(m), r)), I.modk(m, e))
+  }
+  safetyWrapUnsigned(e: N, lo: bigint, hi: bigint, mod: number): N {
+    const M = BigInt(mod)
+    if (e.op === 'const') return I.num(Number(((BigInt(e.v) % M) + M) % M))
+    if (0n <= lo && hi < M) return e
+    if (0n <= lo && hi < 2n * M) return I.nite(I.cmp('<=', I.num(mod), e), I.sub(e, I.num(mod)), e)
+    if (-M <= lo && hi < M) return I.nite(I.cmp('<', e, I.num(0)), I.add(e, I.num(mod)), e)
+    if (lo >= 0n) return I.modk(mod, e)
+    return this.safetyModulo(e, mod)
+  }
+  safetyArith(op: string, a: V, b: V, at: SX, p: Path): [V, Path] {
+    if (a.t !== 'num' || b.t !== 'num') return refuse(at, `C safety arithmetic on ${a.t} and ${b.t}`)
+    const ty = at.ity as IntTy, [lo, hi] = this.safetyRange(ty, at), zero = I.num(0)
+    const [al, ah] = this.safetyBounds(a, at), [bl, bh] = this.safetyBounds(b, at)
+    if (al < lo || ah > hi || bl < lo || bh > hi) return refuse(at, 'arithmetic operands not converted to the C operation type')
+    if (op === '&') {
+      if (b.e.op !== 'const') return refuse(at, 'bitwise & by a nonconstant mask')
+      const m = b.e.v + 1
+      if (m <= 1 || m > 2 ** 31 || !Number.isInteger(Math.log2(m))) return refuse(at, 'bitwise & with other than a positive power-of-two mask')
+      return [{t: 'num', e: this.safetyModulo(a.e, m, al), ty, range: [0, m - 1]}, p]
+    }
+    if (op === '/' || op === '%') {
+      if (b.e.op !== 'const') return refuse(at, `${op} by a nonconstant divisor (no exact successful continuation in the subset)`)
+      const d = b.e.v
+      // Both operators first require the quotient to be representable, even when the remainder is zero.
+      const bad = d === 0 ? I.T : ty.signed && d === -1 ? (al > lo ? I.F : I.cmp('=', a.e, I.num(lo))) : I.F
+      const q = this.safetyCut(p, at, 'division', bad)
+      const e = d === 0 ? zero : a.e.op === 'const' ? I.num(Number(op === '/' ? BigInt(a.e.v) / BigInt(d) : BigInt(a.e.v) % BigInt(d)))
+        : op === '%' ? (al >= 0 ? I.modk(Math.abs(d), a.e) : this.rem(a.e, Math.abs(d)))
+        : d < 0 ? I.neg(al >= 0 ? I.divk(-d, a.e) : this.quot(a.e, -d)) : (al >= 0 ? I.divk(d, a.e) : this.quot(a.e, d))
+      let outLo = 0, outHi = 0
+      if (d !== 0) {
+        if (op === '%') {
+          const ad = Math.abs(d) - 1
+          outLo = al >= 0 ? 0 : Math.max(lo, al, -ad)
+          outHi = ah <= 0 ? 0 : Math.min(hi, ah, ad)
+        } else {
+          const nal = ty.signed && d === -1 ? Math.max(al, lo + 1) : al
+          if (nal <= ah) {
+            const q1 = Math.trunc(nal / d), q2 = Math.trunc(ah / d)
+            outLo = Math.max(lo, Math.min(q1, q2))
+            outHi = Math.min(hi, Math.max(q1, q2))
+          }
+        }
+      }
+      const range: [number, number] = bad.op === 'const' && !bad.v ? [outLo, outHi] : [Math.min(0, outLo), Math.max(0, outHi)]
+      return [{t: 'num', e: I.nite(bad, zero, e), ty, range}, q]
+    }
+    let resLoB: bigint, resHiB: bigint
+    switch (op) {
+      case '+': resLoB = BigInt(al) + BigInt(bl); resHiB = BigInt(ah) + BigInt(bh); break
+      case '-': resLoB = BigInt(al) - BigInt(bh); resHiB = BigInt(ah) - BigInt(bl); break
+      case '*': {
+        const xs = [al, ah].flatMap(l => [bl, bh].map(r => BigInt(l) * BigInt(r)))
+        resLoB = xs.reduce((u, v) => (v < u ? v : u))
+        resHiB = xs.reduce((u, v) => (v > u ? v : u))
+        break
+      }
+      default: return refuse(at, `unsupported C safety arithmetic operator: ${op}`)
+    }
+    const max = BigInt(Number.MAX_SAFE_INTEGER)
+    if (resLoB < -max || resHiB > max) return refuse(at, 'a C product whose mathematical intermediate may exceed the exact IR range')
+    const e: N = op === '+' ? I.add(a.e, b.e) : op === '-' ? I.sub(a.e, b.e) : I.mul(a.e, b.e)
+    if (!ty.signed) {
+      if (BigInt(lo) <= resLoB && resHiB <= BigInt(hi)) return [{t: 'num', e, ty, range: [Number(resLoB), Number(resHiB)]}, p]
+      return [{t: 'num', e: this.safetyWrapUnsigned(e, resLoB, resHiB, hi + 1), ty, range: [lo, hi]}, p]
+    }
+    const below = resLoB < BigInt(lo) ? I.cmp('<', e, I.num(lo)) : I.F
+    const above = resHiB > BigInt(hi) ? I.cmp('<', I.num(hi), e) : I.F
+    const bad = I.or(below, above)
+    const outLo = Math.max(lo, Number(resLoB)), outHi = Math.min(hi, Number(resHiB))
+    const range: [number, number] = bad.op === 'const' && !bad.v ? [outLo, outHi] : outLo <= outHi ? [Math.min(0, outLo), Math.max(0, outHi)] : [0, 0]
+    return [{t: 'num', e: I.nite(bad, zero, e), ty, range}, this.safetyCut(p, at, 'overflow', bad)]
+  }
   // Integer arithmetic at the type's width: the exact result, wrapped as the type wraps it (or refused, at 64 bits).
   arith(op: string, a: V, b: V, x: {p: string}, p: Path): V {
     // (other code's value left out, computed with: named, so the next run answers it)
@@ -3725,11 +3970,17 @@ export class Stepper {
   }
   inside(s: V, i: V, at: SX, p: Path): [Extract<Obj, {k: 'list'}>, N, B] {
     const o = this.listObj(s, at, p), idx = this.numv(i, at), len = this.listLen(s, at, p), inside = I.and(I.cmp('<=', I.num(0), idx), I.cmp('<', idx, len))
-    this.refuseWhere(p, I.not(inside), at, o.decl.len !== undefined ? `an index outside [0, ${o.decl.len}) (undefined behavior)` : 'an index out of range (a panic)')
+    if (this.safety) {
+      if (o.decl.len === undefined) return refuse(at, 'an access without a fixed C array extent')
+      // listGet/listSet already apply the defined-prefix cut returned as `inside`.
+      this.safetyCut(p, at, 'bounds', I.not(inside))
+    } else this.refuseWhere(p, I.not(inside), at, o.decl.len !== undefined ? `an index outside [0, ${o.decl.len}) (undefined behavior)` : 'an index out of range (a panic)')
     return [o, idx, inside]
   }
   listGet(s: V, i: V, at: SX, p: Path): [V, Path] {
-    const [o, idx, inside] = this.inside(s, i, at, p), e = {op: 'cell', map: o.decl.name, key: {op: 'num', e: idx}, field: '$item'} as const
+    const [o, idx, inside] = this.inside(s, i, at, p)
+    // The term may be nested in another guard: use a valid placeholder off its defined prefix.
+    const e = {op: 'cell', map: o.decl.name, key: {op: 'num', e: this.safety ? I.nite(inside, idx, I.num(0)) : idx}, field: '$item'} as const
     return [o.decl.fields[0]!.sort.k === 'num' ? {t: 'num', e: e as N, ty: at.ty as IntTy} : {t: 'bool', e: e as B}, this.assume(p, inside)]
   }
   listSet(s: V, i: V, v: V, at: SX, p: Path): Path {
@@ -3958,7 +4209,7 @@ function keyKind(d: MapDecl, k: K, at: SX): void {
 }
 // An expression that reaches none of the module's own code and not `self`, nor what raises wherever it runs (a reader's
 // `raises`: a name nothing binds).
-const foreign = (x: unknown): boolean => !deep(x, o => o.e === 'fn' || (o.e === 'var' && o.n === 'self') || !!o.raises)
+const foreign = (x: unknown): boolean => !deep(x, o => o.e === 'fn' || o.e === 'closure' || (o.e === 'var' && o.n === 'self') || !!o.raises)
 // Two key templates name disjoint keys: they differ at some position of their fixed prefixes or of their fixed
 // suffixes (a hole's value can be any string, so only those parts tell keys apart).
 export function disjoint(a: string, b: string): boolean {
@@ -4140,7 +4391,7 @@ function readOnce(mod: SModule, opts: StepOptions, g: Stepper): StepRead {
       const [, p2] = g.callFunc(fn, {t: 'ref', id: 'this'}, args, kw, {e: 'call', p: fn.p, text: `${r.short}()`}, p, false)
       made = p2
       if (ctor.length) g.notes.add(`${r.short} made by its constructor: its arguments are the rule's params`)
-    } else if (r.kinds.includes('dataclass') || r.orm) {
+    } else if (r.kinds.includes('dataclass') || r.orm || r.kinds.includes('pydantic')) {
       if (r.orm?.why) refuse(r, r.orm.why)
       const f = new Map<string, V>()
       let p = fresh
@@ -4256,8 +4507,9 @@ function readOnce(mod: SModule, opts: StepOptions, g: Stepper): StepRead {
         return
       }
       if (v.t === 'lock') { into.set(f, v); return }
-      // (a function of other code, json.dumps: a constant of the object, its calls other code's; a method rebinding it refused)
+      // (a function of other code, json.dumps, or a stateless/self-bound closure: a constant of the object; rebinding it refused)
       if (v.t === 'ext' && !v.recv) { into.set(f, v); g.frozen.add(path.join('.')); leaves.push({name: '', path, kind: 'frame'}); return }
+      if (v.t === 'fn' && !v.self && (!v.caps || [...v.caps.entries()].every(([k, cv]) => k === 'self' && cv.t === 'ref' && cv.id === 'this'))) { into.set(f, v); g.frozen.add(path.join('.')); leaves.push({name: '', path, kind: 'frame'}); return }
       // A field the constructor sets to None, of no declared type, or to a key's template (a lock's key made of its name):
       // a constant (a method setting it is refused).
       if (v.t === 'none' || v.t === 'fmt') { into.set(f, v); g.frozen.add(path.join('.')); leaves.push({name: '', path, kind: 'frame'}); return }
@@ -4705,6 +4957,14 @@ function checkStepOnce(h: Harness, read: StepRead, r: Rule, sorts: Sorts, opts: 
     }
     const hi = ask({op: 'hello', ...h.hello, naiveUtc: read.naiveUtc, leaves: read.leaves, ctor: read.ctor, answers: read.answers, kept: read.kept, cls: read.cls ?? null, stores: read.stores, arms: read.arms, discard: opts.onError === 'discard', ...(read.inject ? {inject: read.inject} : {}), ...(read.globals ? {globals: read.globals} : {}), ...(read.inert ? {inert: read.inert} : {}), ...(opts.fields ? {fields: opts.fields} : {})})
     if (hi.error) return {...empty, mismatch: `the code doesn't load with the check's harness: ${JSON.stringify(hi.error)}`}
+    if (hi.nativeEquality !== undefined && hi.nativeEquality !== 'scalar') return {...empty, mismatch: 'unsupported native equality capability'}
+    const decodeNative = hi.nativeSnapshot === 1 || hi.nativeBindings === 1 || hi.nativeObservations === 1 ? nativeWireDecoder() : undefined
+    const native = hi.nativeSnapshot === 1 ? decodeNative : undefined
+    const bindingDecoder = hi.nativeBindings === 1 ? decodeNative : undefined
+    let nativeBindings: {snapshot?: unknown, error?: string} | undefined
+    const observationDecoder = hi.nativeObservations === 1 ? decodeNative : undefined
+    const acceptObservation = nativeObservationSequence(new Set(read.answers.map(a => a.key)))
+    let nativeObservations: {snapshot?: unknown, error?: string} | undefined, observedCache: NativeExecutionObservation | undefined
     const num = (x: unknown, at: string): number => { const n = Number(x); if (typeof x === 'string' && Number.isSafeInteger(n) && String(n) === x) return n; throw new Outside(`${at} is ${String(x)}`) }
     const toSnap = (s: Record<string, unknown>): Snap => {
       const leaves: Record<string, Raw> = {}, maps: Snap['maps'] = {}
@@ -4735,6 +4995,9 @@ function checkStepOnce(h: Harness, read: StepRead, r: Rule, sorts: Sorts, opts: 
       snapOf: self => { const res = ask({op: 'get', id: self}); if (res.error) throw new Error(JSON.stringify(res.error)); return toSnap(res.state as Record<string, unknown>) },
       call: (self, e, args) => {
         const res = ask({op: 'call', id: self, m: e.call, a: args, now, answers: answersOf(e.call)}) as {out?: unknown, err?: string, frame?: string, bad?: string, outside?: string}
+        nativeBindings = (res as {nativeBindings?: typeof nativeBindings}).nativeBindings
+        nativeObservations = (res as {nativeObservations?: typeof nativeObservations}).nativeObservations
+        observedCache = undefined
         if (res.outside !== undefined) return {ok: false, outside: true, error: res.outside}
         if (res.frame) throw new Error(`the code changes ${res.frame}, a field the rule leaves out`)
         if (res.bad !== undefined) return {ok: false, error: `the code can't be given it (${res.bad})`}
@@ -4745,8 +5008,8 @@ function checkStepOnce(h: Harness, read: StepRead, r: Rule, sorts: Sorts, opts: 
         const value = (x: unknown): unknown => { const t = x as {n?: string, s?: string, o?: string} | null; if (t && typeof t === 'object') { if (t.n !== undefined) return num(t.n, `${e.call}'s result`); if (t.s !== undefined) return t.s; return `<${t.o}>` } return x }
         const out = res.out
         const rk = m.results?.[e.call]
-        if (!rk) return {ok: true, value: undefined}
-        if (rk.k === 'scalar') return {ok: true, value: value(out)}
+        if (!rk) return {ok: true, value: undefined, nativeFailed: failed}
+        if (rk.k === 'scalar') return {ok: true, value: value(out), nativeFailed: failed}
         const o: Record<string, unknown> = {}
         for (const [f] of (rk as {fields: [string, string][]}).fields) {
           if (f === 'failed') o.failed = failed
@@ -4754,8 +5017,28 @@ function checkStepOnce(h: Harness, read: StepRead, r: Rule, sorts: Sorts, opts: 
           if (f === 'none') o.none = !failed && (out === null || out === undefined) && kind === 'maybe'
           if (f.startsWith('effect:')) o[f] = !!(res as {effects?: Record<string, boolean>}).effects?.[f.slice(7)]
         }
-        return {ok: true, value: o}
+        return {ok: true, value: o, nativeFailed: failed}
       },
+      ...(native ? {nativeState: (self: unknown) => {
+        const result = ask({op: 'native', id: self})
+        if (result.error) throw new Error(`native snapshot: ${JSON.stringify(result.error)}`)
+        return native(result.snapshot)
+      }} : {}),
+      ...(bindingDecoder ? {nativeBindings: () => {
+        if (nativeBindings?.error) throw new Error(`native parameter capture: ${nativeBindings.error}`)
+        if (!nativeBindings?.snapshot) return undefined
+        // The decoder keeps canonical identities and mutates them on later
+        // frames. Journal rows must retain history, not references to that cache.
+        return snapshotNativeBindings(bindingDecoder, nativeBindings.snapshot)
+      }} : {}),
+      ...(observationDecoder ? {nativeObservations: () => {
+        if (observedCache) return observedCache
+        if (nativeObservations?.error) throw new Error(`native execution observations: ${nativeObservations.error}`)
+        if (!nativeObservations?.snapshot) return undefined
+        const observed = acceptObservation(snapshotNativeBindings(observationDecoder, nativeObservations.snapshot))
+        return observedCache = observed
+      }} : {}),
+      ...(hi.nativeEquality === 'scalar' ? {nativeEquality: 'scalar' as const} : {}),
       args: (inputs, e) => { inputsNow = inputs; return (read.args[e.call] ?? []).map(([n, a]) => [n, build(a, inputs)]) },
       setNow: n => { now = n },
       coverage: () => (coverage ??= closeAndCount()),
@@ -4803,7 +5086,8 @@ function checkStepOnce(h: Harness, read: StepRead, r: Rule, sorts: Sorts, opts: 
       return {arms: arms.length, hit: arms.filter(a => hit.has(a)).length, missed: arms.filter(a => !hit.has(a)).map(a => `the arm at ${a}`)}
     }
     const ev = drive(m, r, sorts, side, o)
-    return {...ev, runMs: Math.round(performance.now() - r0)}
+    // The native journal is keyed by this exact evidence object.
+    return Object.assign(ev, {runMs: Math.round(performance.now() - r0)})
   } catch (x) {
     if (x instanceof HarnessFailure) throw x
     return {...empty, mismatch: `the check's harness: ${(x as Error).message}`}
@@ -4857,7 +5141,7 @@ export function stepNames(read: StepRead): Name[] {
   const out: Name[] = [], m = read.model, at = (code: string) => out.find(n => n.code === code && n.role === 'state')
   for (const l of read.leaves) {
     const code = l.path.join('.')
-    if (l.kind === 'map') out.push({code: l.orm ? l.name : l.store ?? code, rule: l.name, role: 'state', map: {fields: m.maps.find(d => d.name === l.name)?.fields.map(f => f.name) ?? [], ...(l.orm ? {store: l.orm.rec, tpl: '{}'} : l.store ? {store: l.store, tpl: l.tpl ?? '{}'} : {}), ...(l.ordered ? {ordered: true} : {})}})
+    if (l.kind === 'map') out.push({code: l.orm ? l.name : l.store ?? code, rule: l.name, role: 'state', map: {fields: m.maps.find(d => d.name === l.name)?.fields.map(f => f.name) ?? [], ...(l.orm ? {store: l.orm.rec, tpl: '{}'} : l.store ? {store: l.store, tpl: l.tpl ?? '{}'} : {}), ...(l.ordered ? {ordered: true, scalar: m.maps.find(d => d.name === l.name)?.scalar === true} : {})}})
     else if (l.kind === 'none') { const n = at(code); if (n) n.none = l.name; else out.push({code, rule: '', role: 'state', none: l.name}) }
     else if (l.kind !== 'frame') out.push({code, rule: l.name, role: 'state'})
   }
@@ -4870,14 +5154,17 @@ export function stepNames(read: StepRead): Name[] {
   for (const [code, a] of read.ctor) arg(a, code, 'param')
   for (const [method, as] of Object.entries(read.args)) for (const [code, a] of as) arg(a, code, 'input', method)
   for (const a of read.answers) {
-    if (!a.pass) out.push({code: a.key, rule: a.inputs.name, role: 'answer', ...(a.inputs.none ? {none: a.inputs.none} : {})})
-    for (const r of a.raises ?? []) out.push({code: `${a.key} raises`, rule: r.name, role: 'answer', method: r.m})
+    if (!a.pass) out.push({code: a.key, rule: a.inputs.name, role: 'answer', native: {kind: 'answer', key: a.key}, ...(a.inputs.none ? {none: a.inputs.none} : {})})
+    for (const r of a.raises ?? []) {
+      out.push({code: `${a.key} raises`, rule: r.name, role: 'answer', method: r.m}) // retained display alias
+      out.push({code: `${a.key}.raises`, rule: r.name, role: 'answer', method: r.m, native: {kind: 'raises', key: a.key}})
+    }
   }
   const vars = new Set([...m.state, ...m.inputs].map(v => v.name))
   for (const [method, k] of Object.entries(read.results)) if (k !== 'none') out.push({code: 'result', rule: `${method}_result`, role: 'result', method, ...(k === 'maybe' ? {none: `${method}_result_none`} : {})})
   if (vars.has('failed')) out.push({code: 'failed', rule: 'failed', role: 'failed'})
   for (const a of read.answers.filter(x => x.effect && !x.quiet)) out.push({code: `${a.key}.called`, rule: `${a.key.replace(/\W+/g, '_')}_called`, role: 'result'})
-  if (vars.has('now')) out.push({code: 'now', rule: 'now', role: 'clock'})
+  if (vars.has('now')) out.push({code: 'now', rule: 'now', role: 'clock', native: {kind: 'clock', key: 'now'}})
   if (m.event) out.push({code: 'method', rule: m.event, role: 'method'})
   return out
 }

@@ -1,5 +1,6 @@
 // The CLI on a small file in each language: preserve mathematical verdicts, but only native-validated source laws
-// may be proven or broken. Foreign/model-only frontends are unknown/unchecked, exit 2, without a source certificate.
+// may be proven or broken. Restored native law journals can establish sampled source proofs or replayed breaks;
+// unsupported source checks remain unknown, unchecked, or errors rather than inheriting model verdicts.
 // Each is skipped where its toolchain isn't installed (the suite's cli-<lang> jobs install them).
 import {expect, setDefaultTimeout, test} from 'bun:test'
 
@@ -13,7 +14,7 @@ import {pathToFileURL} from 'node:url'
 import {check, colors, scoped} from './cli.ts'
 import {lawsIn, parse} from './laws.ts'
 
-// Old native rule replay is independent evidence, not a native source-law journal.
+// Native rule replay alone is not a source-law journal; successful sampled source proofs need actual law checks.
 type SourceLaw = Awaited<ReturnType<typeof check>>['rules'][number]['laws'][number]
 const unchecked = (law: SourceLaw, kernelProven?: boolean) => {
   expect(law).toMatchObject({verdict: 'unknown', translation: 'unchecked', ...(kernelProven === undefined ? {} : {kernelProven})})
@@ -21,6 +22,26 @@ const unchecked = (law: SourceLaw, kernelProven?: boolean) => {
   expect(law.replayed).toBeUndefined()
   expect(law.cert).toBeUndefined()
 }
+const sampledProof = (law: SourceLaw, certificate = false) => {
+  expect(law).toMatchObject({verdict: 'proven', translation: 'sampled'})
+  expect(law.translationChecks).toBeGreaterThan(0)
+  expect(law.run).toBeUndefined()
+  expect(law.replayed).toBeUndefined()
+  if (certificate) expect(law.cert).toBeDefined()
+  else expect(law.cert).toBeUndefined()
+}
+const sampledProofs = (laws: SourceLaw[], certificate = false) => {
+  expect(laws.length).toBeGreaterThan(0)
+  for (const law of laws) sampledProof(law, certificate)
+}
+// A sampled break carries a counterexample run; these frontends do not expose a separate replay receipt.
+const sampledBreak = (law: SourceLaw) => {
+  expect(law).toMatchObject({verdict: 'broken', translation: 'sampled'})
+  expect(law.run!.length).toBeGreaterThan(0)
+  expect(law.replayed).toBeUndefined()
+  expect(law.cert).toBeUndefined()
+}
+// These explicitly classified model proofs lack a native source interpretation.
 const modelLaws = (laws: SourceLaw[]) => {
   expect(laws.length).toBeGreaterThan(0)
   for (const law of laws) unchecked(law, true)
@@ -226,7 +247,7 @@ export class Limiter {
   }
 }
 `}},
-  // An Effect service: its Refs the state, the laws above its make effect; read with effect from the file's project.
+  // An Effect service: its Refs the state, atomic Ref.modify method, the laws above its make effect.
   effect: {modules: true, files: {'limiter.ts': `
 import {Effect, Ref} from 'effect'
 
@@ -235,10 +256,7 @@ import {Effect, Ref} from 'effect'
 export const make = (limit: number) => Effect.gen(function* () {
   const count = yield* Ref.make(0)
   const hit = Effect.fn('hit')(function* () {
-    const c = yield* Ref.get(count)
-    if (c >= limit) return false
-    yield* Ref.set(count, c + 1)
-    return true
+    return yield* Ref.modify(count, c => c >= limit ? [false, c] as const : [true, c + 1] as const)
   })
   return {hit}
 })
@@ -262,7 +280,7 @@ export const counter = setup({
 }
 
 for (const [lang, c] of Object.entries(CASES)) {
-  (TOOLS[lang]!() ? test : test.skip)(lang === 'ts' ? `${lang}: a law stated in the code proven, one broken with its run, exit 1` : `${lang}: model verdicts retained, source laws unchecked, exit 2`, async () => {
+  (TOOLS[lang]!() ? test : test.skip)(`${lang}: source law verdicts require native journal evidence`, async () => {
     const target = `${files(c.files, c.modules)}/${c.target ?? Object.keys(c.files)[0]}`
     const {rules, exit} = await check([target], {ms: 5000, propose: false, check: {runs: 30, depth: 6, states: 60}})
     const r = rules.find(x => x.ok) ?? rules[0]!
@@ -277,10 +295,18 @@ for (const [lang, c] of Object.entries(CASES)) {
       expect(broken.run!.at(-1)!).toMatch(/hit/i)
       expect(exit).toBe(1)
     } else {
-      unchecked(positive, true)
-      unchecked(broken, false)
-      if (lang === 'xstate') unchecked(by('it stays open'), true)
-      expect(exit).toBe(2)
+      // The native frontends (including Effect services) retain source-law samples; XState is still model-only.
+      if (lang === 'xstate') {
+        unchecked(positive, true)
+        unchecked(broken, false)
+        unchecked(by('it stays open'), true)
+        expect(exit).toBe(2)
+      } else {
+        sampledProof(positive)
+        sampledBreak(broken)
+        expect(broken.run!.at(-1)!).toMatch(/hit/i)
+        expect(exit).toBe(1)
+      }
     }
     // (every law stated in the code is reported, each once at least: none dropped by any language's reader)
     const stated = Object.entries(c.files).flatMap(([f, text]) => lawsIn(text, f.split('/').pop()!).map(l => l.where))
@@ -438,14 +464,17 @@ test('gdp.toml, pyproject.toml\'s [tool.gdp] and package.json\'s "gdp": the opti
   expect(configFor(`${py}/src`)).toMatchObject({all: {failures: 'kept'}, rules: {H: {methods: ['hit']}}})
   const js = files({'package.json': '{"name": "p", "gdp": {"onError": "discard", "rules": {"W": {"methods": ["inc"]}}}}', 'src/w.ts': ''})
   expect(configFor(`${js}/src`)).toMatchObject({all: {onError: 'discard'}, rules: {W: {methods: ['inc']}}})
+  // A missing native store cell is None, not the model's implicit zero.
+  const cell = 'cache["hits:" + session]', before = `old(${cell})`
+  const increment = `(${before} is None and ${cell} == 1) or (${before} is not None and ${cell} == ${before} + 1)`
   // (a rule's options from gdp.toml: SessionLimit's request and its kept failure)
-  const dir = files({'s.py': `
+  const source = `
 class SessionLimit:
     def __init__(self, cache, limit: int):
         self.cache = cache
         self.limit = limit
 
-    # gdp: law each hit counts one: cache["hits:" + session] == old(cache["hits:" + session]) + 1
+    # gdp: law each hit counts one: ${increment}
     async def hit(self, session: str) -> None:
         key = f"hits:{session}"
         n = await self.cache.get(key)
@@ -453,10 +482,23 @@ class SessionLimit:
         await self.cache.set(key, n)
         if n > self.limit:
             raise RuntimeError("over the limit")
-`, 'gdp.toml': '[rules.SessionLimit]\nfailures = "kept"\n'})
+`
+  const config = '[rules.SessionLimit]\nfailures = "kept"\n'
+  const dir = files({'s.py': source, 'gdp.toml': config})
   if (!TOOLS.python!()) return
-  const {rules} = await check([`${dir}/s.py`], {ms: 3000, propose: false})
-  modelLaws(rules[0]!.laws)
+  const result = await check([`${dir}/s.py`], {ms: 3000, propose: false})
+  expect(result.exit).toBe(0)
+  sampledProofs(result.rules[0]!.laws)
+  // The old expression must now be rejected by actual native evaluation, not
+  // pass because a symbolic map supplied zero for a missing source value.
+  const bad = files({'s.py': source.replace(increment, `${cell} == ${before} + 1`), 'gdp.toml': config})
+  const refused = await check([`${bad}/s.py`], {ms: 3000, propose: false})
+  expect(refused.exit).toBe(2)
+  const law = refused.rules[0]!.laws[0]!
+  expect(law).toMatchObject({verdict: 'not read', translation: 'error', kernelProven: true})
+  expect(law.translationChecks).toBeGreaterThan(0)
+  expect(law.translationWitness).toMatchObject({failed: true})
+  expect(law.cert).toBeUndefined()
 })
 
 // The environment (core/system.ts's inEnv): a `gdp: env` comment over the class, or env in gdp.toml, runs every call at
@@ -555,7 +597,7 @@ class Lock:
 }, 180_000)
 
 // Every constructor is a separate checked scope, including a constructor that breaks a stated law.
-;(TOOLS.java!() ? test : test.skip)('Java constructor alternatives all keep their class laws and replay receipts', async () => {
+;(TOOLS.java!() ? test : test.skip)('Java constructor alternatives keep sampled proofs and broken starts', async () => {
   const dir = files({'Counter.java': `// gdp: law n nonnegative: n >= 0
 public class Counter {
   private int n;
@@ -572,20 +614,23 @@ public class Counter {
     expect(r.checked).toContain('requests from the start')
     expect(r.laws.length).toBe(1)
   }
-  unchecked(result.rules.find(r => r.ctor === '()')!.laws[0]!, true)
-  unchecked(result.rules.find(r => r.ctor === '(boolean)')!.laws[0]!, false)
-  expect(result.exit).toBe(2)
+  // Each constructor's restored native journal has its own proof or initial-state counterexample.
+  sampledProof(result.rules.find(r => r.ctor === '()')!.laws[0]!)
+  const negative = result.rules.find(r => r.ctor === '(boolean)')!.laws[0]!
+  sampledBreak(negative)
+  expect(negative.run![0]).toContain('negative = true')
+  expect(result.exit).toBe(1)
   const printed = spawnSync(process.execPath, [new URL('./cli.ts', import.meta.url).pathname, 'check', `${dir}/Counter.java`, '--json', '--no-propose', '--ms', '3000'], {encoding: 'utf8'})
-  expect(printed.status).toBe(2)
+  expect(printed.status).toBe(1)
   const json = JSON.parse(printed.stdout) as {rules: {ctor?: string}[]}
   expect(new Set(json.rules.map(r => r.ctor))).toEqual(new Set(['()', '(boolean)']))
   writeFileSync(`${dir}/gdp.toml`, '[rules.Counter]\nctor = "()"\n')
   const selected = await check([`${dir}/Counter.java`], {ms: 3000, propose: false})
   expect(selected.rules.length).toBe(1)
-  modelLaws(selected.rules[0]!.laws)
-  expect(selected.exit).toBe(2)
+  sampledProofs(selected.rules[0]!.laws)
+  expect(selected.exit).toBe(0)
 })
-;(TOOLS.java!() ? test : test.skip)('constructor variants retain their scopes without source certificates', async () => {
+;(TOOLS.java!() ? test : test.skip)('constructor variants retain their scopes with sampled native journals', async () => {
   const dir = files({'Counter.java': `// gdp: law n stays zero: n == 0
 public class Counter {
   private int n;
@@ -596,8 +641,8 @@ public class Counter {
   const result = await check([`${dir}/Counter.java`], {ms: 3000, propose: false, cert: `${dir}/certs`})
   expect(result.rules.length).toBe(2)
   expect(new Set(result.rules.map(r => r.ctor))).toEqual(new Set(['()', '(boolean)']))
-  expect(result.exit).toBe(2)
-  for (const r of result.rules) modelLaws(r.laws)
+  expect(result.exit).toBe(0)
+  for (const r of result.rules) sampledProofs(r.laws, true)
 })
 ;(TOOLS.java!() ? test : test.skip)('a supported Java constructor never hides an unread constructor', async () => {
   const dir = files({'Counter.java': `// gdp: law n nonnegative: n >= 0
@@ -627,9 +672,11 @@ struct Meter {
   expect(result.rules.length).toBe(2)
   expect(new Set(result.rules.map(r => r.ctor))).toEqual(new Set(['()', '(negative: Bool)']))
   for (const r of result.rules) { expect(r.ok).toBe(true); expect(r.checked).toContain('requests from the start') }
-  unchecked(result.rules.find(r => r.ctor === '()')!.laws[0]!, true)
-  unchecked(result.rules.find(r => r.ctor === '(negative: Bool)')!.laws[0]!, false)
-  expect(result.exit).toBe(2)
+  sampledProof(result.rules.find(r => r.ctor === '()')!.laws[0]!)
+  const negative = result.rules.find(r => r.ctor === '(negative: Bool)')!.laws[0]!
+  sampledBreak(negative)
+  expect(negative.run![0]).toContain('negative = true')
+  expect(result.exit).toBe(1)
 })
 
 ;(TOOLS.swift!() ? test : test.skip)('a supported Swift initializer never hides a failable alternative or its law', async () => {
@@ -738,16 +785,50 @@ class Counter:
 `})
   const {rules, exit} = await check([`${dir}/fate.py`], {ms: 5000, propose: false})
   expect(rules.map(r => [r.entry, r.laws.map(l => [l.name, l.verdict])])).toEqual([
-    ['Fate', [['modal only after tries strikes', 'unknown'], ['one strike per VM', 'unknown']]], ['Counter', [['at most cap', 'unknown']]]])
-  for (const r of rules) modelLaws(r.laws)
-  expect(exit).toBe(2)
+    ['Fate', [['modal only after tries strikes', 'proven'], ['one strike per VM', 'proven']]], ['Counter', [['at most cap', 'proven']]]])
+  // Typed native set snapshots admit both scalar and membership laws, with real checks.
+  sampledProofs(rules[0]!.laws)
+  sampledProof(rules[1]!.laws[0]!)
+  expect(exit).toBe(0)
   // (the strike charged whatever VM: the law about distinct VMs broken, with its run)
   writeFileSync(`${dir}/fate.py`, readAdv(`${dir}/fate.py`, 'utf8').replace('        if vm in self.avoid:\n            return\n', ''))
   const b = await check([`${dir}/fate.py`], {ms: 5000, propose: false})
   const law = b.rules[0]!.laws.find(l => l.name === 'one strike per VM')!
-  unchecked(law, false)
-  expect(b.exit).toBe(2)
+  sampledBreak(law)
+  expect(law.run!.at(-1)).toContain('failed(')
+  expect(b.exit).toBe(1)
 }, 180_000)
+
+;(TOOLS.python!() ? test : test.skip)('Python set laws refuse mixed Boolean and integer key semantics', async () => {
+  // A constant positive key keeps the machine supported; an unconstrained int would be refused first.
+  const source = `class IntSet:
+    # gdp: law Integer membership is observed: 1 not in members
+    def __init__(self):
+        self.members: set[int] = set()
+
+    def add(self) -> None:
+        self.members.add(1)
+`
+  const dir = files({'sets.py': source})
+  const options = {ms: 5000, propose: false, check: {runs: 4, depth: 2, states: 8}}
+  const integer = await check([`${dir}/sets.py`], options)
+  expect(integer.rules[0]!.ok).toBe(true)
+  expect(integer.rules[0]!.refusals).toEqual([])
+  sampledBreak(integer.rules[0]!.laws[0]!)
+  expect(integer.exit).toBe(1)
+  writeFileSync(`${dir}/sets.py`, source.replace('Integer membership is observed: 1 not in members', 'Boolean membership is not an integer key: true not in members'))
+  const result = await check([`${dir}/sets.py`], options)
+  const rule = result.rules.find(r => r.entry === 'IntSet')!
+  expect(rule.ok).toBe(true)
+  expect(rule.refusals).toEqual([])
+  const law = rule.laws.find(l => l.name === 'Boolean membership is not an integer key')!
+  expect(law.verdict).toBe('not read')
+  expect(law.why).toBe('a cond where a number is read')
+  expect(law.cert).toBeUndefined()
+  expect(law.run).toBeUndefined()
+  expect(law.translationChecks).toBeUndefined()
+  expect(result.exit).toBe(2)
+}, 30000)
 
 // A law about an argument the code ignores (the bug is that it does): the argument kept in the rule, the law broken.
 ;(TOOLS.python!() ? test : test.skip)('the CLI on a law reading an argument the code ignores: broken, with its run', async () => {
@@ -761,12 +842,42 @@ class Waits:
         self.fails += 1
 `})
   const {rules, exit} = await check([`${dir}/waits.py`], {ms: 5000, propose: false})
-  unchecked(rules[0]!.laws[0]!, false)
-  expect(exit).toBe(2)
+  // The restored journal admits this sampled break; this frontend exposes the run but no separate replay receipt.
+  sampledBreak(rules[0]!.laws[0]!)
+  expect(rules[0]!.laws[0]!.run!.at(-1)).toContain('start_failed=false')
+  expect(exit).toBe(1)
 }, 180_000)
 
 // from = "any": a law proven only with an invariant the search finds holds from the start, not from every state the laws
 // allow; stated beside it, the invariant makes the two one inductive set, proven from any state.
+test('a sampled but unknown TypeScript invariant fails the CLI closed', async () => {
+  const source = `// gdp: law b within 3: b <= 3
+export class Mirror {
+  a = 0;
+  b = 0;
+  hit(): void { if (this.a < 3) this.a += 1; this.b = this.a; }
+}
+`
+  const dir = files({'mirror.ts': source}), target = `${dir}/mirror.ts`
+  const result = await check([target], {ms: 5000, propose: false, from: 'any'})
+  expect(result.rules[0]!.laws).toHaveLength(1)
+  const law = result.rules[0]!.laws[0]!
+  expect(law).toMatchObject({kind: 'law', verdict: 'unknown', translation: 'sampled'})
+  expect(law.translationChecks).toBeGreaterThan(0)
+  expect(law.run).toBeUndefined()
+  expect(law.replayed).toBeUndefined()
+  expect(law.cert).toBeUndefined()
+  expect(result.exit).toBe(2)
+  const printed = spawnSync(process.execPath, [new URL('./cli.ts', import.meta.url).pathname, 'check', target, '--from', 'any', '--json', '--no-propose', '--ms', '5000'], {encoding: 'utf8'})
+  expect(printed.status).toBe(2)
+  expect(JSON.parse(printed.stdout).exit).toBe(2)
+  // Stating the required invariant closes the proof, rather than forcing every check to fail.
+  writeFileSync(target, source.replace('export class', '// gdp: law a within 3: a <= 3\nexport class'))
+  const complete = await check([target], {ms: 5000, propose: false, from: 'any'})
+  sampledProofs(complete.rules[0]!.laws)
+  expect(complete.exit).toBe(0)
+}, 180_000)
+
 const mirrorCode = (helper: boolean) => `
 class Mirror:
     # gdp: law b within 3: b <= 3
@@ -785,16 +896,22 @@ ${helper ? '    # gdp: law a within 3: a <= 3\n' : ''}
   const a = await check([`${dir}/mirror.py`], {ms: 5000, propose: false})
   // (true from the start, not inductive alone: unknown, the law it needs said)
   expect(a.rules[0]!.laws.map(l => l.verdict)).toEqual(['unknown'])
+  // An unknown from=any law must still cause the CLI to fail closed.
   expect(a.exit).toBe(2)
-  unchecked(a.rules[0]!.laws[0]!, true)
+  // The reachable proof has native samples, but is not an any-state proof.
+  expect(a.rules[0]!.laws[0]).toMatchObject({verdict: 'unknown', translation: 'sampled'})
+  expect(a.rules[0]!.laws[0]!.translationChecks).toBeGreaterThan(0)
+  expect(a.rules[0]!.laws[0]!.run).toBeUndefined()
+  expect(a.rules[0]!.laws[0]!.replayed).toBeUndefined()
+  expect(a.rules[0]!.laws[0]!.cert).toBeUndefined()
   const reach = await check([`${dir}/mirror.py`], {ms: 5000, propose: false, from: 'reachable'})
-  modelLaws(reach.rules[0]!.laws)
-  expect(reach.exit).toBe(2)
+  sampledProofs(reach.rules[0]!.laws)
+  expect(reach.exit).toBe(0)
   writeFileSync(`${dir}/mirror.py`, mirrorCode(true))
   const b = await check([`${dir}/mirror.py`], {ms: 5000, propose: false})
-  modelLaws(b.rules[0]!.laws)
-  expect(b.exit).toBe(2)
-  expect(b.rules[0]!.laws.every(l => l.from === undefined)).toBe(true)
+  sampledProofs(b.rules[0]!.laws)
+  expect(b.exit).toBe(0)
+  expect(b.rules[0]!.laws.every(l => l.from === 'any')).toBe(true)
 }, 180_000)
 
 // Candidate verdicts cannot mask stated-law precedence, even when target order is reversed.
@@ -909,9 +1026,10 @@ class Spin:
 `})
   const {rules, exit} = await check([`${dir}/m.py`], {ms: 5000, propose: false})
   const v = Object.fromEntries(rules.flatMap(r => r.laws.map(l => [l.name, [r.entry, l.verdict]])))
-  expect(v['nothing but health answers without the token']).toEqual(['Gate', 'unknown'])
-  expect(v['a made tree was asked for']).toEqual(['Store', 'unknown'])
-  for (const r of rules.filter(r => ['Gate', 'Store'].includes(r.entry!))) modelLaws(r.laws)
+  expect(v['nothing but health answers without the token']).toEqual(['Gate', 'proven'])
+  sampledProof(rules.find(r => r.entry === 'Gate')!.laws[0]!)
+  expect(v['a made tree was asked for']).toEqual(['Store', 'proven'])
+  sampledProofs(rules.find(r => r.entry === 'Store')!.laws)
   expect(v['spins stop']![1]).toBe('not read')
   const stated = lawsIn(readAdv(`${dir}/m.py`, 'utf8'), 'm.py').map(l => l.where), told = new Set(rules.flatMap(r => r.laws.map(l => l.where)))
   expect(stated.filter(w => !told.has(w))).toEqual([])
@@ -983,7 +1101,7 @@ class Tries:
 `})
   const {rules} = await check([`${dir}/t.py`], {ms: 5000, propose: false})
   expect(rules[0]!.ok).toBe(true)
-  modelLaws(rules[0]!.laws)
+  sampledProof(rules[0]!.laws[0]!)
 }, 180_000)
 
 // What the code names, a law names the same: a field named failed (the keyword yields to it), a module's constant, a
@@ -1025,9 +1143,13 @@ class Pending:
 `, 'gdp.toml': 'from = "any"\n'})
   const {rules} = await check([`${dir}/n.py`], {ms: 5000, propose: false})
   const v = Object.fromEntries(rules.flatMap(r => r.laws.map(l => [l.name, [r.entry, l.verdict]])))
-  expect(v['every start boat made no VM for is given back']).toEqual(['Creation', 'unknown'])
-  expect(v['at most LIMIT asks']).toEqual(['Creation', 'unknown'])
-  modelLaws(rules.find(r => r.entry === 'Creation')!.laws)
+  expect(v['every start boat made no VM for is given back']).toEqual(['Creation', 'proven'])
+  expect(v['at most LIMIT asks']).toEqual(['Creation', 'proven'])
+  const asks = rules.find(r => r.entry === 'Creation')!.laws.find(l => l.name === 'at most LIMIT asks')!
+  sampledProof(asks)
+  // The source's numeric failed field must shadow the Boolean exception pseudo-value.
+  const refund = rules.find(r => r.entry === 'Creation')!.laws.find(l => l.name === 'every start boat made no VM for is given back')!
+  sampledProof(refund)
   // (a sum of a map of integers: its positive parts less its negative parts; from any state it needs the laws about them)
   expect(v['the need is the pending sum']![1]).not.toBe('not read')
 }, 180_000)
@@ -1157,27 +1279,38 @@ def hit(x: int) -> int:
 `, 'gdp.toml': 'from = "any"\n[rules.budgets]\n'})
   const {rules} = await check([`${dir}/s.py`], {ms: 8000, propose: false})
   const v = Object.fromEntries(rules.flatMap(r => r.laws.map(l => [l.name, [r.entry, l.verdict]])))
-  expect(v['a demand keeps a VM no longer than the idle time']).toEqual(['release_ttl', 'unknown'])
-  expect(v['a share of a count never exceeds the count']).toEqual(['ceiling', 'unknown'])
-  expect(v['a warm lease never takes a VM about to stop']).toEqual(['Entry', 'unknown'])
-  expect(v["a batch's budget is within the starts left"]).toEqual(['budget', 'unknown'])
-  expect(v['a step grows by a quarter of the pool at most']).toEqual(['Grow', 'unknown'])
-  expect(v['finished at most once']).toEqual(['Item', 'unknown'])
-  for (const name of ['release_ttl', 'ceiling', 'Entry', 'budget', 'Grow']) modelLaws(rules.find(r => r.entry === name)!.laws)
-  unchecked(rules.find(r => r.entry === 'Item')!.laws.find(l => l.name === 'finished at most once')!, true)
+  expect(v['a demand keeps a VM no longer than the idle time']).toEqual(['release_ttl', 'proven'])
+  sampledProof(rules.find(r => r.entry === 'release_ttl')!.laws[0]!)
+  expect(v['a share of a count never exceeds the count']).toEqual(['ceiling', 'proven'])
+  expect(v['a warm lease never takes a VM about to stop']).toEqual(['Entry', 'proven'])
+  expect(v["a batch's budget is within the starts left"]).toEqual(['budget', 'proven'])
+  expect(v['a step grows by a quarter of the pool at most']).toEqual(['Grow', 'proven'])
+  expect(v['finished at most once']).toEqual(['Item', 'proven'])
+  // Real native observations admit the Entry clock alongside the scalar laws.
+  for (const name of ['release_ttl', 'ceiling', 'budget', 'Grow', 'Entry']) sampledProofs(rules.find(r => r.entry === name)!.laws)
+  sampledProof(rules.find(r => r.entry === 'Item')!.laws.find(l => l.name === 'finished at most once')!)
   expect(v['taken at most once more than lost']).toEqual(['Item', 'unknown'])
-  expect(v['at most one hold a call']).toEqual(['Holder', 'unknown'])
-  modelLaws(rules.find(r => r.entry === 'Holder')!.laws)
+  const taken = rules.find(r => r.entry === 'Item')!.laws.find(l => l.name === 'taken at most once more than lost')!
+  expect(taken).toMatchObject({verdict: 'unknown', translation: 'sampled'})
+  expect(taken.translationChecks).toBeGreaterThan(0)
+  expect(taken.why).toContain('not inductive')
+  expect(taken.run).toBeUndefined()
+  expect(taken.replayed).toBeUndefined()
+  expect(taken.cert).toBeUndefined()
+  expect(v['at most one hold a call']).toEqual(['Holder', 'proven'])
+  sampledProofs(rules.find(r => r.entry === 'Holder')!.laws)
   expect(rules.some(r => r.entry === 'budgets')).toBe(false)
   // (a sum of integers after a step: from the start, the search finds the sums' laws; from any state it needs them)
   const reach = await check([`${dir}/s.py`], {ms: 8000, propose: false, from: 'reachable', entry: 'Pending'})
-  modelLaws(reach.rules[0]!.laws)
+  sampledProofs(reach.rules[0]!.laws)
+  // Other entries were not selected; their source laws remain explicitly not read.
   expect(reach.exit).toBe(2)
 }, 300_000)
 
 // Every refusal that suggests a fix names one that works: the fix it prints applied as it says (its gdp.toml form, at
 // the top and under the rule, and its comment on the line it names) and the check read again: the rule read and its
-// law proven. A call of other code whose value is read and whose type is declared nowhere (answers, gdp: answer), and
+// source verdict checked: sampled proof where supported, unchecked or a translation error where not. A call of other
+// code whose value is read and whose type is declared nowhere (answers, gdp: answer), and
 // one given the rule's state (skip, gdp: skip), in each language that says so.
 const PRICED = (lang: string): Record<string, string> => {
   const law = (c: string, e: string) => `${c} gdp: law a counted hit stays within the limit: ${e}`
@@ -1309,7 +1442,7 @@ func (l *Limiter) Hit(cost int) bool {
 const TARGET: Record<string, string> = {python: 'limiter.py', ruby: 'limiter.rb', elixir: 'limiter.ex', java: 'demo/Limiter.java', rust: '.', c: 'limiter.c', go: 'p'}
 const SAYS = /state (?:it|what it returns):? \(?(answers|skip): (\{[^}]*\}|\[[^\]]*\]), or a `(gdp: [^`]+)` comment on its line/
 for (const lang of Object.keys(TARGET)) {
-  (TOOLS[lang]!() ? test : test.skip)(`${lang}: the fix a refusal suggests, applied as it says, is read (gdp.toml at the top, under the rule, and the comment)`, async () => {
+  (TOOLS[lang]!() ? test : test.skip)(`${lang}: the suggested refusal fix is read, with its honest source verdict (top-level, rule, comment)`, async () => {
     const o = {ms: 5000, propose: false, check: {runs: 30, depth: 6, states: 60}}
     const at = (d: string) => `${d}/${TARGET[lang]}`
     const d0 = files(PRICED(lang))
@@ -1331,7 +1464,12 @@ for (const lang of Object.keys(TARGET)) {
       const d = files({...PRICED(lang), ...fix})
       const {rules} = await check([at(d)], o)
       if (!rules[0]!.ok) throw new Error(`${how}: still refused: ${JSON.stringify(rules[0]!.refusals)}`)
-      modelLaws(rules[0]!.laws)
+      if (lang === 'c' || lang === 'go') {
+        // Native interpretation cannot yet bind the receiver named l.
+        modelLaws(rules[0]!.laws)
+      } else {
+        sampledProofs(rules[0]!.laws)
+      }
     }
   }, 600_000)
 }
@@ -1359,7 +1497,7 @@ ${body}
   expect(r1[0]!.ok).toBe(false)
   expect(r1[0]!.refusals.map(r => `${r.where}: ${r.what}`).join('; ')).toMatch(/Limiter\.kt:10:\d+: repeat\(cost\) \{ used \+= 1 \}: a loop \(repeat\)/)
   const {rules: r2} = await check([`${kt('        used += cost')}/Limiter.kt`], o)
-  modelLaws(r2[0]!.laws)
+  sampledProofs(r2[0]!.laws)
 }, 600_000)
 
 // Code across files as it ships: a TypeScript class whose base is in a file it imports (read beside it), and a Python
@@ -1374,6 +1512,50 @@ test('a TypeScript base class in a relative import, and Python\'s super(C, self)
   const py = files({'counter.py': `class Base:\n    def __init__(self, cap: int) -> None:\n        self.cap = cap\n        self.n = 0\n\n\n# gdp: law it never passes its cap: cap < 0 or n <= cap\nclass Counter(Base):\n    def __init__(self, cap: int) -> None:\n        super(Counter, self).__init__(cap)\n\n    def hit(self) -> None:\n        if self.n < self.cap:\n            self.n += 1\n`})
   const p = await check([`${py}/counter.py`], {ms: 5000, propose: false, entry: 'Counter'})
   expect(p.rules[0]!.ok).toBe(true)
-  modelLaws(p.rules[0]!.laws)
-  expect(p.exit).toBe(2)
+  sampledProof(p.rules[0]!.laws[0]!)
+  expect(p.exit).toBe(0)
 }, 120_000)
+
+test('gdp-wired conform checks a JSONL trace against an extracted TypeScript rule (exit 0 on ok, 1 on mismatch, 2 on parse error)', async () => {
+  const {main} = await import('./cli.ts')
+  const d = files({
+    'bucket.ts': `export class Bucket {
+  used = 0
+  constructor(readonly cap: number) {}
+  take(n: number): boolean {
+    if (n < 0 || this.used + n > this.cap) return false
+    this.used += n
+    return true
+  }
+}
+`,
+    'ok.jsonl': [
+      JSON.stringify({params: {cap: 10}}),
+      JSON.stringify({input: {method: 'take', n: 4}, state: {used: 4, take_result: true}}),
+      JSON.stringify({input: {method: 'take', n: 7}, state: {used: 4, take_result: false}}),
+      JSON.stringify({input: {method: 'take', n: 6}, state: {used: 10, take_result: true}}),
+    ].join('\n'),
+    'bad.jsonl': [
+      JSON.stringify({params: {cap: 10}}),
+      JSON.stringify({input: {method: 'take', n: 4}, state: {used: 4}}),
+      JSON.stringify({input: {method: 'take', n: 7}, state: {used: 11}}),
+    ].join('\n'),
+    'malformed.jsonl': '{not valid json',
+  })
+  const runCli = async (argv: string[]) => {
+    const chunks: string[] = [], orig = process.stdout.write.bind(process.stdout)
+    process.stdout.write = ((s: string | Uint8Array) => { chunks.push(String(s)); return true }) as typeof process.stdout.write
+    try { const code = await main(argv); return {code, out: chunks.join('')} } finally { process.stdout.write = orig }
+  }
+  const rOk = await runCli(['conform', `${d}/bucket.ts`, '--trace', `${d}/ok.jsonl`, '--json'])
+  expect(rOk.code, rOk.out).toBe(0)
+  expect(JSON.parse(rOk.out)).toMatchObject({ok: true, steps: 3, finalState: {used: 10}})
+
+  const rBad = await runCli(['conform', `${d}/bucket.ts`, '--trace', `${d}/bad.jsonl`, '--json'])
+  expect(rBad.code, rBad.out).toBe(1)
+  expect(JSON.parse(rBad.out)).toMatchObject({ok: false, failure: {step: 2, line: 3, kind: 'mismatch', field: 'used', expected: 11, actual: 4}})
+
+  const rParse = await runCli(['conform', `${d}/bucket.ts`, '--trace', `${d}/malformed.jsonl`])
+  expect(rParse.code).toBe(2)
+  expect(rParse.out).toContain('FAIL (parse)')
+}, 60_000)

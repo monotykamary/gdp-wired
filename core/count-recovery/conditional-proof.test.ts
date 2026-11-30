@@ -1,4 +1,7 @@
-import {expect, test} from 'bun:test'
+import {expect, spyOn, test} from 'bun:test'
+import {BudgetExpired,workLedger} from '../work-admission.ts'
+import {searchNow} from '../wall.ts'
+import * as cache from './conditional-check-cache.ts'
 import {type C, ite, n, not, x} from '../machine.ts'
 import {type Lin, type Step, add, k, scale, sub, v} from '../solver.ts'
 import {type Goal, type LemmaCut, type Path, type Tree, canon, check, checkGoalLemmas, leafConstraintsReusing as rowsAt, lemmaPath} from '../../kernel/kernel.ts'
@@ -276,7 +279,7 @@ test('retarget cache distinguishes slice vectors and never covers missing hypoth
   expect(conditionalProofStats().retargetHits-before.retargetHits).toBe(0)
   const missing:Goal={...f.goal,hyps:[f.goal.hyps[0]!,f.goal.hyps[2]!]}
   expect(transportConditionalProof(f.goal,missing,f.tree,f.scope,f.scope,until())).toBeUndefined()
-  expect(transportConditionalProof(f.goal,f.goal,f.tree,f.scope,f.scope,performance.now()-1)).toBeUndefined()
+  expect(transportConditionalProof(f.goal,f.goal,f.tree,f.scope,f.scope,searchNow()-1)).toBeUndefined()
 })
 
 test('retarget cache does not alias equal slice vectors with different source content', () => {
@@ -302,9 +305,21 @@ test('warm pre-check caches do not replace final kernel verification', () => {
 })
 
 test('expired absolute wall deadlines never produce certificates', () => {
-  const f = fixture(false), expired = performance.now() - 1
+  const f = fixture(false), expired = searchNow() - 1
   expect(transportConditionalProof(f.goal, f.goal, f.tree, f.scope, f.scope, expired)).toBeUndefined()
   expect(collectConditionalCertificate(f.goal, f.tree, expired)).toBeUndefined()
   expect(transportConditionalProof(f.goal, f.goal, f.tree, f.scope, f.scope, NaN)).toBeUndefined()
   expect(collectConditionalCertificate(f.goal, f.tree, NaN)).toBeUndefined()
+})
+for(const phase of ['transport','collect'] as const)test('opt-in '+phase+' preserves thrown budget errors without changing legacy catches',()=>{
+ const f=fixture(false),stop=new BudgetExpired('external transport cancellation')
+ const intercepted=spyOn(cache,'targetIndex').mockImplementation(()=>{throw stop})
+ const invoke=(options?:{rethrowBudgetExpired?:boolean})=>phase==='transport'
+  ?transportConditionalProof(f.goal,f.goal,f.tree,f.scope,f.scope,until(),options)
+  :collectConditionalCertificate(f.goal,f.tree,until(),options)
+ try{
+  expect(invoke()).toBeUndefined()
+  let caught:unknown;try{invoke({rethrowBudgetExpired:true})}catch(error){caught=error}
+  expect(caught).toBe(stop);expect(workLedger.capacityRefusal(caught)).toBeUndefined()
+ }finally{intercepted.mockRestore()}
 })

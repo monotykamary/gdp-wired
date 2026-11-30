@@ -1,3 +1,8 @@
+import {retainFrom} from './proof-output.ts'
+import {searchNow as countedSearchNow, WallExpired, checkWorkEndpoint} from './wall.ts'
+import {inWorkScope} from '../kernel/prove.ts'
+import {type SearchContext, type SearchTermination, completedSearch, completedSourceRefusal, searchContext, stoppedSearch} from './search-termination.ts'
+import {WatchdogExpired, checkWatchdog, withSearchWatchdog} from './search-watchdog.ts'
 // Invariants nobody wrote: a law that holds but isn't inductive, proven with laws the search finds. Nothing here is
 // trusted; what it finds is proven by the kernel with the rule's own laws, as laws of the same rule.
 //   - runs: random runs from the start (params and requests by their kinds, the assumption met) give reachable states,
@@ -32,17 +37,20 @@
 //     rules it out (and the most of those seen) is added; a chosen candidate that nothing supports, or that makes a proof slow, is dropped; the set proven as a whole
 //     is the answer, after each chosen candidate the proof doesn't need is taken out again
 import {quietly} from './cyclic.ts'
+import {observeCubeTest} from './meter.ts'
+import {withEvaluationAdmission} from './evaluation-admission.ts'
 import {bitIntersection, bitIntersects} from './bitsets.ts'
 import {samplePredicates, sampleStateText} from './sample-cache.ts'
 import {sampleStep} from './sample-step.ts'
-import {type C, type E, type Fn, type Law, type Machine, type Rand, type Request, type State, all, any, atMost, carriedView, compileC, compileE, cpair, fastStep, divisorsIn, evalC, evalE, get, interpret, machineTerms, fnValue, modName, n, not, partsOf as tupleOf, plus, same, seeded, times, walk, withArithmetic, x} from './machine.ts'
-import {type StepLaw, type Verdict, type proveRule, bool, refuteModelByRuns, verdictOf} from './dsl.ts'
+import {type C, type E, type Fn, type Law, type Machine, type Rand, type Request, type State, all, any, atMost, carriedView, compileC, compileE, cpair, fastStep, divisorsIn, evalC, evalE, get, hasFinite, interpret, machineTerms, fnValue, modName, n, not, partsOf as tupleOf, plus, same, seeded, times, walk, withArithmetic, x} from './machine.ts'
+import {type StepLaw, type Verdict, type proveRule, bool, refuteModelByRuns, refusedSumCover, replayVerifiedRefutation, verdictOf} from './dsl.ts'
 import {allowed, keysOf, linKey, watch} from './watch.ts'
-import {clock, counted, fullWork, decideLaw, decideNote, machineKey, memoHits, withStrict, fullRate, grow, keyValue, lawInstances, proveLaw, proveLaws, proveSetFast, proveStepLaws, stepLawInstances, usedHyps, withDeadline, withModels, withTrees, withWall, withWork} from '../kernel/prove.ts'
+import {type WorkAmount} from './work-amount.ts'
+import {BudgetExpired, checkBudget, clock, counted, fullWork, searchWork, decideLaw, decideNote, machineKey, memoHits, withBudget, withStrict, fullRate, grow, keyValue, lawInstances, proveLaw, proveLaws, proveSetFast, proveStepLaws, stepLawInstances, usedHyps, withDeadline, withModels, withTrees, withWall, withSearchWork} from '../kernel/prove.ts'
 import {type Goal, type Instances, assumed, eachParts, obligations, plainOf, stepLawObligations, substC, tuple, tupleParts} from '../kernel/kernel.ts'
 import {env, gcd, work} from './solver.ts'
 import {bgcd} from './q.ts'
-import {showC, showE} from './exists.ts'
+import {holdsAt as holdsAtSmall, selectorReads, showC, showE} from './exists.ts'
 import {REFUTED, type Refuted, growCdcl} from '../kernel/cdcl.ts'
 import {eprMeter, withEprCap} from '../kernel/epr.ts'
 import {type EverystateHook, falsifyMachineWithEverystate, sampleStatesWithEverystate} from './tla.ts'
@@ -58,7 +66,11 @@ type Env = Record<string, number>
 // `timed` times every budget, as before (`ms` the search's, `runsMs` the runs', 500 ms), for a benchmark under a
 // wall-clock limit (compare/chc/solve.ts); else `runsMs`, given, times the runs alone; else everything is counted.
 export type InferOptions = {
-  ms?: number // the whole search's budget, counted, and its wall time, a stop (20 s)
+  watchdogMs?: number // separate opt-in real safety bound
+  /** Legacy counted-millisecond compatibility budget. Mutually exclusive with work. */
+  ms?: number
+  /** Exact full-work units, never a millisecond conversion. */
+  work?: number | WorkAmount
   runs?: number // the random runs: at least this many requests tried, and on until the samples are full (16,000; trials at most that many, or 3,000)
   runsMs?: number // the random runs by wall time instead (500 ms where `timed`)
   timed?: boolean // every budget by wall time: `ms` the search's, `runsMs` the runs'
@@ -73,13 +85,16 @@ export type InferOptions = {
   join?: number // the join's share of what is left of the search after the candidates (0.6)
   cubes?: number // the engine's minimal ∀ cubes of at most this many literals alone, as found laws, nothing proven (core/counts.ts's)
   rows?: {params: Record<string, number>, st: State}[] // more reachable states the engine's cubes are read off, beside its small instance's (core/counts.ts's)
-  wall?: number // the wall stop at this performance.now() in place of `ms` past the start: a caller's own end, so a slow machine reads the same counted budget, later (core/counts.ts's)
+  wall?: number // the wall stop at this countedSearchNow() in place of `ms` past the start: a caller's own end, so a slow machine reads the same counted budget, later (core/counts.ts's)
   everystate?: EverystateHook // optional untrusted everystate checker for replay-verified falsification and deep/symmetry-reduced state sampling
+  refuteLaws?: Law[] // caller laws checked during small-instance BFS for replay-verified early refutation
+  refute?: (cand: {law: Law, params: Record<string, number>, state: State, before?: State, trace: Request[]}) => Verdict | undefined
 }
 // What was found: each law as a Law (pass it with the rule's laws), how it reads, and for a rule, the builder call
 // that states it (`r.law(...)`), to paste.
 export type Found = {law: Law, text: string, source?: string}
-export type Inferred = Verdict & {found: Found[], stats: {samples: number, candidates: number, alive: number, proofs: number, ms: number, stopped: boolean}}
+export type Inferred = Verdict & {found: Found[], stats: {samples: number, candidates: number, alive: number, proofs: number, ms: number, work: number, stopped: boolean, termination?: SearchTermination}}
+type InferenceObservation = {snapshot?: () => Inferred['stats'], last?: Inferred['stats'], context?: () => SearchContext, lastContext?: SearchContext, completed?: Inferred}
 
 // An atom: a value the forms read, the naturals it is made of with their signs (an integer is pos − neg); a cell atom
 // is a map's cell at the law's key (its parts are maps).
@@ -100,6 +115,23 @@ type Guard = {atom: number, value: number, hi?: number} | {keyNot: number}
 type At = {atom: number, value: number, hi?: number}
 // a value outside a guard's (or a control value's) values
 const off = (g: At, v: number) => v < g.value || v > (g.hi ?? g.value)
+// A shape's value at each of the first N rows, Σ c·v summed in the shape's order from 0, into `col`; the largest of them
+// (-Infinity of none). A function of its own: inferLawsSearchIn's body is too long for the optimizing compilers, and
+// this loop over every shape and row is the candidates' cost.
+function shapeColumn(coef: [number, number][], vals: Float64Array[], N: number, col: Float64Array): number {
+  const n = coef.length, c0 = n ? coef[0]![1] : 0, v0 = n ? vals[coef[0]![0]] : undefined, c1 = n > 1 ? coef[1]![1] : 0, v1 = n > 1 ? vals[coef[1]![0]] : undefined
+  let d = -Infinity
+  for (let j = 0; j < N; j++) {
+    observeCubeTest()
+    let s = 0
+    if (n) s += c0 * v0![j]!
+    if (n > 1) s += c1 * v1![j]!
+    for (let q = 2; q < n; q++) { const t = coef[q]!; s += t[1] * vals[t[0]]![j]! }
+    col[j] = s
+    d = Math.max(d, s)
+  }
+  return d
+}
 type Lit = {at: At} | {lin: {coef: [number, number][], d: number}}
 type Form = {coef: [number, number][], d: number, cells: boolean, view?: number, guard?: Guard, also?: At[], when?: {coef: [number, number][], d: number}, unreachable?: At, never?: At[], nevers?: At[][], cube?: Lit[], mod?: {k: number, r: number}, cong?: {mod: number, rest: number}, size: number}
 
@@ -195,7 +227,7 @@ type Pairing = {n: number, c: number, frame: C}
 // A place may leave parts of a relation's tuple free (`proj`, its parts' view keys, -1 where free): its cell is 1 where
 // some tuple of the relation agrees at the parts the keys hold (the relation projected), and its law reads the free
 // parts as keys of its own (`free`, beside the view's), so only "it holds" is a literal of it (a cube's at 1: ∀ again).
-type Proj = {mp: string, n: number, at: number[], free: string[]}
+type Proj = {mp: string, n: number, at: number[], free: string[], bounds?: C[]}
 type View = {vars: string[], names: string[], places: E[], covers: number[][], frame: C, need: number, rowsOf: (params: Env, st: State, full?: boolean) => Env[], atoms: number[], rows: Env[], printable: boolean, proj?: (Proj | undefined)[], defs?: (E | undefined)[]}
 // (a view's keys that are terms of the others (`defs`): its laws read the terms in their place, and quantify the rest)
 const defsOf = (v: View) => ({vars: Object.fromEntries(v.vars.flatMap((k, i) => (v.defs?.[i] ? [[k, v.defs[i]!]] : []))), maps: {}, flags: {}})
@@ -210,6 +242,7 @@ const few = (vals: number[]) => vals.length <= 4 && vals.every(x => x <= 8)
 // interpreted evaluations); the rest of the step the interpreter's. Its first steps are checked against the
 // interpreter's, and one that differs, or a domain past `most` tuples, leaves the interpreter's.
 export function domainStep(m: Machine, most = 20_000): ((params: Env, st: State, input: Request) => State | undefined) | undefined {
+  if (hasFinite(m)) return undefined // use the exact interpreter, never the speculative domain bound
   // (every write at every key, a relation's at its tuples and a plain map's at its keys, n 1; a write at one key as itself)
   const tupled = (mp: string) => (m.relations?.[mp]?.length ?? 0) > 1
   if (!Object.entries(m.step.maps ?? {}).some(([mp, w]) => 'each' in w && tupled(mp)) || m.history || m.leasts || m.inputMaps?.length || m.counts || m.fns) return undefined
@@ -299,7 +332,7 @@ export function domainStep(m: Machine, most = 20_000): ((params: Env, st: State,
     for (const r of each) {
       const far = r.names.map(() => D + 1)
       r.names.forEach((nm, i) => (env[nm] = far[i]!))
-      const fallback = r.f(env, st), cells = new Map<number, number>(), at = (xs: number[]) => { r.names.forEach((nm, i) => (env[nm] = xs[i]!)); const v = r.f(env, st); if (v !== fallback) cells.set(xs.slice(0, -1).reduceRight((b, a) => cpair(a, b), xs.at(-1)!), v) }
+      const fallback = r.f(env, st), cells = new Map<number, number>(), at = (xs: number[]) => { checkWorkEndpoint('inference relation tuple'); r.names.forEach((nm, i) => (env[nm] = xs[i]!)); const v = r.f(env, st); if (v !== fallback) cells.set(xs.slice(0, -1).reduceRight((b, a) => cpair(a, b), xs.at(-1)!), v) }
       // (the tuples it holds and those its pins allow, where its cells are 0 by default; else every tuple below D)
       const pins = fallback === 0 && !st.defaults?.[r.mp] && !m.maps?.[r.mp] ? pinsOf(r, env, st) : undefined
       if (r.n === 1) for (const k of st.maps[r.mp]?.keys() ?? []) if (k >= D) at([k])
@@ -674,11 +707,56 @@ function comparisons(m: Machine, laws: Law[], atoms: Atom[], coords: number[], m
 }
 
 export function inferLaws(target: AnyRule | Machine, laws: Law[], stepLaws: StepLaw[] = [], opts: InferOptions = {}): Inferred {
+  if (opts.work !== undefined && (opts.ms !== undefined || opts.wall !== undefined || opts.timed || opts.runsMs !== undefined)) throw new RangeError('choose an explicit work budget or a legacy ms/wall/timed budget, not both')
+  if (typeof opts.work === 'number' && (!Number.isFinite(opts.work) || opts.work < 0)) throw new RangeError('work budget must be finite and nonnegative')
   // Repeated rounds and minimization can ask the same root goal again. Keep only
   // completed trees for this search, keyed by exact hypotheses and prover modes.
-  return withTrees(() => quietly(() => withDeadline(clock() + (opts.wall === undefined ? opts.ms ?? 20000 : Math.max(0, opts.wall - performance.now())), () => inferLawsSearch(target, laws, stepLaws, opts))))
+  const started = fullWork(), observed: InferenceObservation = {}
+  let result: Inferred | undefined
+  const run = () => {
+    const enteredAt = countedSearchNow(), enteredWork = fullWork()
+    observed.snapshot = () => ({samples: 0, candidates: 0, alive: 0, proofs: 0, ms: Math.round(countedSearchNow() - enteredAt), work: Math.max(0, fullWork() - enteredWork), stopped: true})
+    try {
+    const out = withTrees(() => quietly(() => withDeadline(clock() + (opts.work === undefined ? (opts.wall === undefined ? opts.ms ?? 20000 : Math.max(0, opts.wall - countedSearchNow())) : Infinity), () => inferLawsSearch(target, laws, stepLaws, opts, observed))))
+    // A completed source refusal is terminal, but never proof authority or
+    // metadata to clean up. Preserve its exact object and refusal fields.
+    if (completedSourceRefusal(out)) return out
+    if (completedSearch(out)) {
+      const {termination: _statsTermination, ...stats} = out.stats
+      const {stopped: _stopped, termination: _termination, context: _context, ...completed} = out
+      void _statsTermination; void _stopped; void _termination; void _context
+      return retainFrom({...completed, stats: {...stats, stopped: false}}, [out])
+    }
+    return out.stats.termination ? stoppedSearch({...out, context: observed.context?.() ?? searchContext(out)}, out.stats.termination) : out
+    } catch (error) {
+      observed.last ??= observed.snapshot?.(); observed.lastContext ??= observed.context?.()
+      // A watchdog must not hide a rejected work admission while this work
+      // owner is still active. This check does not admit or execute new work.
+      if (error instanceof WatchdogExpired) checkBudget(error.termination.phase)
+      throw error
+    }
+  }
+  try { return withSearchWatchdog(opts.watchdogMs, () => result = opts.work === undefined ? run() : withBudget(opts.work, run)) }
+  catch (error) {
+    if (error instanceof WatchdogExpired) { checkBudget(error.termination.phase); checkWatchdog(error.termination.phase) }
+    else if (error instanceof BudgetExpired) checkWorkEndpoint(error.phase)
+    else throw error
+    if (error instanceof WatchdogExpired) {
+      if (completedSearch(result) || result?.stopped && result.termination) return result!
+      // Retained before final statistics/trace polls: those observations may
+      // throw before the outer result assignment ever receives the verdict.
+      if (observed.completed) return observed.completed
+    }
+    const termination: SearchTermination = error instanceof WatchdogExpired ? error.termination : {kind: 'work-exhausted', phase: error.phase, scope: 'search'}
+    return {...stoppedSearch({...result, ...opts.first, proven: false, checked: false, stuck: 'unknown', ...((observed.lastContext ?? observed.context?.()) ? {context: observed.lastContext ?? observed.context?.()} : {})}, termination), found: [], stats: {...(observed.last ?? result?.stats ?? {samples: 0, candidates: 0, alive: 0, proofs: 0, ms: 0, work: Math.max(0, fullWork() - started)}), stopped: true, termination}}
+  }
 }
-function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepLaw[] = [], opts: InferOptions = {}): Inferred {
+function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepLaw[], opts: InferOptions, observed: InferenceObservation): Inferred {
+  try { return withEvaluationAdmission(() => inferLawsSearchIn(target, laws, stepLaws, opts, observed)) }
+  catch (error) { observed.last = observed.snapshot?.(); observed.lastContext = observed.context?.(); throw error }
+}
+function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: StepLaw[], opts: InferOptions, observed: InferenceObservation): Inferred {
+  checkWorkEndpoint('inference entry')
   // (GDP_INFER_TRACE=2: each phase's progress too, to stderr)
   const stderrWrite = (line: string) => {
     const p = (globalThis as {process?: {stderr?: {write?: (s: string) => void}}}).process
@@ -686,13 +764,28 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     else console.error(line.replace(/\n$/, ''))
   }
   if (env.GDP_INFER_TRACE === '2' && !opts.progress) opts = {...opts, progress: (phase, info) => stderrWrite(`[infer ${phase}] ${JSON.stringify(info)}\n`)}
-  const t0 = performance.now(), ms = opts.ms ?? 20000, wallUntil = opts.wall ?? t0 + ms, rule = isRule(target) ? target.withSumsOf(laws, stepLaws) : undefined
+  const t0 = countedSearchNow(), work0 = fullWork(), ms = opts.work === undefined ? opts.ms ?? 20000 : Infinity, wallUntil = opts.work === undefined ? opts.wall ?? t0 + ms : Infinity
+  // Divisor declarations are mutable rule metadata. Keep a private copy even
+  // when withSumsOf would return the original rule: candidate search and returned
+  // remainder laws must not add arithmetic facts to the caller's next proof.
+  const baseRule = isRule(target) ? target.withDivisors() : undefined
+  const rule = baseRule?.withSumsOf(laws, stepLaws)
   // The clock the budgets read (counted milliseconds since the start, or wall time where `timed`), and the stop.
   const timed = !!opts.timed, w0 = work.n, used = {tries: 0, rows: 0, evals: 0, watched: 0, erows: 0, etries: 0}
-  const now = (): number => (timed ? performance.now() - t0
+  const now = (): number => (timed ? countedSearchNow() - t0
     : used.tries / inferRates.tries + used.rows / inferRates.rows + used.evals / inferRates.evals + used.watched / inferRates.watched + (work.n - w0) / inferRates.work)
-  let stopped = false
-  const stop = () => stopped || (stopped = performance.now() > wallUntil)
+  // searchNow's domain is captured with this endpoint, before nested counted
+  // proof calls can change it. Do not classify a stop from stats.ms or its text.
+  const stopDomain = inWorkScope() ? 'counted' : 'real'
+  let stopped = false, termination: SearchTermination | undefined
+  const stop = () => {
+    checkWorkEndpoint('inference poll')
+    if (!stopped && countedSearchNow() > wallUntil) {
+      stopped = true
+      termination = {kind: stopDomain === 'real' ? 'wall-deadline' : 'work-exhausted', phase: 'inference poll', scope: 'stage'}
+    }
+    return stopped
+  }
   // The engine's clock (the stage below, from the small instance on): counted as `now` is, with the EPR path's work
   // (kernel/epr.ts's eprMeter) and the views' rows beside it, so that every choice it makes by its budget (a BFS cut, the
   // filter, a goal's cap, a round's growth) is the same on any machine; the wall (`stop`, `until` past `ms`) only ends it.
@@ -700,22 +793,26 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
   // of what is left of `ms` once the join's count is taken at 0.3 a millisecond (the join's rates count its work
   // 2 to 14 times faster than a Modal container does it), so the engine ends within the wall on a container somewhat
   // slower than Modal's usual; past `eUntil` it stops as it would past the wall, at the same place on any machine.
-  let eS = {now: 0, epr: eprMeter.n, erows: 0, etries: 0, full: fullWork()}, eUntil = ms
-  const vnow = (): number => (timed ? now() : (used.etries - eS.etries) / inferRates.etries + (eprMeter.n - eS.epr) / inferRates.epr + (used.erows - eS.erows) / inferRates.erows + (fullWork() - eS.full) / inferRates.efull)
-  const meters = () => ({real: Math.round(performance.now() - t0), v: Math.round(vnow()), now: Math.round(now()), full: Math.round(fullWork()), epr: eprMeter.n - eS.epr, erows: used.erows, etries: used.etries, tries: used.tries, rows: used.rows, evals: used.evals, work: work.n - w0})
+  let eS = {now: 0, epr: eprMeter.n, erows: 0, etries: 0, full: searchWork()}, eUntil = ms
+  const vnow = (): number => (timed ? now() : (used.etries - eS.etries) / inferRates.etries + (eprMeter.n - eS.epr) / inferRates.epr + (used.erows - eS.erows) / inferRates.erows + (searchWork() - eS.full) / inferRates.efull)
+  const meters = () => ({real: Math.round(countedSearchNow() - t0), v: Math.round(vnow()), now: Math.round(now()), full: Math.round(fullWork()), epr: eprMeter.n - eS.epr, erows: used.erows, etries: used.etries, tries: used.tries, rows: used.rows, evals: used.evals, work: work.n - w0})
   const until = ms
-  let tp = performance.now(), cp = 0, wp = w0
+  let tp = countedSearchNow(), cp = 0, wp = w0
   const trace = (what: string, o: Record<string, number | string | boolean> = {}) => {
     if (!inferTrace) return
-    const t = performance.now(), c = now()
+    const t = countedSearchNow(), c = now()
     stderrWrite(`[infer] ${what} ${JSON.stringify({ms: Math.round(t - tp), counted: Math.round(c - cp), work: work.n - wp, ...used, ...o})}\n`)
     tp = t; cp = c; wp = work.n
   }
-  if (rule) { const ks = divisorsIn([...laws, ...stepLaws] as never); if (ks.size) rule.dividesBy(...ks) }
+  if (baseRule) { const ks = divisorsIn([...laws, ...stepLaws] as never); if (ks.size) { baseRule.dividesBy(...ks); if (rule && rule !== baseRule) rule.dividesBy(...ks) } }
   const m = rule ? rule.machine : target as Machine
   let proofs = 0
+  let sampleCount = () => 0, candidateCount = () => 0, aliveCount = () => 0
+  // Read actual partial counters while their owning clock scope is still live.
+  // Before an array exists its observed population is genuinely zero.
+  observed.snapshot = () => ({samples: sampleCount(), candidates: candidateCount(), alive: aliveCount(), proofs, ms: Math.round(countedSearchNow() - t0), work: Math.max(0, fullWork() - work0), stopped: true})
   // The rule (or machine) the kernel proves the candidates with: once a remainder is among them, one that declares
-  // div$k and mod$k for its divisors (rule.withDivisors leaves the caller's rule as it was until a found law needs them).
+  // div$k and mod$k for its divisors (all declarations stay on the private rule copy).
   // Only the laws proven read: a search none of whose chosen candidates is a remainder proves with the rule as it is.
   const byDivisors = new Map<string, {r?: AnyRule, m: Machine}>()
   const forLaws = (ls: Law[]): {r?: AnyRule, m: Machine} => {
@@ -736,12 +833,29 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     const model = normalized?.machine ?? mm
     const given = normalized ? [...normalized.kindLaws().filter(k => !ls.some(l => l.name === k.name)), ...ls] : ls
     const out = stepLaws.length ? proveStepLaws(model, given, stepLaws) : (fast ? proveSetFast : proveLaws)(model, given)
-    return verdictOf(out)
+    const verdict = verdictOf(out)
+    // Engine callbacks can observe a completed whole family before enumProof
+    // or last receives it. Retain only a proof of EVERY caller law, with the
+    // exact additional laws it used; a proved candidate alone is not success.
+    if (verdict.proven && verdict.checked && laws.every(law => ls.includes(law)))
+      observed.completed = retainFrom({...verdict, found: ls.filter(law => !laws.includes(law)).map(law => ({law, text: law.name})), stats: completedStats(sampleCount(), candidateCount(), aliveCount())}, [verdict], {kind: 'inference', original: m, laws})
+    return verdict
   }
-  const stats = (samples: number, candidates: number, alive: number) => ({samples, candidates, alive, proofs, ms: Math.round(performance.now() - t0), stopped: stop()})
+  const completedStats = (samples: number, candidates: number, alive: number): Inferred['stats'] =>
+    ({samples, candidates, alive, proofs, ms: Math.round(countedSearchNow() - t0), work: Math.max(0, fullWork() - work0), stopped: false})
+  const stats = (samples: number, candidates: number, alive: number) => {
+    stop()
+    // This is the actual local search-budget predicate, not reported elapsed
+    // time. wall:Infinity disables only the separate scheduling stop.
+    if (!termination && now() >= until) termination = {kind: timed && stopDomain === 'real' ? 'wall-deadline' : 'work-exhausted', phase: 'inference allowance', scope: 'stage'}
+    return {samples, candidates, alive, proofs, ms: Math.round(countedSearchNow() - t0), work: Math.max(0, fullWork() - work0), stopped: stopped || termination !== undefined, ...(termination ? {termination} : {})}
+  }
+  let earlyRefutation: Verdict | undefined
+  const refuteLaws = (opts.refuteLaws ?? laws).filter(l => !l.some?.length)
+  const tryEarlyRefute = opts.cubes || !refuteLaws.length ? undefined : (opts.refute ?? (baseRule ? cand => replayVerifiedRefutation(baseRule, laws, stepLaws, cand) : undefined))
   // The old public prover's first pass also sampled reachable counterexamples.
   // Keep that negative model evidence without invoking a source finalizer.
-  const refuted = !opts.first && !opts.cubes && rule ? refuteModelByRuns(rule, laws, stepLaws) : undefined
+  const refuted = !opts.first && !opts.cubes && rule ? refuteModelByRuns(rule, laws, stepLaws, baseRule) : undefined
   const evRefuted = !opts.first && !opts.cubes && !refuted?.run && opts.everystate
     ? falsifyMachineWithEverystate(target, laws, opts.everystate, {stepLaws}) : undefined
   const evAsRefuted = evRefuted ? {
@@ -752,10 +866,18 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
       trace: evRefuted.trace.map(inp => Object.fromEntries(Object.entries(inp).map(([k2, v2]) => [k2, typeof v2 === 'number' ? v2 : Object.fromEntries(v2)]))),
     },
   } : undefined
+  const coverLaws = rule ? [...rule.kindLaws().filter(k => !laws.some(l => l.name === k.name)), ...laws] : laws
+  const coverRefusal = !refuted?.run && !evAsRefuted ? refusedSumCover(m, coverLaws) : undefined
   const first = opts.first ?? (refuted?.run ? {proven: false, checked: false, stuck: 'sat', ...refuted} as Verdict
     : evAsRefuted ? {proven: false, checked: false, stuck: 'sat', ...evAsRefuted} as Verdict
-      : opts.cubes ? {proven: false, checked: false} as Verdict : prove(laws))
-  if ((first.proven && first.checked) || first.run) return {...first, found: [], stats: stats(0, 0, 0)}
+    : coverRefusal ? {proven: false, checked: false, goal: coverRefusal.goal, stuck: 'unknown', why: coverRefusal.why} as Verdict
+    : opts.cubes ? {proven: false, checked: false} as Verdict : prove(laws))
+  observed.context = () => searchContext(first)
+  if ((first.proven && first.checked) || first.run) {
+    const completed = observed.completed = retainFrom({...first, found: [], stats: completedStats(0, 0, 0)}, [first])
+    return retainFrom({...completed, stats: stats(0, 0, 0)}, [completed])
+  }
+  if (coverRefusal) return {...first, found: [], stats: stats(0, 0, 0)}
 
   // --- runs ------------------------------------------------------------------------------------------------------------
   const run = interpret(m), stepSample = sampleStep(m, run), rand = seeded(17), kinds = rule ? rule.kindsOfState() : []
@@ -766,6 +888,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
   type Sample = {params: Env, st: State}
   // (each state once: a machine with no requests walks one path, and its copies pushed out the caller's states (opts.seen))
   const samples: Sample[] = [], cap = 3000, keys: string[] = [], held = new Set<string>()
+  sampleCount = () => samples.length
   const mapsText = (st: State) => JSON.stringify(Object.values(st.maps).map(c => [...c]))
   let offered = 0
   // (how many states offered held each value of each state variable: `rare`, below)
@@ -797,13 +920,14 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
   // (a rule of relations: its steps by domainStep, its params small: a relation's tuples grow as a power of them; its
   // runs the least, the engine's small instance its samples)
   const relStep = domainStep(m)
-  const runsTimed = timed || opts.runsMs !== undefined, runsUntil = Math.min(wallUntil, performance.now() + (opts.runsMs ?? 500)), least = opts.runs ?? (relStep ? 2000 : Math.min(inferRuns, Math.max(2000, 4 * ms)))
-  const moreRuns = (trial: number) => !supplied && (runsTimed ? performance.now() < runsUntil : trial < (relStep ? 400 : Math.max(cap, least)) && (used.tries < least || offered < cap) && !stop())
+  const runsTimed = timed || opts.runsMs !== undefined, runsUntil = Math.min(wallUntil, countedSearchNow() + (opts.runsMs ?? 500)), least = opts.runs ?? (relStep ? 2000 : Math.min(inferRuns, Math.max(2000, 4 * ms)))
+  const moreRuns = (trial: number) => !supplied && (runsTimed ? countedSearchNow() < runsUntil : trial < (relStep ? 400 : Math.max(cap, least)) && (used.tries < least || offered < cap) && !stop())
   let trials = 0
   // (an assumption with "there exists", a value the request brings, may admit no request at a small bound, a multiple
   // of 5 but 0, say: a trial whose steps moved nothing doubles the bound at once)
   const skolems = m.inputs.some(i => i.startsWith('some$a'))
   for (let trial = 0, bound = 2, stuck = false; moreRuns(trial); trial++, bound = trial % 20 === 0 || stuck ? (bound >= 1024 ? 2 : bound * 2) : bound) {
+    checkWorkEndpoint('inference trial')
     stuck = false; trials++
     // (a rule with maps: one trial in four goes on from a sample, of 64 drawn, holding the value of a state variable the
     // fewest states offered held, its requests at the smallest bound. The hull's bounds come from the states past the
@@ -826,6 +950,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     }
     let took = 0
     for (let d = 0, tries = 0; d < 40 && tries < 200; tries++) {
+      checkWorkEndpoint('inference sample')
       used.tries++
       const input = randomInput(params, rare ? 2 : bound)
       let next: State
@@ -961,8 +1086,9 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
   }
   const sizeOf = (coef: [number, number][]) => coef.length * 100 + coef.reduce((s, [, c]) => s + Math.abs(c), 0)
   const forms: Form[] = []
+  candidateCount = () => forms.length
   const NS = rowsS.length, NK = rowsK.length
-  const at = (coef: [number, number][], vals: Float64Array[], j: number) => { let s = 0; for (const [i, c] of coef) s += c * vals[i]![j]!; return s }
+  const at = (coef: [number, number][], vals: Float64Array[], j: number) => { observeCubeTest(); let s = 0; for (let q = 0; q < coef.length; q++) { const t = coef[q]!; s += t[1] * vals[t[0]]![j]! } return s }
   const keyNots = plain.filter(i => !atoms[i]!.param && !atoms[i]!.int && !atoms[i]!.term)
   // The guards: the choices first, then yes/nos, then small naturals, at most eight; each shape's largest value per
   // guard in one pass over (at most 3,000 of) the rows: with each state kept once a stride skips states, not copies, and a
@@ -970,13 +1096,33 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
   // a quarter of the time.
   const guards = [...modes].sort((p, q) => Number(!!q.choice) - Number(!!p.choice) || Number(!!q.bool) - Number(!!p.bool)).slice(0, 8)
   const strideS = Math.max(1, Math.ceil(NS / 3000)), strideK = Math.max(1, Math.ceil(NK / 3000))
+  const colS = new Float64Array(NS), colK = new Float64Array(NK)
+  // Each guard's largest value of a shape, by the guard's value: b[v] = max(b[v] ?? -Infinity, value) at every row, as a map
+  // filled in the rows' order would hold it. A guard's values are mostly small naturals, so those are kept in a table (64
+  // a guard and kind: `slot` is 2g for every row, 2g + 1 for the written ones) with the order each was first met, any
+  // other value in a map beside it; `filled` then writes the map itself, each value at its first row's place.
+  const SMALL = 64, tableMax = new Float64Array(guards.length * 2 * SMALL), tableSeen = new Uint8Array(guards.length * 2 * SMALL)
+  const small = (v: number) => v >= 0 && v < SMALL && Number.isInteger(v)
+  let firsts: number[][] = [], others: (Map<number, number> | undefined)[] = []
+  const raise = (slot: number, v: number, value: number) => {
+    if (small(v)) {
+      const cell = slot * SMALL + v
+      if (tableSeen[cell]) tableMax[cell] = Math.max(tableMax[cell]!, value)
+      else { tableSeen[cell] = 1; tableMax[cell] = Math.max(-Infinity, value); firsts[slot]!.push(v) }
+    } else {
+      const other = others[slot] ?? (others[slot] = new Map<number, number>()), old = other.get(v)
+      if (old === undefined) firsts[slot]!.push(v)
+      other.set(v, Math.max(old ?? -Infinity, value))
+    }
+  }
+  const filled = (b: Map<number, number>, slot: number) => { for (const v of firsts[slot]!) b.set(v, small(v) ? tableMax[slot * SMALL + v]! : others[slot]!.get(v)!) }
   const buildUntil = opts.cubes ? 0 : Math.min(until, now() + (until - now()) / 4)
   for (const [n_, {coef, cells}] of shapes.entries()) {
     if (forms.length > maxCandidates || (n_ % 256 === 0 && (now() > buildUntil || stop()))) break
     const vals = cells ? valsK : valsS, N = cells ? NK : NS, rows = cells ? rowsK : rowsS
     used.rows += N + (coef.length > 2 ? 0 : Math.ceil(N / (cells ? strideK : strideS)))
-    let d = -Infinity
-    for (let j = 0; j < N; j++) d = Math.max(d, at(coef, vals, j))
+    // (the shape's value at each row, kept for the guards' pass below)
+    const col = cells ? colK : colS, d = shapeColumn(coef, vals, N, col)
     if (!Number.isFinite(d)) continue
     forms.push({coef, d, cells, size: sizeOf(coef) + (cells ? 10 : 0)})
     // The rule's constants just above the largest value reached, a bound a run may not have hit.
@@ -991,13 +1137,20 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     const most = here.map(() => new Map<number, number>()), away = cells ? keyNots.map(() => -Infinity) : []
     const mostW = here.map(() => new Map<number, number>()), awayW = keyNots.map(() => -Infinity)
     let written = -Infinity
-    for (let j = 0; j < N; j += cells ? strideK : strideS) {
-      const value = at(coef, vals, j), wj = w >= 0 && vals[w]![j]! >= 1
-      if (wj) written = Math.max(written, value)
-      here.forEach((mode, g) => { const v = vals[mode.atom]![j]!; for (const b of wj ? [most[g]!, mostW[g]!] : [most[g]!]) b.set(v, Math.max(b.get(v) ?? -Infinity, value)) })
-      // At every key but a scalar's: the largest value away from that key.
-      if (cells) keyNots.forEach((s, g) => { if (rows[j]![K] !== valsK[s]![j]) { away[g] = Math.max(away[g]!, value); if (wj) awayW[g] = Math.max(awayW[g]!, value) } })
+    tableSeen.fill(0); firsts = here.flatMap(() => [[], []]); others = []
+    // (the pass as a function of its own, for the optimizing compilers: see shapeColumn)
+    const guardPass = () => {
+      for (let j = 0; j < N; j += cells ? strideK : strideS) {
+        observeCubeTest()
+        const value = col[j]!, wj = w >= 0 && vals[w]![j]! >= 1
+        if (wj) written = Math.max(written, value)
+        for (let g = 0; g < here.length; g++) { const v = vals[here[g]!.atom]![j]!; raise(2 * g, v, value); if (wj) raise(2 * g + 1, v, value) }
+        // At every key but a scalar's: the largest value away from that key.
+        if (cells) keyNots.forEach((s, g) => { if (rows[j]![K] !== valsK[s]![j]) { away[g] = Math.max(away[g]!, value); if (wj) awayW[g] = Math.max(awayW[g]!, value) } })
+      }
     }
+    guardPass()
+    for (let g = 0; g < here.length; g++) { filled(most[g]!, 2 * g); filled(mostW[g]!, 2 * g + 1) }
     // (a cell a param apart from a scalar: its guards only where it was written, below)
     if (coef.length <= 2) {
       here.forEach((mode, g) => { for (const [value, dv] of most[g]!) if (mode.values.includes(value) && dv < d) forms.push({coef, d: dv, cells, guard: {atom: mode.atom, value}, size: sizeOf(coef) + 50}) })
@@ -1078,8 +1231,21 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
   }
   // (a form about every key says so first)
   const viewText = (v: View, t: string) => v.vars.reduce((acc, k2, i) => acc.replaceAll(k2, v.names[i]!), t).replace(/free\d+\$enum/g, '_')
-  // (the free parts a view's form reads, keys of its law beside the view's)
+  // (the free parts a view's form reads, keys of its law beside the view's, and their sort bounds)
   const freeOf = (f: Form, v: View): string[] => (v.proj ? [...new Set(atomsIn(f).flatMap(i => (atoms[i]!.place !== undefined ? v.proj![atoms[i]!.place!]?.free ?? [] : [])))] : [])
+  const freeBoundsOf = (f: Form, v: View): C[] => {
+    if (!v.proj) return []
+    const out: C[] = [], seen = new Set<number>()
+    for (const i of atomsIn(f)) {
+      const p = atoms[i]!.place
+      if (p === undefined || seen.has(p)) continue
+      seen.add(p)
+      const bs = v.proj[p]?.bounds
+      if (bs) out.push(...bs)
+    }
+    return out
+  }
+  const frameOf = (f: Form, v: View): C => { const bs = freeBoundsOf(f, v); return bs.length ? all(v.frame, ...bs) : v.frame }
   const textOf = (f: Form): string => {
     if (f.cells) return `every k: ${textIn(f)}`
     if (f.view === undefined) return textIn(f)
@@ -1198,7 +1364,15 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
   const valuesAt = new WeakMap<Env, Float64Array>()
   const atomsByField = new Map<string, [number, number][]>()
   let indexedAtoms = 0
+  // (the last row's values are asked for again by the next form: one comparison in place of a lookup)
+  let lastEnv: Env | undefined, lastValues: Float64Array | undefined
   const valuesOf = (env: Env): Float64Array => {
+    if (env === lastEnv) return lastValues!
+    const vs = valuesOf0(env)
+    lastEnv = env; lastValues = vs
+    return vs
+  }
+  const valuesOf0 = (env: Env): Float64Array => {
     let vs = valuesAt.get(env)
     if (!vs) {
       // Before any view columns exist the original dense scan is cheaper.
@@ -1224,8 +1398,11 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     return vs
   }
   const holdsRow = (f: Form, env: Env): boolean => {
+    observeCubeTest()
     used.evals++
-    const vs = valuesOf(env)
+    return holdsValues(f, env, valuesOf(env))
+  }
+  const holdsValues = (f: Form, env: Env, vs: Float64Array): boolean => {
     if (f.never) return f.never.some(g => off(g, vs[g.atom]!))
     if (f.nevers) return f.nevers.every(c => c.some(g => off(g, vs[g.atom]!)))
     if (f.cube) return !f.cube.every(l => ('at' in l ? vs[l.at.atom] === l.at.value : l.lin.coef.reduce((acc, [i, c]) => acc + c * vs[i]!, 0) <= l.lin.d))
@@ -1243,16 +1420,41 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     }
     if (f.when) { let w = 0; for (const [i, c] of f.when.coef) w += c * vs[i]!; if (w > f.when.d) return true }
     let s = 0
-    for (const [i, c] of f.coef) s += c * vs[i]!
+    const coef = f.coef
+    for (let q = 0; q < coef.length; q++) { const t = coef[q]!; s += t[1] * vs[t[0]]! }
     return f.mod ? residue(s, f.mod.k) === f.mod.r : s <= f.d
   }
   // At a state: a cell form at every key the maps hold and a fresh one.
   type Point = {scalar: Env, cells: Env[], views: Env[][]}
+  const noRows: Env[] = []
   const pointOf = (params: Env, st: State): Point => ({scalar: withTerms({...params, ...st.scalars}, st), cells: cellRows(params, st), views: views.map(v => v.rowsOf(params, st))})
   // (the atoms a form reads)
   const atomsIn = (f: Form): number[] => [...f.coef.map(([i]) => i), ...(f.guard && 'atom' in f.guard ? [f.guard.atom] : []), ...(f.also ?? []).map(a => a.atom), ...(f.never ?? []).map(a => a.atom), ...(f.unreachable ? [f.unreachable.atom] : []), ...(f.nevers ?? []).flat().map(a => a.atom), ...(f.cube ?? []).flatMap(l => ('at' in l ? [l.at.atom] : l.lin.coef.map(([i]) => i)))]
-  const judged = (f: Form, r: Env) => { const u = unnamed.get(r); return !u || !atomsIn(f).some(i => atoms[i]!.parts.some(([q]) => u.has(atoms[i]!.cell ? AT + q : q))) }
-  const holdsAt = (f: Form, p: Point) => (f.view !== undefined ? (p.views[f.view] ?? []).every(r => !judged(f, r) || holdsRow(f, r)) : f.cells ? p.cells.every(r => !judged(f, r) || holdsRow(f, r)) : holdsRow(f, p.scalar))
+  const judgedBy = (f: Form, u: Set<string> | undefined) => !u || !atomsIn(f).some(i => atoms[i]!.parts.some(([q]) => u.has(atoms[i]!.cell ? AT + q : q)))
+  const judged = (f: Form, r: Env) => judgedBy(f, unnamed.get(r))
+  // A form at every row of a point's rows it is judged at, as `rows.every(r => !judged(f, r) || holdsRow(f, r))`: each
+  // row's unnamed cells (fixed when the row is made, `mark`) and its values (fixed once read, `valuesOf`) are kept beside
+  // the rows, one lookup a form in place of two a row. A slot is believed only while it holds the row it was read for.
+  type RowsMemo = {rows: Env[], unnamed: (Set<string> | undefined)[], values: (Float64Array | undefined)[]}
+  const rowsMemo = new WeakMap<Env[], RowsMemo>()
+  let lastRows: Env[] | undefined, lastMemo: RowsMemo | undefined
+  const holdsRows = (f: Form, rows: Env[]): boolean => {
+    const n = rows.length
+    if (!n) return true
+    let memo = rows === lastRows ? lastMemo! : rowsMemo.get(rows)
+    if (!memo) rowsMemo.set(rows, memo = {rows: [], unnamed: [], values: []})
+    lastRows = rows; lastMemo = memo
+    for (let j = 0; j < n; j++) {
+      const r = rows[j]!
+      if (memo.rows[j] !== r) { memo.rows[j] = r; memo.unnamed[j] = unnamed.get(r); memo.values[j] = undefined }
+      if (!judgedBy(f, memo.unnamed[j])) continue
+      observeCubeTest()
+      used.evals++
+      if (!holdsValues(f, r, memo.values[j] ?? (memo.values[j] = valuesOf(r)))) return false
+    }
+    return true
+  }
+  const holdsAt = (f: Form, p: Point) => (f.view !== undefined ? holdsRows(f, p.views[f.view] ?? noRows) : f.cells ? holdsRows(f, p.cells) : holdsRow(f, p.scalar))
   // A kernel witness as a point: its scalars, and a cell row per key it reads a map at.
   const witnessPoint = (w: Record<string, number>): Point => {
     const scalar: Env = Object.fromEntries([...scalars, ...m.params].map(v => [v, w[v] ?? 0]))
@@ -1312,6 +1514,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
   walk([m.step, m.assume ?? null, ...laws.map(l => l.holds)], o => { if (o.op === 'get' && (o.key as E | undefined)?.op === 'tup') tupleMaps.add(String(o.map)) })
   const plainKeyed = (f: Form) => f.view !== undefined || !atomsIn(f).some(i => atoms[i]!.cell && tupleMaps.has(atoms[i]!.parts[0]![0]))
   let alive = forms.filter(plainKeyed).sort((p, q) => p.size - q.size).slice(0, maxCandidates)
+  aliveCount = () => alive.length
   const ctis: Point[] = []
   // (a law about keys is evaluated at every tuple of the state's keys, as watch does: counted as that many evaluations)
   const lawful = (params: Env, st: State) => {
@@ -1325,7 +1528,14 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
   }
   // (none on a rule of relations: its moves change a cell at a tuple's code, and its laws are read at every tuple of the
   // codes a state holds, a power of them; the engine's small instance is where its samples are)
-  const houdiniUntil = opts.cubes || relStep ? 0 : Math.min(until, now() + Math.max(500, (until - now()) / 4))
+  // (the forms alive that a point breaks, each killed; a function of its own for the optimizing compilers: see shapeColumn)
+  const breaks = (post: Point, killed: Set<Form>): boolean => {
+    let broke = false
+    for (const f of alive) if (!killed.has(f) && !holdsAt(f, post)) { killed.add(f); broke = true }
+    return broke
+  }
+  const hasRelations = !!Object.keys(m.relations ?? {}).length
+  const houdiniUntil = opts.cubes || relStep || hasRelations ? 0 : Math.min(until, now() + Math.max(500, (until - now()) / 4))
   for (let quiet = 0; samples.length && now() < houdiniUntil && !stop() && quiet < 3;) {
     const killed = new Set<Form>()
     for (let tries = 0; tries < 400 && now() < houdiniUntil && !stop(); tries++) {
@@ -1342,8 +1552,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
       let next: State
       try { if (!allowed(m, run, base.params, st, input)) continue; next = run.step(base.params, st, input) } catch { continue }
       const post = pointOf(base.params, next)
-      let broke = false
-      for (const f of alive) if (!killed.has(f) && !holdsAt(f, post)) { killed.add(f); broke = true }
+      const broke = breaks(post, killed)
       if (!broke && !lawful(base.params, next)) ctis.push(pre)
     }
     quiet = killed.size ? 0 : quiet + 1
@@ -1360,7 +1569,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     let l = lawOf.get(f)
     // (about two keys: where the frame holds of them)
     const v = f.view !== undefined ? views[f.view]! : undefined
-    if (!l) lawOf.set(f, (l = {name: textOf(f), holds: v ? substC(any(not(v.frame), condOf(f)), defsOf(v)) : condOf(f), ...(f.cells ? {forall: KEY} : v ? {forall: v.vars[0]!, keys: [...v.vars.slice(1).filter((_, i) => !v.defs?.[i + 1]), ...freeOf(f, v)]} : {}), ...(f.cong ? {some: someOf(f)} : {})}))
+    if (!l) lawOf.set(f, (l = {name: textOf(f), holds: v ? substC(any(not(frameOf(f, v)), condOf(f)), defsOf(v)) : condOf(f), ...(f.cells ? {forall: KEY} : v ? {forall: v.vars[0]!, keys: [...v.vars.slice(1).filter((_, i) => !v.defs?.[i + 1]), ...freeOf(f, v)]} : {}), ...(f.cong ? {some: someOf(f)} : {})}))
     return l
   }
   const names = new Set(given.map(l => l.name))
@@ -1373,6 +1582,8 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
   let enumSome: Law[] = []
   const goalName = (g: string) => g.replace(/ @[^@]*$/, '')
   let last: Verdict = first
+  // Keep the original first verdict immutable; later candidate failures must
+  // not replace its SAT/goal/witness provenance.
   const slow = Math.max(3000, ms / 10)
   // A point a form is false at; a cell form is judged only at rows that read every map it reads.
   const reads = (f: Form, r: Env) => f.coef.every(([i]) => !atoms[i]!.cell || atoms[i]!.parts.every(([q]) => AT + q in r))
@@ -1458,8 +1669,8 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
   const pool0 = pool.slice(), ctis0 = ctis.length
   if (joinOn && NS) try {
     // (a rule of relations: no round of the join, whose hulls and bounds state no law of a relation's tuples; the engine's)
-    const noJoin = opts.join === 0 || !!Object.keys(m.relations ?? {}).length
-    const jT0 = performance.now(), jUntil = Math.min(until, now() + (until - now()) * (noJoin ? 0 : opts.join ?? joinShare))
+    const noJoin = opts.join === 0 || hasRelations
+    const jT0 = countedSearchNow(), jUntil = Math.min(until, now() + (until - now()) * (noJoin ? 0 : opts.join ?? joinShare))
     // The control state: the choice (loc) and, where they are few, the yes/nos (a program counter in bits), each of its
     // values reached a part of its own.
     const jChoice = modes.find(mo => mo.choice && !atoms[mo.atom]!.cell), bits = modes.filter(mo => mo.bool && !atoms[mo.atom]!.cell && !atoms[mo.atom]!.param)
@@ -1497,7 +1708,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     // Where no key is composed but a caller's law is about several keys (two counted approvals by distinct reviewers, two
     // holders of one lock), the same space over two distinct keys x ≠ y: the cells at x and at y (`n` 0, no third place).
     const pairing = mapNames.length ? pairingOf(m) ?? ([...laws, ...stepLaws].some(l => l.keys?.length) ? {n: 0, c: 0, frame: not(same(x(KEY), x(KEY2)))} : undefined) : undefined
-    const cellLevels = pairing ? levelsOf(cellAtoms.filter(i => !atoms[i]!.int), valsK) : []
+    const cellLevels = !noJoin && pairing ? levelsOf(cellAtoms.filter(i => !atoms[i]!.int), valsK) : []
     // A view's atoms (each map at each place it is read at there) and rows: each assignment of its keys to keys a state
     // holds (by sort: the keys of the maps read at the key's place, the parts of composed keys there, and a fresh one;
     // per key at most `per`), the frame met, each map's cell at each of its places.
@@ -1541,6 +1752,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
         // (the frame, places and extra terms compiled once a view (`compiled`); one env the keys are set in, as each
         // assignment's own copy was: a level reads only the keys above it)
         const go = (i: number, env: Env): void => {
+          checkWorkEndpoint('inference view bindings')
           if (i === v.vars.length) {
             try { if (!compiled.frame(env, st)) return } catch { return }
             const row: Env = {...params, ...st.scalars}, cells: [string, string, number][] = []
@@ -1571,7 +1783,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     const sorts = mapNames.length ? keySorts(m, callerLaws, pairing) : undefined
     // (the maps keyed by tuples are read at their tuples, in the engine's views alone)
     const flat = mapNames.filter(mp => !sorts?.tupled.has(mp))
-    if (pairing && flat.length) {
+    if (!noJoin && pairing && flat.length) {
       const P = pairing, composed = plus(times(P.n, x(KEY)), x(KEY2)), places = P.n ? [x(KEY), x(KEY2), P.c ? plus(composed, n(P.c)) : composed] : [x(KEY), x(KEY2)]
       // (by sort, where the rule composes: a row's maps at x, a column's at y, the composed maps at the composed key)
       const sorted = P.n && sorts ? [sorts.plainMaps(sorts.find('hi')), sorts.plainMaps(sorts.find('lo')), sorts.composedMaps] : undefined
@@ -1588,7 +1800,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     // (keySorts: a sort is the places a key is read at, the rule's keys read alike as one), its places the composed keys
     // its reads name and each map read at a plain key of a key's sort, its frame its own guards on its keys and the keys
     // of one sort distinct.
-    if (sorts) {
+    if (!noJoin && sorts) {
       const seen = new Set<string>()
       for (const l of callerLaws) {
         const bound = l.forall ? [l.forall, ...(l.keys ?? [])] : []
@@ -1644,7 +1856,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     const fine = bounds, coarse = [...new Set([0, ...consts.flatMap(k => [k, -k])])].sort((p2, q2) => p2 - q2)
     type Group = {eqs: bigint[][], hi: number[], raised: number[]}
     const normal = (e: bigint[]) => { let g2 = 0n; for (const x2 of e) g2 = bgcd(g2, x2); if (g2 > 1n) for (let k = 0; k < e.length; k++) e[k]! /= g2; const lead = e.find(x2 => x2 !== 0n); if (lead !== undefined && lead < 0n) for (let k = 0; k < e.length; k++) e[k] = -e[k]!; return e }
-    const dirValue = (t: [number, number][], vs: Float64Array | number[]) => { let v = 0; for (const [i, c] of t) v += c * vs[i]!; return v }
+    const dirValue = (t: [number, number][], vs: Float64Array | number[]) => { observeCubeTest(); let v = 0; for (const [i, c] of t) v += c * vs[i]!; return v }
     let joins = 0, neversBroken = 0
     // A space of the join: the states (one row each, the scalars), or, for a rule with maps, the cells at a key (a row per
     // key a state's maps hold and a fresh one: the scalars and that key's cells), its control state, its coordinates
@@ -1660,7 +1872,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
       const coords = own.filter(i => !exactAtoms.has(i)), CN = coords.length, dirs = directions(coords)
       const groups = new Map<string, Group>()
       let keyAtoms = ctl.map(c => c.atom)
-      const residual = (e: bigint[], vs: Float64Array | number[]) => { let r = e[CN]!; for (let k = 0; k < CN; k++) if (e[k]) r += e[k]! * BigInt(vs[coords[k]!]!); return r }
+      const residual = (e: bigint[], vs: Float64Array | number[]) => { observeCubeTest(); let r = e[CN]!; for (let k = 0; k < CN; k++) if (e[k]) r += e[k]! * BigInt(vs[coords[k]!]!); return r }
       const join = (g: string, vs: Float64Array | number[], widen: boolean, into = groups) => {
         let grp = into.get(g)
         if (!grp) {
@@ -1815,7 +2027,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
       }
       return {cells, add, forms, refine, deepen, coords, control: () => `${ctl.map(c => nameOf(c.atom)).join(' ')} (${scored.join(' ')})`, groups}
     }
-    const spaces = [space('state'), ...(mapNames.length && cellAtoms.length ? [space('cells')] : []), ...views.flatMap((v, i) => (v.rows.length ? [space(i)] : []))]
+    const spaces = noJoin ? [] : [space('state'), ...(mapNames.length && cellAtoms.length ? [space('cells')] : []), ...views.flatMap((v, i) => (v.rows.length ? [space(i)] : []))]
     const formsNow = (): Form[] => {
       const out: Form[] = [], seenT = new Set<string>()
       const push = (f: Form) => { const t = textOf(f); if (!seenT.has(t) && !names.has(t)) { seenT.add(t); out.push(f) } }
@@ -1836,7 +2048,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     const flagless = !Object.keys(m.step.flags ?? {}).length && !!m.assume
     // A kernel search's budget: wall time where the search is timed, else counted in the kernel's work (inferRates.work
     // a millisecond), so that what it finds doesn't depend on the machine.
-    const budgeted = <T>(ms2: number, f: (until2: number) => T): T => (timed ? f(performance.now() + Math.max(200, Math.min(ms2, wallUntil - performance.now())))
+    const budgeted = <T>(ms2: number, f: (until2: number) => T): T => (timed ? f(countedSearchNow() + Math.max(200, Math.min(ms2, wallUntil - countedSearchNow())))
       : counted(inferRates.work, () => f(clock() + ms2)))
     const requestAt = (params: Env, st: State): Request | undefined => {
       const vars: Record<string, E> = {}
@@ -1905,13 +2117,13 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
         // units and 1.6k), and an unknown one ran 13 s (wo's every k: Leader[k] <= VoteRequestMsg[k], 1.2M and 647k), the
         // engine's time; counted, where a 2 s wall used to end it, so the join ends where it ends on any machine)
         const follow = engineFollows()
-        const out = withEprCap(follow ? joinGrowEpr : Infinity, () => withWork(follow ? fullWork() + joinGrowWork : Infinity, () => budgeted(joinQueryMs, until2 => grow(g!, new Map(), {nodes: 0, until: until2}))))
+        const out = withEprCap(follow ? joinGrowEpr : Infinity, () => withSearchWork(follow ? searchWork() + joinGrowWork : Infinity, () => budgeted(joinQueryMs, until2 => grow(g!, new Map(), {nodes: 0, until: until2}))))
         if (!('tree' in out)) return {stuck: out.stuck, witness: out.stuck === 'sat' ? out.witness : undefined, g: g!}
         for (const h of usedHyps(g!, out.tree)) read(h)
         return {used, g: g!}
       }
       let at = inst
-      const {result} = withModels<Asked>(mm, ls, inst, i2 => (at = i2, goalOf(i2)), gs => ask(gs, at), x => (mapNames.length && x.stuck === 'sat' && x.witness ? {goal: x.g, w: x.witness} : undefined), x => !!x.used || x.stuck === 'sat')
+      const {result} = withModels<Asked>(mm, ls, inst, i2 => (at = i2, goalOf(i2)), gs => ask(gs, at), x => (mapNames.length && x.stuck === 'sat' && x.witness ? {goal: x.g, w: x.witness} : undefined), x => !!x.used || (x.stuck === 'sat' && !!x.witness), (x, _why) => ({g: x.g, stuck: 'unknown'}))
       return result.used ? {used: result.used} : {stuck: result.stuck, witness: result.witness}
     }
     const stateOf = (w: Record<string, number>): {params: Env, st: State} => {
@@ -1926,15 +2138,15 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     // (the rule's own comparisons first, then each value, then pairs: of two directions that leave out as many samples
     // the first is taken, so a bound the runs' depth sets, i0 <= 1 where they went 1 deep, gives way to the relation
     // that holds at every depth, i0 <= i1)
-    const lc = plain.filter(i => !atoms[i]!.param && !ctrl.includes(i)), D0 = directions(lc), own = 2 * lc.length + (lc.length <= joinPairs ? 2 * lc.length * (lc.length - 1) : 0)
+    const lc = plain.filter(i => !atoms[i]!.param && !ctrl.includes(i)), D0 = noJoin ? [] : directions(lc), own = 2 * lc.length + (lc.length <= joinPairs ? 2 * lc.length * (lc.length - 1) : 0)
     const D = [...D0.slice(own), ...D0.slice(0, own)]
     const dot = (t: [number, number][], v: ArrayLike<number>) => { let s2 = 0; for (const [i, c] of t) s2 += c * v[i]!; return s2 }
     const litHolds = (l: Lit, v: ArrayLike<number>) => ('at' in l ? v[l.at.atom] === l.at.value : dot(l.lin.coef, v) <= l.lin.d)
     const inCube = (c: Lit[], v: ArrayLike<number>) => c.every(l => litHolds(l, v))
     const vecKey = (v: ArrayLike<number>) => v instanceof Float64Array ? v.join(',') : Array.from(v).join(',')
-    const S: Float64Array[] = rowsS.map(r => valuesOf(r)), sampled = new Set(S.map(vecKey))
+    const S: Float64Array[] = noJoin ? [] : rowsS.map(r => valuesOf(r)), sampled = new Set(S.map(vecKey))
     let initVec: Float64Array | undefined
-    try { if (!m.params.length) initVec = valuesOf(pointOf({}, run.init({})).scalar) } catch { initVec = undefined }
+    try { if (!noJoin && !m.params.length) initVec = valuesOf(pointOf({}, run.init({})).scalar) } catch { initVec = undefined }
     if (initVec && !sampled.has(vecKey(initVec))) { S.push(initVec); sampled.add(vecKey(initVec)) }
     const addSample = (v: Float64Array) => { const k2 = vecKey(v); if (!sampled.has(k2)) { sampled.add(k2); S.push(v) } }
     // a state from a point's values: an integer's two naturals normalized (the kernel's model may leave both above 0)
@@ -1949,7 +2161,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     // predecessors take it back to the samples; the comparisons are what a predecessor's guards say, as Spacer's
     // projections read them), then the direction that leaves out the most samples still in, its bound as weak as
     // leaves them out, until none is in (undefined: none leaves out the rest).
-    const ruleLits: Lit[] = joinAtoms ? comparisons(m, laws, atoms, lc).map(lin => ({lin})) : []
+    const ruleLits: Lit[] = !noJoin && joinAtoms ? comparisons(m, laws, atoms, lc).map(lin => ({lin})) : []
     const cubeOf = (v: Float64Array): Lit[] | undefined => {
       const lits: Lit[] = ctrl.map(i => ({at: {atom: i, value: v[i]!}}))
       for (const l of ruleLits) if (litHolds(l, v)) lits.push(l)
@@ -2084,7 +2296,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     // bounds that leave the samples' rows out), blocked as the state's cubes are (its negation proven relative to the
     // set, the literals it doesn't need taken out): a law at every tuple of the view's keys. The disjunctions a hull
     // can't say (two waiting threads' tickets differ) are such cubes.
-    const viewSpaces = views.map(v => {
+    const viewSpaces = noJoin ? [] : views.map(v => {
       const R = v.rows.slice(0, 3000).map(valuesOf), seen = new Set(R.map(vecKey)), mapOf = (i: number) => atoms[i]!.parts[0]![0].slice(2, atoms[i]!.parts[0]![0].lastIndexOf(AT))
       const own = v.atoms.filter(i => !atoms[i]!.int), few = own.filter(i => new Set(R.map(r => r[i])).size <= 3)
       const eqs: Lit[] = own.flatMap((i, a2) => own.slice(a2 + 1).filter(j => mapOf(i) === mapOf(j) && !few.includes(i)).flatMap(j => [{lin: {coef: [[i, 1], [j, -1]] as [number, number][], d: 0}}, {lin: {coef: [[j, 1], [i, -1]] as [number, number][], d: 0}}]))
@@ -2208,6 +2420,42 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
       // (on a rule of relations a key below a param is bounded, not ordered: its sort's size is the param's, below)
       const bounded = (e: E) => !!Object.keys(m.relations ?? {}).length && e.op === 'var' && m.params.includes(e.name)
       walk([m.step, m.assume], o => { const c = o as unknown as C; if (c.op === '<' || c.op === '<=' || c.op === '=') relate(node(c.a), node(c.b), c.op !== '=' && !bounded(c.a) && !bounded(c.b)) })
+      // A function value indexing a map (plain, tuple, or radix key) shares that key slot's sort even when no explicit
+      // comparison equates it (e.g. Pending[pk(idn(n), n)] when a guard comparing idn(n) with m is absent).
+      const radixTerms = (e: E, k: number, out2: {term: E, coef: number}[]): boolean => {
+        if (e.op === 'const') return true
+        if (e.op === 'var' || (e.op === 'get' && !!m.fns?.[e.map])) { out2.push({term: e, coef: k}); return true }
+        if (e.op === 'mul') return radixTerms(e.a, k * e.k, out2)
+        if (e.op === 'add') return radixTerms(e.a, k, out2) && radixTerms(e.b, k, out2)
+        return false
+      }
+      const relateKeyFns = (mp: string, key: E) => {
+        if (key.op === 'get' && m.fns?.[key.map] && ks.plainRead.includes(mp)) { relate(`V:${key.map}`, ks.find(`M:${mp}`)); return }
+        if (key.op === 'tup' && ks.tupled.has(mp)) { tupleParts(key).forEach((p2, i) => { if (p2.op === 'get' && m.fns?.[p2.map]) relate(`V:${p2.map}`, ks.find(`${mp}:${i}`)) }); return }
+        if (pairing?.n) {
+          const ts: {term: E, coef: number}[] = []
+          if (!radixTerms(key, 1, ts) || ts.length < 2) return
+          ts.sort((a, b) => b.coef - a.coef)
+          if (!ts.every((t, i) => t.coef === pairing.n ** (ts.length - 1 - i))) return
+          const ar = ks.arity.get(mp)
+          ts.forEach((t, i) => {
+            if (t.term.op !== 'get' || !m.fns?.[t.term.map]) return
+            const slot = ar === ts.length ? ks.find(`${mp}:${i}`) : ts.length === 2 && ks.composedMaps.includes(mp) ? ks.find(i === 0 ? 'hi' : 'lo') : undefined
+            if (slot) relate(`V:${t.term.map}`, slot)
+          })
+        }
+      }
+      walk([m.step, m.assume], o => { if (o.op === 'get' && o.map && (o.map as string) in (m.maps ?? {})) relateKeyFns(o.map as string, o.key as E) })
+      for (const [mp, w] of Object.entries(m.step.maps ?? {})) {
+        if ('each' in w) walk(w.value, o => {
+          if (o.op === '=') {
+            const [a, b] = [o.a as E, o.b as E]
+            if (a.op === 'var' && a.name === w.each) relateKeyFns(mp, b)
+            else if (b.op === 'var' && b.name === w.each) relateKeyFns(mp, a)
+          }
+        })
+        else relateKeyFns(mp, w.key)
+      }
       // (a param that bounds a sort's keys, k < p, is that sort's size in the small instance; a param a key equals, a write
       // at every key at it (k = first) or a read at it, is an element of that sort, which pins it against renaming)
       const bounding = new Map<string, Set<string>>(), elementOf = new Map<string, string>()
@@ -2217,7 +2465,11 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
         if (srt && 'each' in w) walk(w.value, o => { const c = o as unknown as C; if (c.op === '=' && c.a.op === 'var' && c.b.op === 'var') { const q = c.a.name === w.each ? c.b.name : c.b.name === w.each ? c.a.name : undefined; if (q && m.params.includes(q)) elementOf.set(q, srt) } })
       }
       walk([m.step, m.assume], o => { const e = o as unknown as E; if (e.op === 'get' && e.key.op === 'var' && m.params.includes(e.key.name) && ks.plainRead.includes(e.map)) elementOf.set(e.key.name, ks.find(`M:${e.map}`)) })
-      for (const [mp, w] of Object.entries(m.step.maps ?? {})) for (const l of leaves(w.value)) relate(`V:${mp}`, node(l))
+      for (const [mp, w] of Object.entries(m.step.maps ?? {})) {
+        for (const l of leaves(w.value)) relate(`V:${mp}`, node(l))
+        const vs = ks.find(`V:${mp}`)
+        if (ss.includes(vs)) relate(`V:${mp}`, vs)
+      }
       const valueSort = (mp: string) => ss.find(q => vf(q) === vf(`V:${mp}`)), ordered = (q: string) => [...ord].some(o => vf(o) === vf(q))
       // (a function of a key whose values are a composed map's rows: Pending[idn(x)·N + y])
       const fnHi = Object.keys(m.fns ?? {}).filter(f => comp && ss.includes(ks.find(`F:${f}`)) && vf(`V:${f}`) === vf(comp[0]!))
@@ -2328,11 +2580,122 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
           }
         }
         const stepIn = (tb: typeof tables[number], params: Env, st: State, input: Request): State | undefined => {
+          checkWorkEndpoint('inference instance step')
           try { if (tb.js) return tb.js(params, st, input); return allowed(tb.m, tb.run, params, st, input) ? tb.run.step(params, st, input) : undefined } catch { return undefined }
         }
         const stepOf = (params: Env, st: State, input: Request) => stepIn(tables[0]!, params, st, input)
         const others: Sample[] = []
+        const parent = tryEarlyRefute ? new WeakMap<State, [State, Request]>() : undefined
+        const pathOf = (st: State): Request[] | undefined => {
+          if (!parent) return undefined
+          const out2: Request[] = [], seenSt = new Set<State>()
+          for (let at = st; ;) {
+            if (seenSt.has(at)) return undefined
+            seenSt.add(at)
+            const from = parent.get(at)
+            if (!from) return out2.reverse()
+            out2.push(from[1]); at = from[0]
+          }
+        }
+        const checkInstanceState = (params: Env, st: State, bCheck: number): boolean => {
+          if (!tryEarlyRefute || earlyRefutation) return !!earlyRefutation
+          for (const law of refuteLaws) {
+            let ok = true
+            try { ok = holdsAtSmall(m, law, params, st, bCheck) } catch (e) { if (e instanceof WallExpired || e instanceof BudgetExpired || e instanceof WatchdogExpired) throw e; continue }
+            if (ok) continue
+            const trace = pathOf(st)
+            if (!trace) continue
+            const before = parent!.get(st)?.[0]
+            const verified = tryEarlyRefute({law, params, state: st, ...(before ? {before} : {}), trace})
+            if (verified) { earlyRefutation = verified; halt = true; return true }
+          }
+          return false
+        }
+        // Tiny-param refutation probe (never alters `smallAll` or candidate cubes): explores the smallest pre-valid
+        // param valuations (values in {1, 2}) with a bounded 600-state BFS + walks so small-domain counterexamples
+        // (e.g. 2-node ring or 2-node/1-packet switch) are caught in milliseconds without blowing up the main instance.
+        if (base && tryEarlyRefute && !earlyRefutation && m.params.length && !stop()) {
+          const tinyPvs = new Map<string, Env>()
+          const tinyVals = [2, 1]
+          const enumP = (idx: number, acc: Env) => {
+            if (tinyPvs.size >= 4) return
+            if (idx === m.params.length) {
+              if (pvs.has(JSON.stringify(acc))) return
+              try { if (m.pre && !evalC(m.pre, acc, {scalars: {}, maps: {}}, m)) return } catch { return }
+              tinyPvs.set(JSON.stringify(acc), {...acc})
+              return
+            }
+            const q = m.params[idx]!
+            for (const val of tinyVals) { acc[q] = val; enumP(idx + 1, acc) }
+          }
+          enumP(0, {})
+          const tinyEnd = vnow() + Math.min(250, Math.max(50, (end2 - vnow()) / 8))
+          const sr = selectorReads(m)
+          for (const params of tinyPvs.values()) {
+            if (earlyRefutation || vnow() >= tinyEnd || stop()) break
+            const bCheck = Math.max(4, ...Object.values(params).filter(v2 => v2 <= 8))
+            const boundBy = (i: string) => [...bounding].find(([, v2]) => v2.has(ks.find(i)))?.[0]
+            const tinyDom = (i: string): number[] => {
+              const bParam = boundBy(i)
+              if (bParam !== undefined && (params[bParam] ?? 0) <= 4) return Array.from({length: Math.max(1, params[bParam]!)}, (_, k) => k)
+              const q = ks.find(i)
+              const fnVals = Object.keys(m.fns ?? {}).filter(f => vf(`V:${f}`) === vf(q) && ss.includes(ks.find(`F:${f}`)))
+                .flatMap(f => {
+                  const argSort = ks.find(`F:${f}`), argBound = [...bounding].find(([, v2]) => v2.has(argSort))?.[0]
+                  const n2 = argBound !== undefined ? Math.max(1, Math.min(4, params[argBound] ?? 2)) : 2
+                  return Array.from({length: n2}, (_, k) => { try { return fnValue(m.fns![f]!, k) } catch { return 0 } })
+                })
+              if (fnVals.length) return [...new Set(fnVals)]
+              const drawn2 = new Set<number>()
+              for (let t2 = 0; t2 < 40; t2++) { const inp = randomInput(params, 2, rnd); if (typeof inp[i] === 'number') drawn2.add(inp[i] as number) }
+              return drawn2.size ? [...drawn2].sort((a, b) => a - b) : [0, 1]
+            }
+            const doms2: [string, (number | Map<number, number>)[]][] = m.inputs.map(i => [i, tinyDom(i)])
+            for (const q of m.inputMaps ?? []) { const ks2 = [0, 1]; doms2.push([q, Array.from({length: 4}, (_, b2) => new Map(ks2.filter((_, j) => b2 >> j & 1).map(k => [k, 1] as [number, number])))]) }
+            let combos2: Request[] = [{}]
+            const selIdx2 = sr ? doms2.findIndex(([i]) => i === sr.selector) : -1
+            if (sr && selIdx2 >= 0) {
+              const [selName, selVals] = doms2[selIdx2]!, built: Request[] = []
+              for (const sv of selVals) {
+                if (typeof sv !== 'number') continue
+                const live = sr.readsFor(sv)
+                let part: Request[] = [{[selName]: sv}]
+                for (const [i, d] of doms2) {
+                  if (i === selName) continue
+                  const vals = live.has(i) ? d : d.slice(0, 1)
+                  part = part.flatMap(c => vals.map(v2 => ({...c, [i]: v2})))
+                  if (part.length > 512) part = Array.from({length: 512}, () => part[rnd(part.length)]!)
+                }
+                built.push(...part)
+              }
+              combos2 = built.length ? built : [{}]
+            } else {
+              for (const [i, d] of doms2) combos2 = combos2.flatMap(c => d.map(v2 => ({...c, [i]: v2})))
+            }
+            if (combos2.length > 512) combos2 = Array.from({length: 512}, () => combos2[rnd(combos2.length)]!)
+            let st0: State
+            try { st0 = run.init(params) } catch { continue }
+            const qTiny = [st0], seenTiny = new Set<string>([sampleStateText(params, st0, m.maps ?? {})])
+            if (checkInstanceState(params, st0, bCheck)) break
+            for (let qi2 = 0; !earlyRefutation && qi2 < qTiny.length && qTiny.length < 600 && vnow() < tinyEnd && !stop(); qi2++) {
+              const cur = qTiny[qi2]!
+              for (const input of combos2) {
+                if (vnow() >= tinyEnd) break
+                const next = stepOf(params, cur, input)
+                if (!next) continue
+                const tk2 = sampleStateText(params, next, m.maps ?? {})
+                if (!seenTiny.has(tk2)) {
+                  seenTiny.add(tk2); qTiny.push(next)
+                  if (parent) parent.set(next, [cur, input])
+                  if (checkInstanceState(params, next, bCheck)) break
+                }
+              }
+            }
+          }
+        }
         for (const params of pvs.values()) {
+          if (halt) break
+          const bCheck = Math.max(4, ...Object.values(params).filter(v2 => v2 <= 8), ...ss.map(s => keyDom(s).length))
           const drawn = new Map<string, Set<number>>(m.inputs.map(i => [i, new Set<number>()]))
           for (let t = 0; t < 200; t++) { const inp = randomInput(params, 2, rnd); for (const i of m.inputs) if (typeof inp[i] === 'number') drawn.get(i)!.add(inp[i] as number) }
           // (an input no template sort holds, bounded by a param (n1 < size): every value below it)
@@ -2340,7 +2703,27 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
           const doms: [string, (number | Map<number, number>)[]][] = m.inputs.map(i => [i, !ss.includes(ks.find(i)) && boundBy(i) !== undefined && (params[boundBy(i)!] ?? 0) <= 8 ? Array.from({length: params[boundBy(i)!] ?? 0}, (_, k) => k) : domOf(i, drawn.get(i)!)])
           for (const q of m.inputMaps ?? []) { const ks2 = keyDom(ks.find(`M:${q}`)); doms.push([q, Array.from({length: 2 ** ks2.length}, (_, b) => new Map(ks2.filter((_, j) => b >> j & 1).map(k => [k, 1] as [number, number])))]) }
           let combos: Request[] = [{}]
-          for (const [i, d] of doms) combos = combos.flatMap(c => d.map(v2 => ({...c, [i]: v2})))
+          const sr = selectorReads(m)
+          const selIdx = sr ? doms.findIndex(([i]) => i === sr.selector) : -1
+          if (sr && selIdx >= 0) {
+            const [selName, selVals] = doms[selIdx]!
+            const built: Request[] = []
+            for (const sv of selVals) {
+              if (typeof sv !== 'number') continue
+              const live = sr.readsFor(sv)
+              let part: Request[] = [{[selName]: sv}]
+              for (const [i, d] of doms) {
+                if (i === selName) continue
+                const vals = live.has(i) ? d : d.slice(0, 1)
+                part = part.flatMap(c => vals.map(v2 => ({...c, [i]: v2})))
+                if (part.length > combosMax * 4) part = Array.from({length: combosMax}, () => part[rnd(part.length)]!)
+              }
+              built.push(...part)
+            }
+            combos = built.length ? built : [{}]
+          } else {
+            for (const [i, d] of doms) combos = combos.flatMap(c => d.map(v2 => ({...c, [i]: v2})))
+          }
           if (combos.length > combosMax) combos = Array.from({length: combosMax}, () => combos[rnd(combos.length)]!)
           reqs.push({params, combos})
           if (base) smallReq.push({params, combos})
@@ -2349,6 +2732,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
           try { st0 = run.init(params) } catch { continue }
           const tB = vnow(), queue = [{params, st: st0}], qi = {at: 0}, bfsEnd = vnow() + (end2 - vnow()) * 0.75 / (pvs.size - reqs.length + 1)
           seen.add(keyOf3(queue[0]!)); small.push(queue[0]!)
+          if (checkInstanceState(params, st0, bCheck)) break
           if (visit && !visit(queue[0]!)) halt = true
           // (a BFS that won't finish (a quarter of its share gone, 1 s at least, and its queue still a quarter of what it
           // found): cut there, the walks half a second after; an instance it does finish is what it was)
@@ -2361,13 +2745,19 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
               const next = stepOf(params, q0.st, input)
               if (!next) continue
               const q1 = {params, st: next}, k1 = keyOf3(q1)
-              if (!seen.has(k1)) { seen.add(k1); small.push(q1); queue.push(q1); if (visit && !visit(q1)) { halt = true; break } }
+              if (!seen.has(k1)) {
+                seen.add(k1); small.push(q1); queue.push(q1)
+                if (parent) parent.set(next, [q0.st, input])
+                if (checkInstanceState(params, next, bCheck)) break
+                if (visit && !visit(q1)) { halt = true; break }
+              }
             }
           }
           if (qi.at < queue.length) cut = true
           queue.length = 0
           // (the other tables: a BFS each from the same start, within the same share)
           for (const tb of tables.slice(1)) {
+            if (halt) break
             let s0: State
             try { s0 = tb.run.init(params) } catch { continue }
             const p2 = {...params}, q2 = [{params: p2, st: s0}], q2i = {at: 0}, seen2 = new Set([keyOf3(q2[0]!)]), end3 = Math.min(end2, vnow() + (bfsEnd - tB))
@@ -2384,19 +2774,25 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
         for (let t = 0; !halt && cut && reqs.length && small.length < most && vnow() < end2; t++) {
           const from = small[Math.max(0, small.length - 1 - rnd(Math.min(small.length, 64)))]!, req = reqs.find(q => q.params === from.params)
           if (!req) break
+          const bCheck = Math.max(4, ...Object.values(from.params).filter(v2 => v2 <= 8), ...ss.map(s => keyDom(s).length))
           let at = from.st
-          for (let d = 0; d < 40 && vnow() < end2; d++) {
-            let next: State | undefined
+          for (let d = 0; !halt && d < 40 && vnow() < end2; d++) {
+            let next: State | undefined, usedInput: Request | undefined
             for (let k = 0; k < 16 && !next; k++) {
               const input = req.combos[rnd(req.combos.length)]!
               used.etries++
               const s2 = stepOf(from.params, at, input)
-              if (s2 && keyOf3({params: from.params, st: s2}) !== keyOf3({params: from.params, st: at})) next = s2
+              if (s2 && keyOf3({params: from.params, st: s2}) !== keyOf3({params: from.params, st: at})) { next = s2; usedInput = input }
             }
             if (!next) break
+            const prev = at
             at = next
             const q1 = {params: from.params, st: at}, k1 = keyOf3(q1)
-            if (!seen.has(k1)) { seen.add(k1); small.push(q1) }
+            if (!seen.has(k1)) {
+              seen.add(k1); small.push(q1)
+              if (parent && usedInput) parent.set(at, [prev, usedInput])
+              if (checkInstanceState(from.params, at, bCheck)) break
+            }
           }
         }
         opts.progress?.('join meters', {at: base ? 'small' : 'filter bfs', ...meters()})
@@ -2405,12 +2801,13 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
       }
       {
         let r0 = instance(() => 0, undefined, rand)
+        if (earlyRefutation) return []
         // (a relation no state of the small instance holds a tuple of (a start its states never reach: three nodes can't
         // all be linked in pairs): the instance one element larger in one sort, the first that fills every relation)
         const none = (r: typeof r0) => Object.entries(m.relations ?? {}).some(([mp, srts]) => srts.length > 1 && ![...r.small, ...r.others].some(q => [...(q.st.maps[mp]?.values() ?? [])].some(c => c >= 1)))
         // (the sort with the most places in the relations first)
         const placesOf2 = (q: string) => [...ks.arity.keys()].filter(mp => ks.tupled.has(mp)).reduce((k, mp) => k + Array.from({length: ks.arity.get(mp)!}, (_, i) => ks.find(`${mp}:${i}`)).filter(t => t === q).length, 0)
-        if (none(r0)) for (const s1 of [...ss].sort((a, b) => placesOf2(b) - placesOf2(a))) { if (stop()) break; const g1 = (q: string) => (q === s1 ? 1 : 0), req = smallReq.length; const r1 = instance(g1, undefined, rand); if (!none(r1)) { smallReq.splice(0, req); r0 = r1; grown = g1; break } smallReq.length = req }
+        if (none(r0)) for (const s1 of [...ss].sort((a, b) => placesOf2(b) - placesOf2(a))) { if (stop() || earlyRefutation) break; const g1 = (q: string) => (q === s1 ? 1 : 0), req = smallReq.length; const r1 = instance(g1, undefined, rand); if (earlyRefutation) return []; if (!none(r1)) { smallReq.splice(0, req); r0 = r1; grown = g1; break } smallReq.length = req }
         const own = [...r0.small, ...r0.others], most = new Map<string, number>()
         samples.unshift(...r0.small)
         for (const q of own) for (const [mp, cs] of Object.entries(q.st.maps)) for (const c of cs.values()) most.set(mp, Math.max(most.get(mp) ?? 0, c))
@@ -2431,6 +2828,44 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
         return [{mp, key, sort, at: (k: E): E => (c ? {op: 'sub', a: get(mp, k), b: n(c)} : get(mp, k))}]
       })
       const out: Form[] = []
+      // Demand-driven relation uniqueness check over `smallAll` (keeps the 3-key cap on general multi-relation views):
+      // detect relations with global singleton (`|active(R)| <= 1`) or single-slot functional uniqueness (`arity >= 3`,
+      // one slot determines the rest) so 4/5-key uniqueness laws are expressed via sort-bounded 2/3-key projections.
+      const singletonRels = new Set<string>(), funcRels = new Map<string, number[]>()
+      if (Object.keys(m.relations ?? {}).length && smallAll.length) {
+        for (const q of multi) {
+          if (!ks.tupled.has(q.mp) || !m.relations?.[q.mp] || q.slots.length < 2) continue
+          const ar = q.slots.length
+          let anyActive = false, isSingleton = true
+          const funcOk = ar >= 3 ? Array.from({length: ar}, () => true) : []
+          for (const s0 of smallAll) {
+            const cells = s0.st.maps[q.mp]
+            if (!cells || !cells.size) continue
+            const active: number[][] = []
+            for (const [k2, v2] of cells) if (v2 >= 1) active.push(tupleOf(k2, ar))
+            if (!active.length) continue
+            anyActive = true
+            if (active.length > 1) {
+              isSingleton = false
+              for (let p = 0; p < funcOk.length; p++) {
+                if (!funcOk[p]) continue
+                const seenSlot = new Set<number>()
+                for (const t of active) {
+                  if (seenSlot.has(t[p]!)) { funcOk[p] = false; break }
+                  seenSlot.add(t[p]!)
+                }
+              }
+            }
+            if (!isSingleton && funcOk.every(ok => !ok)) break
+          }
+          if (!anyActive) continue
+          if (isSingleton) singletonRels.add(q.mp)
+          else {
+            const ps = funcOk.flatMap((ok, p) => (ok ? [p] : []))
+            if (ps.length) funcRels.set(q.mp, ps)
+          }
+        }
+      }
       for (const counts of width.reduce<number[][]>((acc, w) => acc.flatMap(c => Array.from({length: w + 1}, (_, k) => [...c, k])), [[]])) {
         const keys0 = ss.flatMap((s, i) => Array.from({length: counts[i]!}, () => s)), vars0 = keys0.map((_, i) => `key${i + 1}$enum`)
         // (on a rule of relations three keys at most, a map's value as a fourth: the cubes over its tuples read no more)
@@ -2455,10 +2890,18 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
         const place1 = (acc: number[][], s: string, i: number) => acc.flatMap(p => q2!.slots.flatMap((s2, pos) => (s2 === s && p[pos] === -1 ? [p.map((y, k) => (k === pos ? i : y))] : [])))
         let q2: typeof multi[number] | undefined
         for (const q of multi) if (inView(q.mp) && ks.tupled.has(q.mp) && m.relations?.[q.mp] && keys0.length < q.slots.length)
-          for (const t of (q2 = q, ((base: number[][]) => (der ? [...base, ...place1(base, der.sort, keys0.length)] : base))(keys0.reduce<number[][]>((acc, s, i) => place1(acc, s, i), [q.slots.map(() => -1)])))) {
+          for (const t of (q2 = q, ((base: number[][]) => (der ? [...base, ...place1(base, der.sort, keys0.length)] : base))(keys0.reduce<number[][]>((acc, s, i) => place1(acc, s, i), [q.slots.map(() => -1)]))).concat(keys0.length === 1 && !der && singletonRels.has(q.mp) ? [q.slots.map(() => -1)] : [])) {
             if (!t.includes(-1)) continue
-            const free = t.flatMap(k => (k < 0 ? [`free${++freeCount}$enum`] : [])), fr = [...free]
-            pats[places.length] = t; proj[places.length] = {mp: q.mp, n: t.length, at: t, free}
+            const free: string[] = [], freeBounds: C[] = []
+            t.forEach((k, pos) => {
+              if (k >= 0) return
+              const fv = `free${++freeCount}$enum`, s = q.slots[pos]!
+              free.push(fv)
+              if (((comp && s === comp[1]) || multi.some(q3 => !ks.tupled.has(q3.mp) && q3.slots.slice(1).includes(s))) && !bounds.has(s)) freeBounds.push(atMost(x(fv), n(pairing!.n - 1)))
+              for (const g of [...new Set((bounds.get(s) ?? []).map(g2 => JSON.stringify(substC(g2, {vars: {[KEY]: x(fv)}, maps: {}, flags: {}}))))]) freeBounds.push(JSON.parse(g) as C)
+            })
+            const fr = [...free]
+            pats[places.length] = t; proj[places.length] = {mp: q.mp, n: t.length, at: t, free, ...(freeBounds.length ? {bounds: freeBounds} : {})}
             places.push(tuple(t.map(k => x(k < 0 ? fr.shift()! : vars[k]!)))); mapsAt.push([q.mp]); covers.push([...new Set(t.filter(k => k >= 0))])
           }
         for (const f of fnHi) keys.forEach((a, i) => keys.forEach((b, j) => { if (a === ks.find(`F:${f}`) && b === comp![1]) { places.push(ks.compose(get(f, x(vars[i]!)), x(vars[j]!))); mapsAt.push(ks.composedMaps); covers.push(i === j ? [i] : [i, j]) } }))
@@ -2511,15 +2954,17 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
           R.forEach((r, k) => { if (holds(r)) bits[k >> 5]! |= 1 << (k & 31) })
           lits.push({lit, id, name, reads: rd, bits, ...(before ? {before} : {}), state: ('at' in lit ? [lit.at.atom] : lit.lin.coef.map(([a]) => a)).some(a => atoms[a]!.place !== undefined || eqAt.has(a) || (!atoms[a]!.term && !atoms[a]!.param))})
         }
+        const paramValued = new Set([...bounding.values()].flatMap(s => [...s]))
         const valued = (i: number) => atoms[i]!.place !== undefined && !!valueSort(atoms[i]!.parts[0]![0].split(AT)[2]!)
+        const nilValued = (i: number) => valued(i) || (atoms[i]!.place !== undefined && paramValued.has(ks.find(`V:${atoms[i]!.parts[0]![0].split(AT)[2]!}`)))
         for (const i of [...v.atoms.filter(j => !atoms[j]!.int && (!atoms[j]!.term || eqAt.has(j))), ...modes.filter(mo => !atoms[mo.atom]!.cell && !atoms[mo.atom]!.param).map(mo => mo.atom)]) {
           // (a relation's tuple: in it or not, whether or not the rows take both: "never in it" is a cube of one literal)
           const rel = atoms[i]!.place !== undefined && ks.tupled.has(atoms[i]!.parts[0]![0].split(AT)[2]!) && !!m.relations?.[atoms[i]!.parts[0]![0].split(AT)[2]!]
           const vals = rel || eqAt.has(i) ? [0, 1] : [...new Set(R.map(r => r[i]!))].sort((a, b) => a - b)
-          // (a value of a key's sort: 0 alone, an order literal below)
+          // (a value of a key's sort: 0 and >= 1 (nil vs non-nil), beside any order literals below)
           // (a projected place: only that it holds)
-          for (const value of atoms[i]!.place !== undefined && proj[atoms[i]!.place!] ? [1] : valued(i) ? vals.filter(q => q === 0) : vals.length <= 3 || few(vals) ? vals : []) {
-            const top = value > 0 && value === vals.at(-1)
+          for (const value of atoms[i]!.place !== undefined && proj[atoms[i]!.place!] ? [1] : nilValued(i) ? [...vals.filter(q => q === 0), ...(vals.some(q => q > 0) ? [1] : [])] : vals.length <= 3 || few(vals) ? vals : []) {
+            const top = value > 0 && (nilValued(i) || value === vals.at(-1))
             add(top ? {lin: {coef: [[i, -1]], d: -value}} : {at: {atom: i, value}}, `${i}`, ren => `${term(i, ren)}=${value}`, reads(i), r => (top ? r[i]! >= value : r[i] === value))
           }
         }
@@ -2619,6 +3064,59 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
         out.push(...[...found1, ...found.map(ls => ls.map(l => lits[l]!.lit))].map(c => formOf(c, vi)))
         }
       }
+      // Emit demand-driven projected uniqueness cubes for relations passing the `smallAll` singleton / functional check.
+      if ((singletonRels.size || funcRels.size) && !stop()) {
+        const boundsFor = (fv: string, s: string): C[] => {
+          const out2: C[] = []
+          if (((comp && s === comp[1]) || multi.some(q3 => !ks.tupled.has(q3.mp) && q3.slots.slice(1).includes(s))) && !bounds.has(s)) out2.push(atMost(x(fv), n(pairing!.n - 1)))
+          for (const g of [...new Set((bounds.get(s) ?? []).map(g2 => JSON.stringify(substC(g2, {vars: {[KEY]: x(fv)}, maps: {}, flags: {}}))))]) out2.push(JSON.parse(g) as C)
+          return out2
+        }
+        const emitPairCube = (q: typeof multi[number], sharedPos: number | undefined, diffPos: number) => {
+          const keys = sharedPos === undefined ? [q.slots[diffPos]!, q.slots[diffPos]!] : [q.slots[sharedPos]!, q.slots[diffPos]!, q.slots[diffPos]!]
+          const vars = keys.map((_, i) => `key${i + 1}$enum`), names = ['x', 'y', 'z'].slice(0, keys.length)
+          const iA = sharedPos === undefined ? 0 : 1, iB = sharedPos === undefined ? 1 : 2
+          const makeProj = (diffIdx: number): {place: E, pj: Proj} => {
+            const pat = q.slots.map((_, pos) => (pos === sharedPos ? 0 : pos === diffPos ? diffIdx : -1))
+            const free: string[] = [], freeBounds: C[] = []
+            pat.forEach((k, pos) => {
+              if (k >= 0) return
+              const fv = `free${++freeCount}$enum`
+              free.push(fv)
+              freeBounds.push(...boundsFor(fv, q.slots[pos]!))
+            })
+            const fr = [...free]
+            return {place: tuple(pat.map(k => x(k < 0 ? fr.shift()! : vars[k]!))), pj: {mp: q.mp, n: pat.length, at: pat, free, ...(freeBounds.length ? {bounds: freeBounds} : {})}}
+          }
+          const pA = makeProj(iA), pB = makeProj(iB)
+          const places = [pA.place, pB.place], mapsAt = [[q.mp], [q.mp]]
+          const covers = [sharedPos === undefined ? [iA] : [0, iA], sharedPos === undefined ? [iB] : [0, iB]]
+          const proj: (Proj | undefined)[] = [pA.pj, pB.pj]
+          const frame = all(...keys.flatMap((s, i) => boundsFor(vars[i]!, s)), not(same(x(vars[iA]!), x(vars[iB]!))))
+          const vi = views.length
+          addView({vars, names, places, covers, frame, need: keys.length, printable: false, proj}, mapsAt, st => keys.map(s => ks.valuesAt(st, s)), Math.max(2, Math.floor(64 ** (1 / keys.length))), [], true)
+          viewSorts.set(vi, keys)
+          const v = views[vi]!
+          if (v.atoms.length !== 2) return
+          const lits: Lit[] = v.atoms.map(a => ({lin: {coef: [[a, -1]], d: -1}}))
+          let ok = true
+          for (const s0 of smallAll) {
+            for (const row of withTable(s0.params, () => v.rowsOf(s0.params, s0.st))) {
+              if (valueOf(atoms[v.atoms[0]!]!, row) >= 1 && valueOf(atoms[v.atoms[1]!]!, row) >= 1) { ok = false; break }
+            }
+            if (!ok) break
+          }
+          if (ok) out.push(formOf(lits, vi))
+        }
+        for (const q of multi) {
+          if (singletonRels.has(q.mp)) {
+            for (let p = 0; p < q.slots.length; p++) emitPairCube(q, undefined, p)
+          } else {
+            const fps = funcRels.get(q.mp)
+            if (fps) for (const sp of fps) for (let dp = 0; dp < q.slots.length; dp++) if (dp !== sp) emitPairCube(q, sp, dp)
+          }
+        }
+      }
       const seenText = new Set<string>(), made1 = out.filter(f => { const t = textOf(f); return !set.some(g => textOf(g) === t) && !seenText.has(t) && !!seenText.add(t) })
       const made0 = rel && made1.length > 600 ? (relationalSupport ? diverse(made1) : [...made1].sort((a,b) => a.cube!.length-b.cube!.length)).slice(0, 600) : made1
       return env.GDP_POOL !== '0' ? dataFilter(made0) : made0
@@ -2673,11 +3171,12 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
             return read < most5 && (read < (k ? 0 : least5) || still < quiet)
           })
           opts.progress?.('join meters', {at: `filter read ${k}`, read, lastKill, bfs: r.small.length + r.others.length, ...meters()})
+          if (earlyRefutation) return []
           live = live.filter(f => !killed.has(f))
           // (no instance after one that kills nothing; GDP_POOL_STOP=0 runs them all)
           if (env.GDP_POOL_STOP !== '0' && k > 0 && !killed.size) break
         }
-        opts.progress?.('join pool', {made: pool.length, left: live.length, states, ms: Math.round(vnow() - t5), real: Math.round(performance.now() - t0)})
+        opts.progress?.('join pool', {made: pool.length, left: live.length, states, ms: Math.round(vnow() - t5), real: Math.round(countedSearchNow() - t0)})
         return live
       }
     }
@@ -2698,13 +3197,13 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     // decentralized lock's) while the caller's law fails from the set.
     const engine = () => {
     if (sorts && callerLaws.some(l => l.keys?.length) && now() < until && !stop()) {
-      if (!timed) { eS = {now: now(), epr: eprMeter.n, erows: used.erows, etries: used.etries, full: fullWork()}; eUntil = engineShare * (ms - 0.3 * eS.now) }
+      if (!timed) { eS = {now: now(), epr: eprMeter.n, erows: used.erows, etries: used.etries, full: searchWork()}; eUntil = engineShare * (ms - 0.3 * eS.now) }
       opts.progress?.('join engine', {wall: Math.round(vnow()), eUntil: Math.round(eUntil)})
       opts.progress?.('join meters', {at: 'engine', ...meters()})
       // (a sums pass's reserve where one follows: 10 s, or a quarter of what is left where less is)
-      const v0 = views.length, reserve = rule?.withMapSums() ? Math.min(10_000, (eUntil - vnow()) / 4) : 0
+      const v0 = views.length, reserve = rule?.withMapSums(false) ? Math.min(10_000, (eUntil - vnow()) / 4) : 0
       const implied = (f: Form) => {
-        const v = views[f.view!]!, sk = {vars: Object.fromEntries([...v.vars.filter((_, i) => !v.defs?.[i]), ...freeOf(f, v)].map(k => [k, x(`${k}#`)])), maps: {}, flags: {}}, hyps = [substC(substC(v.frame, defsOf(v)), sk), not(substC(substC(condOf(f), defsOf(v)), sk))]
+        const v = views[f.view!]!, sk = {vars: Object.fromEntries([...v.vars.filter((_, i) => !v.defs?.[i]), ...freeOf(f, v)].map(k => [k, x(`${k}#`)])), maps: {}, flags: {}}, hyps = [substC(substC(frameOf(f, v), defsOf(v)), sk), not(substC(substC(condOf(f), defsOf(v)), sk))]
         for (const l of given) {
           const b = [l.forall, ...(l.keys ?? [])].filter((q): q is string => !!q)
           if (v.vars.length ** b.length > 64) return false
@@ -2716,7 +3215,9 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
       const callerMaps = new Set(laws.flatMap(l => [...JSON.stringify(l.holds).matchAll(/"map":"([^"]+)"/g)].map(q => q[1]!)))
       const near = (f: Form) => (f.cube!.some(l => atomsIn(formOf([l])).some(i => callerMaps.has(atoms[i]!.parts[0]![0].split(AT)[2] ?? ''))) ? 0 : 1)
       // (the rounds over the data-filtered pool cut to its minimal cubes)
-      const minPool = env.GDP_POOL !== '0' ? minimal(enumerated()) : {kept: enumerated(), by: new Map<Form, Form[]>()}, made = minPool.kept
+      const enumCubes = enumerated()
+      if (earlyRefutation) return
+      const minPool = env.GDP_POOL !== '0' ? minimal(enumCubes) : {kept: enumCubes, by: new Map<Form, Form[]>()}, made = minPool.kept
       if (opts.cubes) { cubesOut = made; return }
       const tEngine = vnow()
       let cubes: Form[] = []
@@ -2945,7 +3446,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
           return 'at' in l ? {sum: nm(l.at.atom), d: 0, at: l.at.value} : {sum: l.lin.coef.map(([i, c]) => `${c}*${nm(i)}`).sort().join('+'), d: l.lin.d}
         })
         // (a projected place's free part, _, matches any key there: P[x, x, y, y] in it entails P[x, _, y, _] in it)
-        const pat = new Map<string, RegExp>(), same3 = (a: string, b: string) => a === b || (a.includes('_') && (pat.get(a) ?? (pat.set(a, new RegExp(`^${a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/_/g, '(?:[xyzwu]|\\w+\\([xyzwu]\\))')}$`)), pat.get(a)!)).test(b))
+        const pat = new Map<string, RegExp>(), same3 = (a: string, b: string) => a === b || (a.includes('_') && (pat.get(a) ?? (pat.set(a, new RegExp(`^${a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/_/g, '(?:[xyzwu_]|\\w+\\([xyzwu]\\))')}$`)), pat.get(a)!)).test(b))
         const entails = (b: L2, a: L2) => (a.at !== undefined ? b.at !== undefined && b.sum === a.sum && b.at === a.at
           : b.at !== undefined ? same3(a.sum, `-1*${b.sum}`) && -b.at <= a.d : same3(a.sum, b.sum) && b.d <= a.d)
         const sortsOf = (f: Form) => viewSorts.get(f.view!) ?? []
@@ -3243,10 +3744,20 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
         if (asked > 1) perGoal = Math.max(perGoal, 250, cubeMs / (asked - 1))
         // (the next round's new cubes: what a quarter of what is left affords past the goals it asks again, 8 at least)
         const grow = (kept: Form[]) => { const ask = kept.filter(g => !kept2.has(g) && !stands.has(lawFor(g).name)).length, afford = perGoal ? Math.floor((eUntil - vnow()) / (4 * perGoal)) : 16; return relevant(Math.max(8, Math.min(256 - kept.length, afford - ask)), kept) }
-        if (blocked2.length) { if (drops.size) unstand(drops); demote(drops); const kept = [...cubes.filter(g => !drops.has(g)), ...back(), ...blocked2]; cubes = [...kept, ...grow(kept)]; return }
+        const restoreSubsumed = (dropped: Set<Form>, keptNow: Form[]): Form[] => {
+          if (!dropped.size || !minPool.by.size) return []
+          const inNow = new Set(keptNow), inNames = new Set(keptNow.map(textOf)), out: Form[] = []
+          for (const [b, as] of minPool.by) {
+            if (inNow.has(b) || pending.has(b) || dead.has(textOf(b)) || names.has(textOf(b)) || inNames.has(textOf(b))) continue
+            if (!as.some(a => dropped.has(a)) || as.some(a => inNow.has(a))) continue
+            if (!implied(b) && !atStart(b)) { inNames.add(textOf(b)); out.push(b) }
+          }
+          return out
+        }
+        if (blocked2.length) { if (drops.size) unstand(drops); demote(drops); const kept = [...cubes.filter(g => !drops.has(g)), ...back(), ...blocked2], restored = restoreSubsumed(drops, kept); cubes = [...kept, ...restored, ...grow([...kept, ...restored])]; return }
         if (again) return
         // (the caller's law unproven with no diagram: the cubes its counterexamples make relevant, while there are some)
-        if (caller && complete) { if (drops.size) unstand(drops); demote(drops); const kept = [...cubes.filter(g => !drops.has(g)), ...back()], more = grow(kept); if (more.length) { cubes = [...kept, ...more]; return } }
+        if (caller && complete) { if (drops.size) unstand(drops); demote(drops); const kept = [...cubes.filter(g => !drops.has(g)), ...back()], restored = restoreSubsumed(drops, kept), more = grow([...kept, ...restored]); if (restored.length || more.length) { cubes = [...kept, ...restored, ...more]; return } }
         // (the set's proof, relative induction over the set: a cube it fails at dropped and the proof asked again at once, the
         // rounds again only where the caller's law fails or a cube's goal can't be named)
         const gone: Form[] = []
@@ -3269,10 +3780,13 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
           if (wit2 && at.endsWith('@step')) subs.push(preOf(wit2))
           cubes = cubes.filter(c => c !== g); gone.push(g)
         }
-        if (!complete || caller || (!drops.size && !gone.length && !grown && !promoted.length && !pending.size) || enumProof) over = true
+        const droppedAll = new Set<Form>([...drops, ...gone])
+        const nextBase = [...cubes.filter(g => !drops.has(g)), ...back()]
+        const restored = restoreSubsumed(droppedAll, nextBase)
+        if (!complete || caller || (!drops.size && !gone.length && !grown && !promoted.length && !pending.size && !restored.length) || enumProof) over = true
         if (drops.size || gone.length) unstand([...drops, ...gone])
         demote([...drops, ...gone])
-        cubes = [...cubes.filter(g => !drops.has(g)), ...back()]
+        cubes = [...nextBase, ...restored]
         // (nothing changed and nothing left to push: the frames at their fixpoint, the set grown by relevance to the
         // counterexamples while there is something relevant)
         if (!enumProof && !drops.size && !gone.length && !grown && !promoted.length && [...pending].every(g => tried.get(g) === versionOf() || (backs.get(g) ?? 0) >= 2)) {
@@ -3318,8 +3832,8 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
           if (pf) { const out = stepWith(todo, todoForm, pf); if ('used' in out) { stood.set(todo, out.used!); opts.progress?.('join', {round: rounds, set: set.length, ms: qms, proven: todo.slice(0, 60), reads: out.used!.length, ctx: pf.length, attempt}); settled = true; break } }
           ctx = whole
         }
-        const tq = performance.now(), out = stepWith(todo, todoForm, ctx)
-        qms += Math.round(performance.now() - tq)
+        const tq = countedSearchNow(), out = stepWith(todo, todoForm, ctx)
+        qms += Math.round(countedSearchNow() - tq)
         if ('used' in out) {
           stood.set(todo, out.used!)
           opts.progress?.('join', {round: rounds, set: set.length, ms: qms, proven: todo.slice(0, 60), reads: out.used!.length, ctx: ctx.length, attempt})
@@ -3414,11 +3928,11 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     }
     // (a rule whose scalars the runs held at a few values each: no counter, the engine's shape)
     if (engineFollows() && why !== 'inductive') engine()
-    opts.progress?.('join end', {rounds, set: set.length, why, cone: cone.length, ms: Math.round(performance.now() - jT0), ...meters()})
+    opts.progress?.('join end', {rounds, set: set.length, why, cone: cone.length, ms: Math.round(countedSearchNow() - jT0), ...meters()})
     // (unproven, the search below begins as it would have: the candidates and the counterexamples as they were)
     if (why === 'inductive') chosen = cone
     else { pool = pool0; ctis.length = ctis0 }
-  } catch (e) { pool = pool0; ctis.length = ctis0; chosen = []; opts.progress?.('join failed', {why: String((e as Error).stack).slice(0, 1500)}) }
+  } catch (e) { checkWorkEndpoint('inference failure'); pool = pool0; ctis.length = ctis0; chosen = []; opts.progress?.('join failed', {why: String((e as Error).stack).slice(0, 1500)}) }
   // The search proves one law at a time (proveLaw), each with every law assumed, and keeps what it proved while laws
   // are only added (more laws assumed keep a proof a proof); dropping one forgets it all. Once every law is proven so,
   // the set is proven as a whole, by the rule's own prover: that verdict is the answer.
@@ -3444,13 +3958,22 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
   }
   // A cell form's mirror, −Σ ≤ −d beside Σ ≤ d under the same guard (its text).
   const mirrorText = (f: Form): string | undefined => (!f.cells || f.mod || f.cong || f.never || f.nevers || f.cube || f.unreachable || f.also || !f.coef.length ? undefined : textOf({...f, coef: f.coef.map(([i, c]) => [i, -c]), d: -f.d}))
-  if (enumProof) last = enumProof
+  // Keep the checked family and its exact supports/custody before any local
+  // progress, minimization, trace or statistics observation can stop us. A
+  // later actual work refusal still propagates; this is not budget authority.
+  const captureCompleted = (): Inferred => observed.completed = retainFrom({...last, found: [...chosen.map(f => { const law = lawFor(f), text = law.name, source = sourceOf(f, text); return {law, text, ...(source ? {source} : {})} }), ...(enumProof ? enumSome : []).map(law => ({law, text: law.name}))], stats: completedStats(samples.length, forms.length, alive.length)}, [last], {kind: 'inference', original: m, laws})
+  if (earlyRefutation) {
+    const completed = observed.completed = retainFrom({...earlyRefutation, found: [], stats: completedStats(samples.length, forms.length, alive.length)}, [earlyRefutation])
+    return retainFrom({...completed, stats: stats(samples.length, forms.length, alive.length)}, [completed])
+  }
+  if (enumProof) { last = enumProof; captureCompleted() }
   for (let iter = 0; iter < 300 && !enumProof && now() < until && !stop(); iter++) {
-    const began = now(), wall = performance.now()
+    const began = now(), wall = countedSearchNow()
     // (each law proven alone, then the set as a whole: the same goals, grown once)
     last = withTrees(() => search([...given, ...chosen.map(lawFor)]))
+    if (last.proven && last.checked) captureCompleted()
     const took = now() - began
-    opts.progress?.('proof', {chosen: chosen.length, goal: last.goal ?? '', stuck: last.stuck ?? '', ms: Math.round(performance.now() - wall), counted: Math.round(took)})
+    opts.progress?.('proof', {chosen: chosen.length, goal: last.goal ?? '', stuck: last.stuck ?? '', ms: Math.round(countedSearchNow() - wall), counted: Math.round(took)})
     if (last.proven && last.checked) break
     if (!last.goal) break
     const name = goalName(last.goal), stuckOn = chosen.find(f => lawFor(f).name === name)
@@ -3469,7 +3992,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     if (p) ctis.push(p)
     let next = p ? best(p) : undefined
     if (!next && p) next = best(p, true)
-    if (!next && p) { const t = performance.now(), made = fromCti(p); pool.push(...made); next = best(p); opts.progress?.('cti', {forms: made.length, ms: Math.round(performance.now() - t)}) }
+    if (!next && p) { const t = countedSearchNow(), made = fromCti(p); pool.push(...made); next = best(p); opts.progress?.('cti', {forms: made.length, ms: Math.round(countedSearchNow() - t)}) }
     // (a cell form chosen with its mirror where that is alive: the equality both halves state at every key, neither
     // inductive without the other, as the real-world corpus's Timelock and blnk need; on CHC's scalar forms, measured,
     // it cost s_split tasks, so cell forms only)
@@ -3485,7 +4008,7 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
     for (const f of alive.filter(g => g.cong).slice(0, 4)) {
       if (now() > until || stop()) break
       const v = prove([...laws, lawFor(f)])
-      if (v.proven && v.checked) { chosen = [f]; last = v; break }
+      if (v.proven && v.checked) { chosen = [f]; last = v; captureCompleted(); break }
     }
   }
   trace('kernel', {chosen: chosen.length, proven: !!(last.proven && last.checked)})
@@ -3494,10 +4017,11 @@ function inferLawsSearch(target: AnyRule | Machine, laws: Law[], stepLaws: StepL
   for (const f of opts.minimize === false || enumProof ? [] : [...chosen].reverse()) {
     if (now() > until || stop()) break
     const without = chosen.filter(g => g !== f), v = prove([...laws, ...without.map(lawFor)])
-    if (v.proven && v.checked) (chosen = without, last = v)
+    if (v.proven && v.checked) { chosen = without; last = v; captureCompleted() }
   }
   const kept = chosen.flatMap(f => (f.mod ? [f.mod.k] : []))
   if (kept.length) rule?.dividesBy(...kept)
+  const completed = captureCompleted()
   trace('end', {proven: true, stopped: stop(), found: chosen.map(f => textOf(f)).join('; ')})
-  return {...last, found: [...chosen.map(f => { const law = lawFor(f), text = law.name, source = sourceOf(f, text); return {law, text, ...(source ? {source} : {})} }), ...(enumProof ? enumSome : []).map(law => ({law, text: law.name}))], stats: stats(samples.length, forms.length, alive.length)}
+  return retainFrom({...completed, stats: stats(samples.length, forms.length, alive.length)}, [completed])
 }

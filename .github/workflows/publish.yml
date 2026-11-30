@@ -12,7 +12,11 @@ name: Publish
 # build, check and pack without publishing.
 #
 # Auth is npm Trusted Publishing (OIDC): npm trusts this file, so no npm token
-# is stored anywhere. Registered once with
+# is stored anywhere. Only the publish job gets an OIDC token (id-token: write),
+# and it runs on GitHub's own runner: npm's trusted publishing and provenance
+# support GitHub's cloud-hosted runners only, not instabox's. The checks
+# (test.yml's jobs) and the full gate (every suite job, scripts/release-ci/FULL-GATE.md) run on instabox boxes.
+# Registered once with
 #   npm trust github gdp-wired --repo monotykamary/gdp-wired --file publish.yml --allow-publish
 # gdp-wired-cli's first version is published by hand (a new name has nothing to
 # trust yet: npm publish with an OTP), then registered once the same way:
@@ -38,7 +42,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: publish
@@ -46,6 +49,8 @@ concurrency:
 
 jobs:
   release:
+    # (this repository only: in a fork, test.yml's instabox checks are skipped, so nothing past here may run there)
+    if: github.repository == 'monotykamary/gdp-wired'
     # (ubuntu-24.04, not ubuntu-latest: -latest moves to Ubuntu 26.04 in November 2026, which changes the clang and the
     # JDK the C, C++, Java and Kotlin cases run on; 24.04's are clang 18.1.3 and JDK 17)
     runs-on: ubuntu-24.04
@@ -89,19 +94,97 @@ jobs:
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
 
   # The checks of test.yml (types and lint, the quick tests in parallel shards, the package on Node 20 and 24), as
-  # jobs of this run: nothing is packed or published unless every one passes.
+  # jobs of this run: nothing is packed or published unless every one passes. (Its instabox jobs carry their own guard:
+  # this repository only; a push to main or a dispatch here passes it.)
   check:
     needs: release
     if: needs.release.outputs.mode != 'skip'
     uses: ./.github/workflows/test.yml
 
+  # The full gate (scripts/release-ci/FULL-GATE.md): every job of supercomputer/suite.json, once, at this commit, as one
+  # strict-once supercomputer batch on instabox boxes of gdp-wired's snapshot; this job is only the batch's client.
+  # Nothing is published unless every job answered 0, or failed exactly as scripts/release-ci/known-failures.json
+  # records, in this run's first attempt. INSTABOX_API_KEY (a repository secret) is given only to the steps that call
+  # instabox; this workflow runs only for pushes to main and dispatches here, never for a pull request.
+  full-gate:
+    needs: release
+    if: needs.release.outputs.mode != 'skip' && github.repository == 'monotykamary/gdp-wired' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    # (the suite on up to 48 boxes, its Lean jobs building their library cold on each new box, its longest job an hour)
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: The checkout is this commit, every submodule at its gitlink, nothing changed; its identity for the tree
+        run: |
+          bun scripts/release-ci/full-suite.ts source
+          bun scripts/release-ci/full-suite.ts identity
+
+      - name: supercomputer 1.0 and instabox's CLI
+        id: tools
+        run: |
+          git clone --quiet --depth 1 --branch v1.0.3 https://github.com/monotykamary/supercomputer "$RUNNER_TEMP/supercomputer"
+          (cd "$RUNNER_TEMP/supercomputer" && ./install.sh)
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "home=$(sed -n "s|^exec bun '*\([^' ]*\)/src/cli.ts.*|\1|p" "$HOME/.local/bin/supercomputer")" >> "$GITHUB_OUTPUT"
+          npm install --global --silent instabox@0.8.362
+
+      - name: The batch's jobs (each suite job through full-suite.ts box) and this tree's hash
+        id: tree
+        run: |
+          bun scripts/release-ci/full-suite.ts jobs "$RUNNER_TEMP/suite.jobs.json"
+          echo "hash=$(bun scripts/release-ci/full-suite.ts tree "${{ steps.tools.outputs.home }}")" >> "$GITHUB_OUTPUT"
+
+      - name: The suite, on instabox
+        timeout-minutes: 330
+        env:
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_NO_UPDATE_CHECK: '1'
+        run: |
+          set +e
+          supercomputer run --jobs "$RUNNER_TEMP/suite.jobs.json" --out "$RUNNER_TEMP/suite" --strict-once --max-boxes 48 --poll 15s
+          echo "supercomputer exited $? (3: some job failed or was lost; the verdict below decides)"
+
+      - name: Every box of this run deleted (cancelled or not)
+        if: always() && steps.tools.outcome == 'success'
+        env:
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_NO_UPDATE_CHECK: '1'
+        run: |
+          owner=$(supercomputer status | sed -n 's/^client \([0-9a-f]*\):.*/\1/p')
+          [ -n "$owner" ] || { echo "no client id"; exit 1; }
+          for id in $(instabox ls --meta "sc_owner=$owner" --json | jq -r '.[].id'); do instabox rm --yes "$id" >/dev/null && echo "deleted $id"; done
+
+      - name: The verdict over every suite job
+        run: bun scripts/release-ci/full-suite.ts verdict "$RUNNER_TEMP/suite" "${{ steps.tools.outputs.home }}" "${{ steps.tree.outputs.hash }}"
+
+      - name: The batch (batch.json, summary.tsv, every job's log, result and files)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-suite
+          path: ${{ runner.temp }}/suite
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: ignore
+
   publish:
-    needs: [release, check]
+    needs: [release, check, full-gate]
     if: needs.release.outputs.mode != 'skip'
     # (ubuntu-24.04, not ubuntu-latest: -latest moves to Ubuntu 26.04 in November 2026, which changes the clang and the
     # JDK the C, C++, Java and Kotlin cases run on; 24.04's are clang 18.1.3 and JDK 17)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # (the OIDC token npm exchanges for a publish token and signs the provenance with: this job only)
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v5
         with:

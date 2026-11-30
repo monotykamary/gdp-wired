@@ -9,7 +9,8 @@ sourced from the IC3PO repository" (pyv-paxos-epr).
     models.ts   the ports (each with its correspondence, a broken variant, its instance and TLC cfg)
     common.ts   what they share: majority() by counting, the check's types
     check.ts    a port's reachable states on a small instance, by BFS, as the spec's variables
-    tlc.py      TLC on the Endive spec beside check.ts's BFS, per protocol (boat, Modal on request)
+    tlc.py      TLC on the Endive spec beside check.ts's BFS, per protocol (boat or Modal; retired with them, in git history:
+                tlc_native.py runs the same cross-check as a plain `supercomputer run` job, research/bapa/native-tlc.jobs.json)
     run.ts      the search with nothing written, per protocol (jobs.ts: its Modal jobs)
     probe.ts    a port's law through proveRule with the search off, within a wall
 
@@ -112,6 +113,46 @@ paxos_epr.pyv, the model the TLA+ transcribes; IC3Syn's 1806 s and 9 invariants 
 | 27 | pyv-consensus-epr | Endive consensus_epr.tla | consensus_epr | Quorum: majorities | Node 3, Value 2 |
 | 28 | mldr | Endive MongoLoglessDynamicRaft.tla | mldr | majority of a config, overlap of two | Server 3, MaxTerm 2, MaxConfigVersion 2 |
 | 29 | pyv-paxos-epr | mypyvy paxos_epr.pyv (Endive paxos_epr.tla, faulty) | (not ported, below) | quorum sort (axiom) | |
+
+## Symbolic-size ports (BAPA rerun, lane p1)
+
+`lock_server`, `lockserv`, `lockserv_automaton`, `simple_decentralized_lock`,
+`simple`, `simple_regular`, `simple_election`, and `firewall` now use symbolic
+sort sizes with no fixed upper cap. Binary state relations use native tuple
+keys, never a fixed radix; unary maps keep their original values and defaults.
+The ring programs retain `n >= 1`, required by their original predecessor
+semantics; all other p1 sizes may be zero (empty sorts admit no corresponding
+request). Election retains this port's majority-quorum interpretation, with an
+exact count over all acceptors, not arbitrary intersecting quorum families.
+
+The original safety properties, broken transitions, setup phases, and TLC
+instances are unchanged. The small-instance projections now read native tuple
+keys. `sized-p1.test.ts` also exercises identities past the old boundary and
+empty-domain refusal. Existing timing/proof tables below and above are
+**historical bounded-port results**, not all-size certificates for these new
+machines. New no-given-helper search, TLC and Lean evidence must be recorded
+separately; removing the cap is not itself a proof.
+
+## Symbolic-size rerun encoding (p3)
+
+The canonical `tcommit`, `twophase`, `two_phase_commit`, `client_server_ae`,
+`client_server_db_ae`, `learning_switch`, and `learning_switch_i4` entries now
+use size parameters with no fixed upper bound. Transaction maps have one RM
+or Node key (a unary tuple). Client/server relations have native tuple keys,
+with independent `nodes`, `requestSize`, `responses`, and (DB only) `ids`
+parameters. The switches retain their existing native tuple, single-step
+updates and Node-valued functions; `size >= 1` remains, but the upper bound
+on Node and Packet sizes does not. `sizedSort(...).has` expresses the input
+domains; quantifiers and whole-relation updates range over the same symbolic
+bounds. No radix erasure or cutoff lift is involved.
+
+The laws and each named broken branch are unchanged in meaning. The historical
+packed client/server and phased switch definitions remain references, not
+registry-selected machines. Small TLC instances, setup projections, and the
+learning-switch pending constraint remain as listed below; both client/server
+projections now read native tuple cells. The historical tables below describe
+prior bounded runs, **not** all-size proof certificates. Symbolic proof export
+and Lean recheck must be obtained independently from the new machines.
 
 ## The encoding, beyond ../README.md's
 

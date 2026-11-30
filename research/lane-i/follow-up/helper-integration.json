@@ -1,0 +1,42 @@
+{
+  "enabled": false,
+  "gateCandidate": "a8bbe0984f270070eba9bc166a89909d0c67597e",
+  "requiredOriginalModelsBlob": "0541fa9436e307a6fb716aa5064637b30b893b79",
+  "quarantinedLegacyFamilySha256": "5dbdbf766e9949b051d0764920f1bcc3707690cd6852fca6d0bcf18674fbdac4",
+  "commonReleaseChecks": ["original-model-and-family-identity", "original-goal-init-and-all-operation-step", "shared-original-attempt-allowance", "fresh-native-custody-and-mutation-refusal", "required-real-Lean-checks", "complete-test-roster-and-source-check", "original-29-normal-and-broken-census", "same-CPU-off-on-pairs-and-p1-Paxos-controls", "independent-Lane-D-gate"],
+  "helpers": [
+    {
+      "lane": "B", "name": "Inv* adapter", "enabled": false,
+      "inspectedHead": "741cfbe7a4004121026dcea6c22fcb0225e24101", "workingTreeDirtyAtInspection": true,
+      "report": "../gdp-wired-trackM/research/track-m/production-adapter-plan.md",
+      "boundary": "../gdp-wired-trackM/research/track-m/model-encoding-boundary.md",
+      "originalFamilySha256": "f5b807240c56e799fe2442b89272852a396af627c4eba9cbf5f2a4a543ef3373",
+      "originalFamily": "43 generated laws, zero supplied; target at index 30; historical p1 absent",
+      "reportedOriginalComponents": "Conditional INIT/STEP for all seven ops; native/Lean custody complete for 0/1/2/3/5, replay for 4/6 and shared-budget composition pending in the dirty worktree",
+      "status": "blocked: complete original-goal shared-allowance composition, remaining custody, census and paired acceptance",
+      "historicalEvidence": "Seven legacy P* per-op proofs remain quarantined; no equivalence assumed",
+      "defaultSwitch": "GDP_COUNT_FRAMES is explicit opt-in; new generic components remain outside the default solver",
+      "wholeBranchMergeAllowed": false
+    },
+    {
+      "lane": "F", "name": "Inv2973-half compositions", "enabled": false,
+      "inspectedHead": "9792597bfc45cfff302d33df530ce562164029a5", "workingTreeDirtyAtInspection": true,
+      "report": "../gdp-wired-trackL/research/track-m/HALF-GUARD-COMPOSITION.md",
+      "wallReport": "../gdp-wired-trackL/research/track-m/HALF-WALL-PROFILE.md",
+      "reportedFrozenProgress": "op0 now fits its frozen 500-unit/2000-ms harness in three trials (184.6818556 units; 844-1048 ms); fresh native replay and six mutation refusals pass",
+      "status": "blocked: original IC3Syn model recapture, ops 1/5/6, exact-packet Lean custody, full original-goal composition and census/pairs",
+      "historicalEvidence": "Legacy STEP 0/2/3/4 retained; improved frozen-harness timing is not original-model credit",
+      "canonicalModelsBlobAtInspection": "0d5521e2e4dcbf6ac2ea7116ecee23497a0ec66b",
+      "wholeBranchMergeAllowed": false
+    },
+    {
+      "lane": "E", "name": "Inv1758 proof", "enabled": false,
+      "inspectedHead": "5ebf00fffb05a02537c76478e311e7c761666b67", "workingTreeDirtyAtInspection": true,
+      "report": "../gdp-wired-trackP/research/mldr-rows/WALL-TIMING.md",
+      "status": "blocked: original-model recapture and original 4800-ms wall acceptance; all three genuine normal attempts remain unknown",
+      "historicalEvidence": "622.6651168-unit conditional proof; one complete slicing pair 11.60s to 8.89s. Later prover-only and memo experiments do not establish normal-budget acceptance",
+      "canonicalModelsBlobAtInspection": "0d5521e2e4dcbf6ac2ea7116ecee23497a0ec66b",
+      "wholeBranchMergeAllowed": false
+    }
+  ]
+}

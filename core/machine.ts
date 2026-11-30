@@ -5,9 +5,18 @@
 // Arithmetic is linear: +, −, × by a constant, min, max, if. Maps are naturals indexed by naturals, every cell starting
 // at the same value; a law about a map holds for every key x, and is proven at one arbitrary x (with the law assumed at
 // every other key the step reads).
-import {boundOf, crossFree, eachParts, historyMachine, tuple, keyTerm, mapArities, plainKey, scope, sumRuntime, tupleParts} from '../kernel/kernel.ts'
+import {boundOf, crossFree, eachParts, finiteBound, finiteLawBound, historyMachine, tuple, keyTerm, mapArities, plainKey, scope, sumRuntime, tupleParts} from '../kernel/kernel.ts'
 import {type Constraint, type Lin, type Verdict, add, env, eq, k, le, lt, nat, scale, show, solve, sub, v} from './solver.ts'
 import {runtimeWall} from './runtime-wall.ts'
+import {parseWordDivisionName, wordDivisionArgs, wordDivisionValue} from '../kernel/word-division.ts'
+import {traceNow} from './trace-clock.ts'
+import {coreMeter} from './meter.ts'
+import {observeEval} from './work-observe.ts'
+import {observeAst} from './meter.ts'
+import {startWork} from './work-admission.ts'
+import {completeWorkProfile} from './work-profile.ts'
+import {createPrinter, runtimeFor} from './codegen.ts'
+
 
 // The one generator of the repo's random draws: x' = (1103515245 x + 12345) mod 2^31, exact (Math.imul). In doubles
 // the product passes 2^53 and rounds, which folds every seed into one of six short cycles (61 to 10,466 steps; 98.8% of
@@ -24,13 +33,20 @@ export const walk = (t: unknown, f: (o: Record<string, unknown>) => void): void 
   f(o)
   for (const x of Object.values(o)) walk(x, f)
 }
+// Opt-in finite markers, including a law whose universal was pulled out by prenex.
+// Unsupported evaluators use this to refuse rather than approximate its domain.
+export const hasFinite = (value: unknown): boolean => {
+  let found = false
+  walk(value, o => { if (o.finite !== undefined && (o.op === 'all' || 'holds' in o)) found = true })
+  return found
+}
 // Every object in a term once (arrays too), a part shared by several uses read at its first: a witness read at each of
 // its uses in a goal is one object, and a walk of the goal written out would read it at each.
-export const walkOnce = (t: unknown, f: (o: object) => void): void => {
+export const walkOnce = (t: unknown, f: (o: object) => void, before?: () => void): void => {
   const seen = new Set<object>()
   const go = (x: unknown): void => {
     if (!x || typeof x !== 'object' || seen.has(x)) return
-    seen.add(x); f(x)
+    before?.(); seen.add(x); f(x)
     for (const y of Object.values(x)) go(y)
   }
   go(t)
@@ -55,11 +71,14 @@ export type C =
   | {op: 'or', xs: C[]}
   | {op: 'not', x: C}
   | {op: 'flag', name: string} // a named condition of the step, decided once per step
-  | {op: 'all', key: string, keys?: string[], c: C, witness?: E} // c at every key: only as a whole flag (a quantified flag), the key only as a map's key;
+  | {op: 'all', key: string, keys?: string[], c: C, witness?: E, finite?: string} // c at every key: only as a whole flag (a quantified flag), the key only as a map's key;
   // in a law, under a not (some key where a condition holds), `witness` may name the key (kernel/prove.ts). A flag may
   // hold at every tuple of keys (`keys` the further ones), each read on its own and compared with another plainly
 
 export type Machine = {
+  // Fixed-width failures are observable exceptions, never excluded assumptions.
+  // Symbolic state updates include their rollback branch; runtimes throw before writes.
+  primitiveFailure?: C
   name: string
   params: string[]
   inputs: string[]
@@ -159,9 +178,10 @@ export type Recurrence = {args: string[], zero: E, next: E, lemmas: {name: strin
 // order goes back.
 export type History = {keep: C, record: string[], sums: Record<string, E>, queries: Record<string, E>, relations?: {when: C, holds: C}[], prune?: {order: string, after: E}}
 // A sum over every key: `term` reads the maps only at `key` (M[key], a record's fields there), and is 0 where every map
-// it reads holds its start value. The kernel keeps the sum exact (each step moves it by the term's change at the keys
-// the step writes) and gives every goal that the term at any key, with the keys a step writes, is at most the sum.
-export type Sum = {key: string, term: E}
+// it reads holds its start value. The kernel keeps the sum exact (each step moves it to 0 when `reset` holds, else by
+// the term's change at the keys the step writes) and gives every goal that the term at any key, with the keys a step
+// writes, is at most the sum.
+export type Sum = {key: string, term: E, reset?: C}
 // A count: `j` the map's key, `key` the counted key, both bound (`below` reads j, not key; `body` reads both). Over two
 // parameters (`lo` and `base`): the map at x is the count with j at x / base and lo at x % base, so a law reads it at the
 // composed key base·a + b (b < base) of a relation (CountMachine.lean's atJ).
@@ -177,7 +197,7 @@ export const noQuantifier = (where: string): never => { throw new Error(`${where
 // A law: a condition on the state and params, and for a map law, `forall` names the key variable it holds at.
 // `keys`: the further keys, for a law about every two keys or more (after `forall`). `stated`: the law as written, when
 // `holds` is the stronger one the prover proved (some key named by a witness).
-export type Law = {name: string, holds: C, forall?: string, keys?: string[], stated?: C, some?: string[], witness?: SomeWitness, ex?: SomeProof}
+export type Law = {name: string, holds: C, forall?: string, keys?: string[], finite?: string, stated?: C, some?: string[], witness?: SomeWitness, ex?: SomeProof}
 // "There exists" (core/exists.ts): a law with `some` is ∃ those naturals. holds (each read by name in `holds`; an
 // integer is two of them, `x` and `x$neg`), after its `forall` key when it has one. The kernel never sees one: it is
 // proven through a witness, `witness` if given, else one the prover finds: a term of the state for each (`terms`, the
@@ -191,16 +211,16 @@ export type SomeProof = {vars: string[], body: C, sub?: Record<string, E>, ghost
 export {unreachable, tuple, tupleParts, part} from '../kernel/kernel.ts'
 
 // Builders.
-export const x = (name: string): E => ({op: 'var', name})
-export const n = (value: number): E => ({op: 'const', value})
-export const plus = (a: E, b: E): E => ({op: 'add', a, b})
-export const minus = (a: E, b: E): E => ({op: 'sub', a, b})
-export const times = (factor: number, a: E): E => ({op: 'mul', k: factor, a})
-export const min = (a: E, b: E): E => ({op: 'min', a, b})
-export const max = (a: E, b: E): E => ({op: 'max', a, b})
-export const prod = (a: E, b: E): E => ({op: 'prod', a, b})
-export const ite = (c: C, then: E, otherwise: E): E => ({op: 'if', c, then, else: otherwise})
-export const get = (map: string, key: E): E => ({op: 'get', map, key})
+export const x = (name: string): E => (observeAst(()=>({op: 'var', name})))
+export const n = (value: number): E => (observeAst(()=>({op: 'const', value})))
+export const plus = (a: E, b: E): E => (observeAst(()=>({op: 'add', a, b})))
+export const minus = (a: E, b: E): E => (observeAst(()=>({op: 'sub', a, b})))
+export const times = (factor: number, a: E): E => (observeAst(()=>({op: 'mul', k: factor, a})))
+export const min = (a: E, b: E): E => (observeAst(()=>({op: 'min', a, b})))
+export const max = (a: E, b: E): E => (observeAst(()=>({op: 'max', a, b})))
+export const prod = (a: E, b: E): E => (observeAst(()=>({op: 'prod', a, b})))
+export const ite = (c: C, then: E, otherwise: E): E => (observeAst(()=>({op: 'if', c, then, else: otherwise})))
+export const get = (map: string, key: E): E => (observeAst(()=>({op: 'get', map, key})))
 // The pairing and its inverse as the runtimes compute them, exactly (Lean's cpair and cun): tri(a + b) + b, and back.
 export const cpair = (a: number, b: number): number => { const s = a + b; return exactPair(s % 2 === 0 ? (s / 2) * (s + 1) + b : s * ((s + 1) / 2) + b) }
 const exactPair = (v: number): number => { if (!Number.isSafeInteger(v)) throw new RangeError('a tuple key passed 2^53 - 1, past which the proofs over the naturals no longer describe the run'); return v }
@@ -212,12 +232,12 @@ export const cunpair = (z: number): [number, number] => {
   return [s - b, b]
 }
 const tri = (s: number): number => (s % 2 === 0 ? (s / 2) * (s + 1) : s * ((s + 1) / 2))
-export const less = (a: E, b: E): C => ({op: '<', a, b})
-export const atMost = (a: E, b: E): C => ({op: '<=', a, b})
-export const same = (a: E, b: E): C => ({op: '=', a, b})
-export const all = (...xs: C[]): C => ({op: 'and', xs})
-export const any = (...xs: C[]): C => ({op: 'or', xs})
-export const not = (c: C): C => ({op: 'not', x: c})
+export const less = (a: E, b: E): C => (observeAst(()=>({op: '<', a, b})))
+export const atMost = (a: E, b: E): C => (observeAst(()=>({op: '<=', a, b})))
+export const same = (a: E, b: E): C => (observeAst(()=>({op: '=', a, b})))
+export const all = (...xs: C[]): C => (observeAst(()=>({op: 'and', xs})))
+export const any = (...xs: C[]): C => (observeAst(()=>({op: 'or', xs})))
+export const not = (c: C): C => (observeAst(()=>({op: 'not', x: c})))
 export const bit = (name: string): C => any(same(x(name), n(0)), same(x(name), n(1)))
 
 // --- division and remainder by a constant ------------------------------------------------------------------------
@@ -260,9 +280,9 @@ export function withArithmetic(m: Machine, more: readonly (E | C)[] = [], ks: It
   return {...m, fns: {...m.fns, ...fns}, facts: [...(m.facts ?? []), ...facts]}
 }
 // Every term and condition a machine holds.
-export const machineTerms = (m: Machine): (E | C)[] => [...Object.values(m.state), ...Object.values(m.step.flags ?? {}), ...Object.values(m.step.state ?? {}),
+export const machineTerms = (m: Machine): (E | C)[] => [...Object.values(m.state), ...(m.primitiveFailure ? [m.primitiveFailure] : []), ...Object.values(m.step.flags ?? {}), ...Object.values(m.step.state ?? {}),
   ...Object.values(m.step.maps ?? {}).flatMap(w => ('key' in w ? [w.key, w.value] : [w.value])), ...(m.pre ? [m.pre] : []), ...(m.assume ? [m.assume] : []),
-  ...(m.facts ?? []).map(f => f.holds), ...(m.history ? [m.history.keep, ...Object.values(m.history.sums), ...Object.values(m.history.queries), ...(m.history.relations ?? []).flatMap(r => [r.when, r.holds])] : [])]
+  ...(m.facts ?? []).map(f => f.holds), ...(m.sums ? Object.values(m.sums).flatMap(s => (s.reset ? [s.reset] : [])) : []), ...(m.history ? [m.history.keep, ...Object.values(m.history.sums), ...Object.values(m.history.queries), ...(m.history.relations ?? []).flatMap(r => [r.when, r.holds])] : [])]
 
 // --- the runtime ---------------------------------------------------------------------------------------------------
 
@@ -283,7 +303,7 @@ type Env = Record<string, number>
 export type Request = Record<string, number | ReadonlyMap<number, number>>
 // A condition at every key, or a value at every key. Where the bound key is read only as a map's key, each key a map
 // read holds a cell at, and one key past them all (where every map reads its default), are every case there is.
-const mapsIn = (t: E | C): string[] => [...new Set([...JSON.stringify(t).matchAll(/"op":"get","map":"([^"]+)"/g)].map(x => x[1]!))]
+export const mapsIn = (t: E | C): string[] => [...new Set([...JSON.stringify(t).matchAll(/"op":"get","map":"([^"]+)"/g)].map(x => x[1]!))]
 function keysAt(st: State, maps: string[]): number[] {
   const keys = new Set<number>()
   let past = 0
@@ -296,9 +316,9 @@ function keysAt(st: State, maps: string[]): number[] {
 // breakpoint p with p - 1 .. p + 2, 0, and one past them all are every case: between two keys that are none of those,
 // no comparison turns and no read moves onto a cell.
 // A read at a tuple key whose i-th of n parts is a key term reads the i-th part of each cell's key (`part`).
-type Breaks = {reads: {map: string, off?: E, minus: boolean, part?: [number, number]}[], cmps: {value: E, off?: E, minus: boolean}[]}
+export type Breaks = {reads: {map: string, off?: E, minus: boolean, part?: [number, number]}[], cmps: {value: E, off?: E, minus: boolean}[]}
 const breaksCache = new WeakMap<object, Map<string, Breaks>>()
-function breaksOf(t: E | C, key: string): Breaks {
+export function breaksOf(t: E | C, key: string): Breaks {
   const hit = breaksCache.get(t)?.get(key)
   if (hit) return hit
   const out: Breaks = {reads: [], cmps: []}
@@ -378,6 +398,7 @@ const exact = (v: number): number => {
 // (a value is a number: a name like constructor or toString, read through an object's prototype, is no value of it)
 const num = (x: unknown): number | undefined => (typeof x === 'number' ? x : undefined)
 export function evalE(e: E, env: Env, st: State, m: Machine): number {
+  observeEval()
   switch (e.op) {
     case 'var': { const v = num(env[e.name]) ?? num(st.scalars[e.name]); if (v === undefined) throw new Error(`no value for ${e.name}`); return v }
     case 'const': return e.value
@@ -391,6 +412,12 @@ export function evalE(e: E, env: Env, st: State, m: Machine): number {
     case 'tup': return cpair(evalE(e.a, env, st, m), evalE(e.b, env, st, m))
     case 'proj': return cunpair(evalE(e.a, env, st, m))[e.k]
     case 'get': {
+      const intrinsic = parseWordDivisionName(e.map)
+      if (intrinsic) {
+        const args = wordDivisionArgs(e.key, intrinsic.width)
+        if (!args) throw new Error(`${e.map} needs a right-nested word division tuple key`)
+        return wordDivisionValue(intrinsic.width, intrinsic.part, intrinsic.index, args.map(a => evalE(a, env, st, m)))
+      }
       const fn = m.fns && Object.hasOwn(m.fns, e.map) ? m.fns[e.map] : undefined, args = fn?.call ? pairedArgs(e.key, fn.arity!) : undefined
       if (args) { const xs = args.map(a => evalE(a, env, st, m)); return naturalIn(callOf(fn!)(...xs), `${e.map}(${xs.join(', ')})`) }
       const key = evalE(e.key, env, st, m)
@@ -410,6 +437,7 @@ const directCall = (d: DirectFn): ((...args: number[]) => number) => {
   // Arithmetic inside an equation is evaluated just as in generated code; no paired key is needed for calls.
   const memo = new Map<string, [number, number]>()
   const value = (e: E, env: Env): number => {
+    observeEval()
     switch (e.op) {
       case 'const': return e.value
       case 'var': return env[e.name]!
@@ -421,6 +449,12 @@ const directCall = (d: DirectFn): ((...args: number[]) => number) => {
       case 'max': return Math.max(value(e.a, env), value(e.b, env))
       case 'if': return condition(e.c, env) ? value(e.then, env) : value(e.else, env)
       case 'get': {
+        const intrinsic = parseWordDivisionName(e.map)
+        if (intrinsic) {
+          const args = wordDivisionArgs(e.key, intrinsic.width)
+          if (!args) throw new Error('invalid compact word-division argument tuple')
+          return wordDivisionValue(intrinsic.width, intrinsic.part, intrinsic.index, args.map(a => value(a, env)))
+        }
         const fn = d.uses[e.map]!, args = pairedArgs(e.key, fn.arity ?? 1)
         return args ? callOf(fn)(...args.map(a => value(a, env))) : fnOf(fn)(value(e.key, env))
       }
@@ -428,6 +462,7 @@ const directCall = (d: DirectFn): ((...args: number[]) => number) => {
     }
   }
   const condition = (c: C, env: Env): boolean => {
+    observeEval()
     switch (c.op) {
       case '<': return value(c.a, env) < value(c.b, env)
       case '<=': return value(c.a, env) <= value(c.b, env)
@@ -509,6 +544,7 @@ export function pairedArgs(key: E, n: number): E[] | undefined {
 }
 const alike = (a: E, b: E): boolean => a === b || JSON.stringify(a) === JSON.stringify(b)
 export function evalC(c: C, env: Env, st: State, m: Machine): boolean {
+  observeEval()
   switch (c.op) {
     case '<': return evalE(c.a, env, st, m) < evalE(c.b, env, st, m)
     case '<=': return evalE(c.a, env, st, m) <= evalE(c.b, env, st, m)
@@ -518,6 +554,16 @@ export function evalC(c: C, env: Env, st: State, m: Machine): boolean {
     case 'not': return !evalC(c.x, env, st, m)
     case 'flag': return env[`?${c.name}`] === 1
     case 'all': {
+      const finite = finiteBound(c)
+      if (finite) {
+        runtimeWall.check?.('finite quantifier')
+        const size = naturalIn(evalE(finite, env, st, m), `size of ${c.finite}`)
+        for (let key = 0; key < size; key++) {
+          if ((key & 255) === 0) runtimeWall.check?.('finite quantifier')
+          if (!evalC(c.c, {...env, [c.key]: key}, st, m)) return false
+        }
+        return true
+      }
       const names = boundOf(c), keys = tupleKeys(c, env, st, m)
       const go = (i: number, at: Env): boolean => (i === names.length ? evalC(c.c, at, st, m) : keys.every(key => go(i + 1, {...at, [names[i]!]: key})))
       return go(0, env)
@@ -528,6 +574,11 @@ export function evalC(c: C, env: Env, st: State, m: Machine): boolean {
 // (a read reads the machine's functions as they are when it runs, which a table swap changes; a quantified condition and
 // a function of several arguments go through evalC and evalE). For a term read at many rows (the engine's views).
 export function compileE(e: E, m: Machine): (env: Env, st: State) => number {
+  const run = compileENode(e, m)
+  // A get either charges its own node or delegates it to evalE, never both.
+  return e.op === 'get' ? run : (env, st) => { observeEval(); return run(env, st) }
+}
+function compileENode(e: E, m: Machine): (env: Env, st: State) => number {
   switch (e.op) {
     case 'var': { const name = e.name; return (env, st) => { const v = num(env[name]) ?? num(st.scalars[name]); if (v === undefined) throw new Error(`no value for ${name}`); return v } }
     case 'const': { const v = e.value; return () => v }
@@ -541,10 +592,12 @@ export function compileE(e: E, m: Machine): (env: Env, st: State) => number {
     case 'tup': { const a = compileE(e.a, m), b = compileE(e.b, m); return (env, st) => cpair(a(env, st), b(env, st)) }
     case 'proj': { const a = compileE(e.a, m), k = e.k; return (env, st) => cunpair(a(env, st))[k] }
     case 'get': {
+      if (parseWordDivisionName(e.map)) return (env, st) => evalE(e, env, st, m)
       const map = e.map, key = compileE(e.key, m)
       return (env, st) => {
         const fn = m.fns?.[map]
         if (fn?.call && pairedArgs(e.key, fn.arity!)) return evalE(e, env, st, m)
+        observeEval()
         const k = key(env, st)
         return fn ? naturalIn(fnOf(fn)(k), `${map}(${k})`) : st.maps[map]!.get(k) ?? st.defaults?.[map] ?? m.maps![map]!
       }
@@ -552,6 +605,11 @@ export function compileE(e: E, m: Machine): (env: Env, st: State) => number {
   }
 }
 export function compileC(c: C, m: Machine): (env: Env, st: State) => boolean {
+  const run = compileCNode(c, m)
+  // Quantified conditions delegate the whole evaluation to the interpreter.
+  return c.op === 'all' ? run : (env, st) => { observeEval(); return run(env, st) }
+}
+function compileCNode(c: C, m: Machine): (env: Env, st: State) => boolean {
   switch (c.op) {
     case '<': { const a = compileE(c.a, m), b = compileE(c.b, m); return (env, st) => a(env, st) < b(env, st) }
     case '<=': { const a = compileE(c.a, m), b = compileE(c.b, m); return (env, st) => a(env, st) <= b(env, st) }
@@ -599,7 +657,7 @@ function tupleOf(w: {each: string, value: E}, parts: number): TupleWrite {
   if (!byParts) tupleWrites.set(w, (byParts = new Map()))
   let t = byParts.get(parts)
   if (!t) {
-    const e = eachParts(w, parts), body: C = {op: '=', a: e.value, b: {op: 'const', value: 0}}, free = crossFree(body, e.names)
+    const e = eachParts(w, parts), body: C = observeAst(()=>({op: '=', a: e.value, b: observeAst(()=>({op: 'const', value: 0}))})), free = crossFree(body, e.names)
     t = {...e, bs: e.names.map(name => breaksOf(free, name)), crossed: JSON.stringify(free) !== JSON.stringify(body), reads: new WeakMap()}
     byParts.set(parts, t)
   }
@@ -658,15 +716,46 @@ function unchanged(t: TupleWrite, map: string, env: Env, st: State, m: Machine):
     if (c.op === 'and' || c.op === 'or') {
       const xs: C[] = []
       for (const y of c.xs) { const v = cond(y); if (v === (c.op === 'or')) return v; if (typeof v !== 'boolean') xs.push(v) }
-      return xs.length === 0 ? c.op === 'and' : xs.length === 1 ? xs[0]! : {op: c.op, xs}
+      return xs.length === 0 ? c.op === 'and' : xs.length === 1 ? xs[0]! : observeAst(()=>({op: c.op, xs}))
     }
     return c
   }
-  const term = (e: E): E => { if (e.op !== 'if') return e; const c = cond(e.c); return c === true ? term(e.then) : c === false ? term(e.else) : {...e, c: c as C} }
-  const v = term(t.value), own = (e: E) => e.op === 'get' && e.map === map && JSON.stringify(e.key) === JSON.stringify(tuple(t.names.map((name): E => ({op: 'var', name}))))
+  const term = (e: E): E => { if (e.op !== 'if') return e; const c = cond(e.c); return c === true ? term(e.then) : c === false ? term(e.else) : observeAst(()=>({...e, c: c as C})) }
+  const v = term(t.value), own = (e: E) => e.op === 'get' && e.map === map && JSON.stringify(e.key) === JSON.stringify(tuple(t.names.map((name): E => (observeAst(()=>({op: 'var', name}))))))
   if (own(v)) return true
   const zeroOne = () => [...(st.maps[map]?.values() ?? [])].every(x => x === 0 || x === 1) && (st.defaults?.[map] ?? m.maps![map]!) <= 1
   return v.op === 'if' && v.then.op === 'const' && v.then.value === 1 && v.else.op === 'const' && v.else.value === 0 && v.c.op === '<=' && v.c.a.op === 'const' && v.c.a.value === 1 && own(v.c.b) && zeroOne()
+}
+
+// Exact value of a declared map sum directly from a state's maps and defaults (independent of sumRuntime's finite-cover
+// delta). Throws RangeError when the sum's term is non-zero past the stored cells (an infinite sum over all naturals).
+export function exactMapSum(m: Machine, name: string, sum: {key: string, term: E}, st: State): number {
+  const read = mapsIn(sum.term)
+  for (const mp of read) if (st.defaults?.[mp] === undefined && m.maps?.[mp] === undefined) throw new RangeError(`${m.name}: map ${mp} is not declared on the machine`)
+  const dfltState: State = {scalars: {}, maps: Object.fromEntries(read.map(mp => [mp, new Map<number, number>()])), ...(st.defaults ? {defaults: st.defaults} : {})}
+  const d = evalE(sum.term, {[sum.key]: 0}, dfltState, m)
+  if (d !== 0) throw new RangeError(`${m.name}: the sum ${name} is infinite (its term is ${d} past the stored cells)`)
+  if (!read.length) return 0
+  let total = 0
+  const env: Env = {[sum.key]: 0}
+  if (read.length === 1) {
+    const cells = st.maps[read[0]!]
+    if (cells) for (const key of cells.keys()) { env[sum.key] = key; total = exact(total + evalE(sum.term, env, st, m)) }
+    return total
+  }
+  const keys = new Set<number>()
+  for (const mp of read) for (const key of st.maps[mp]?.keys() ?? []) keys.add(key)
+  for (const key of keys) { env[sum.key] = key; total = exact(total + evalE(sum.term, env, st, m)) }
+  return total
+}
+// Sums whose term reads at least one map written at every key (`each`): sumRuntime's finite-cover delta is only valid
+// when the write's cover goal holds, so the runtimes recompute these sums directly from the post-step maps instead.
+export function recomputedSums(m: Machine): Set<string> {
+  const out = new Set<string>()
+  for (const [name, sum] of Object.entries(m.sums ?? {})) {
+    if (mapsIn(sum.term).some(mp => { const w = m.step.maps?.[mp]; return !!w && 'each' in w })) out.add(name)
+  }
+  return out
 }
 
 // The machine a runtime steps (with a history, kernel.ts's plain machine), its queries, and the inputs a request carries.
@@ -682,7 +771,7 @@ function runnable(m: Machine) {
 export function leastsIn(m: Machine, env: Env, st: State): Env {
   const out: Env = {}
   for (const [name, l] of Object.entries(m.leasts ?? {})) {
-    const keys = keysAt(st, mapsIn({op: 'and', xs: [l.where, ...l.by.flatMap(b => [b.e, ...(b.neg ? [b.neg] : [])].map(e => ({op: '=', a: e, b: e}) as C))]}).filter(mp => !m.fns?.[mp])), past = keys.pop()!
+    const keys = keysAt(st, mapsIn(observeAst(()=>({op: 'and', xs: [l.where, ...l.by.flatMap(b => [b.e, ...(b.neg ? [b.neg] : [])].map(e => (observeAst(()=>({op: '=', a: e, b: e}))) as C))]}))).filter(mp => !m.fns?.[mp])), past = keys.pop()!
     const at = (key: number): Env => ({...env, ...out, [l.key]: key})
     if (evalC(l.where, at(past), st, m)) throw new RangeError(`${m.name}: ${name} has no least (its condition holds at every key past the cells)`)
     let best: {key: number, by: number[]} | undefined
@@ -744,7 +833,7 @@ export const numbersOf = (input: Request): Record<string, number> => Object.from
 const refused = (m: Machine) => `${m.name}: the request fails the rule's assumption, so no proof covers the step it would take`
 // The interpreter: persistent (a step leaves the state it was given as it was), so searches can branch from any state.
 export function interpret(m: Machine, checkpoint?: () => void) {
-  const {h, plain, carried} = runnable(m), arity = mapArities(plain)
+  const {h, plain, carried} = runnable(m), arity = mapArities(plain), recompute = recomputedSums(m)
   const args = (params: Env, input?: Request): Env => {
     const env: Env = {}
     for (const p of m.params) env[p] = naturalIn(params[p], `param ${p}`)
@@ -797,13 +886,20 @@ export function interpret(m: Machine, checkpoint?: () => void) {
       if (m.leasts) Object.assign(env, leastsIn(m, env, st))
       for (const [name, c] of Object.entries(plain.step.flags ?? {})) env[`?${name}`] = evalC(c, env, st, plain) ? 1 : 0
       if (m.assume && !evalC(m.assume, env, st, plain)) throw new RangeError(refused(m))
+      if (plain.primitiveFailure && evalC(plain.primitiveFailure, env, st, plain)) {
+        const error = new RangeError(`${m.name}: fixed-width primitive failed`); error.name = 'PrimitiveFailure'; throw error
+      }
       const scalars = {...st.scalars}
-      for (const [name, e] of Object.entries(plain.step.state ?? {})) scalars[name] = evalE(e, env, st, plain)
+      for (const [name, e] of Object.entries(plain.step.state ?? {})) if (!recompute.has(name)) scalars[name] = evalE(e, env, st, plain)
       const writes = Object.entries(plain.step.maps ?? {}).map(([name, w]) => [name, 'each' in w ? writeEvery(w, env, st, plain, arity[name] ?? 1, name) : {key: evalE(w.key, env, st, plain), value: evalE(w.value, env, st, plain)}] as const)
       const maps = Object.fromEntries(Object.entries(given.maps).map(([name, cells]) => [name, new Map(cells)]))
       const defaults = {...given.defaults}
       for (const [name, w] of writes) if ('cells' in w) { maps[name] = w.cells; defaults[name] = w.default } else maps[name]!.set(w.key, w.value)
       const withDefaults = Object.keys(defaults).length ? {defaults} : {}
+      if (recompute.size) {
+        const post: State = {scalars, maps, ...withDefaults}
+        for (const name of recompute) scalars[name] = exactMapSum(m, name, m.sums![name]!, post)
+      }
       if (!h) return {scalars, maps, ...withDefaults}
       const kept = evalC(h.keep, env, st, plain)
       return {scalars, maps, history: kept ? [...records, Object.fromEntries(h.record.map(f => [f, env[f]!]))] : records, ...(h.prune ? {last: env[h.prune.order]} : {})}
@@ -813,48 +909,12 @@ export function interpret(m: Machine, checkpoint?: () => void) {
 
 // The same machine as JavaScript source: what an app ships. A step reads the state it was given (every query, flag,
 // scalar, key and value first), then writes the maps and the records in place, so it costs the same however large they
-// grow; the state passed in is consumed. fork copies a state to branch from.
-// The runtime's helpers: a compiled module declares the ones it calls (and the ones those call), no others.
-const RUNTIME: [string, string][] = [
-  ['$n', `function $n(v, what) { if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) throw new RangeError(what + ' must be a natural below 2^53, not ' + v); return v; }`],
-  ['$x', `function $x(v) { if (v > 9007199254740991) throw new RangeError('a value passed 2^53 - 1, past which the proofs over the naturals no longer describe the run'); return v; }`],
-  ['$p', `function $p(a, b) { const s = a + b, v = (s % 2 === 0 ? (s / 2) * (s + 1) : s * ((s + 1) / 2)) + b; if (!Number.isSafeInteger(v)) throw new RangeError('a tuple key passed 2^53 - 1, past which the proofs over the naturals no longer describe the run'); return v; }`],
-  ['$u', `function $u(z) { const tri = t => (t % 2 === 0 ? (t / 2) * (t + 1) : t * ((t + 1) / 2)); let s = Math.floor((Math.sqrt(8 * z + 1) - 1) / 2); while (s > 0 && tri(s) > z) s--; while (tri(s + 1) <= z) s++; const b = z - tri(s); return [s - b, b]; }`],
-  ['$m', `function $m(v, what) { if (!(v instanceof Map)) throw new RangeError(what + ' must be a Map of naturals'); for (const [key, x] of v) { $n(key, 'a key of ' + what); $n(x, 'a cell of ' + what); } return v; }`],
-  // ($unique: the naturals of `vals` (each at most `top`) sorted and made unique. A dense range is marked in a reused
-  // stamp buffer and read back in key order, no sort and no Set per step; a sparse one falls back to a Set and a sort.
-  // The stamp never reaches 2^32 − 1: at that count the buffer is zeroed and the stamps restart at 1, so a stale mark
-  // can never equal a live stamp; a grown buffer starts at 0 likewise.)
-  ['$unique', `function $unique(vals, top) { if (top > 4 * vals.length + 64 || top > 1048576) return [...new Set(vals)].sort((a, b) => a - b); let buf = $unique.buf; if (!buf || buf.length <= top) { buf = new Uint32Array(Math.max(top + 1, buf ? 2 * buf.length : 256)); $unique.buf = buf; $unique.stamp = 0; } let s = $unique.stamp + 1; if (s >= 0xFFFFFFFF) { buf.fill(0); s = 1; } $unique.stamp = s; for (let i = 0; i < vals.length; i++) buf[vals[i]] = s; const out = []; for (let i = 0; i <= top; i++) if (buf[i] === s) out.push(i); return out; }`],
-  ['$keys', `function $keys(maps, names) { const keys = []; let past = 0; for (const n of Object.keys(maps)) for (const key of maps[n].keys()) if (key + 1 > past) past = key + 1; for (const n of names) for (const key of maps[n].keys()) keys.push(key); const out = $unique(keys, past); out.push(past); return out; }`],
-  // ($breaks: every breakpoint q of the reads and comparisons and its neighbours q − 1 .. q + 2, sorted and unique, then one
-  // past the last. A dense set is marked straight into $unique's stamp buffer (no array of the neighbours and no second
-  // pass); a sparse one goes through $unique's Set path. Both give the same list.)
-  ['$breaks', `function $breaks(maps, reads, cmps) { const p = [0]; let top = 0; for (const [n, d, minus] of reads) { for (const s of maps[n].keys()) { const q = minus ? s + d : s - d; if (q >= 0) { p.push(q); if (q > top) top = q; } } if (minus) { p.push(d); if (d > top) top = d; } } for (const [v, d, minus] of cmps) { if (minus) { p.push(v + d); p.push(d); if (v + d > top) top = v + d; } else if (v >= d) { p.push(v - d); if (v - d > top) top = v - d; } } const t2 = top + 2; if (t2 > 16 * p.length + 64 || t2 > 1048576) { const vals = []; for (let j = 0; j < p.length; j++) { const q = p[j]; for (let i = -1; i <= 2; i++) if (q + i >= 0) vals.push(q + i); } const out = $unique(vals, t2); out.push(out[out.length - 1] + 1); return out; } let buf = $unique.buf; if (!buf || buf.length <= t2) { buf = new Uint32Array(Math.max(t2 + 1, buf ? 2 * buf.length : 256)); $unique.buf = buf; $unique.stamp = 0; } let s = $unique.stamp + 1; if (s >= 0xFFFFFFFF) { buf.fill(0); s = 1; } $unique.stamp = s; for (let j = 0; j < p.length; j++) { const q = p[j]; for (let i = q > 0 ? q - 1 : 0; i <= q + 2; i++) buf[i] = s; } const out = []; for (let i = 0; i <= t2; i++) if (buf[i] === s) out.push(i); out.push(out[out.length - 1] + 1); return out; }`],
-  // A condition at every two keys that holds wherever x(k) differs from y(k1): only the pairs whose values match are read.
-  ['$join', `function $join(ks, x, y, f) { const by = new Map(); for (const k1 of ks) { const v = y(k1), l = by.get(v); if (l) l.push(k1); else by.set(v, [k1]); } return ks.every(k => { const l = by.get(x(k)); return l === undefined || l.every(k1 => f(k, k1)); }); }`],
-  ['$spread', `function $spread(keys, n) { const vals = []; let top = 0; for (const k of keys) for (let i = 0; i < n; i++) { vals.push(k + i); if (k + i > top) top = k + i; } return $unique(vals, top); }`],
-  // (the interpreter's writeEvery: each breakpoint, and each stretch between two at one key of it, filled only where it
-  // holds other than the value past the last)
-  ['$dense', `function $dense(keys, f) { const top = keys[keys.length - 1], d = f(top), cells = new Map(); for (let i = 0; i + 1 < keys.length; i++) { const key = keys[i], v = f(key); if (v !== d) cells.set(key, v); if (keys[i + 1] > key + 1) { const u = f(key + 1); if (u !== d) { if (keys[i + 1] - key > 1000000) throw new RangeError('a write at every key fills a stretch of more than a million keys (' + (key + 1) + ' to ' + (keys[i + 1] - 1) + ')'); for (let k2 = key + 1; k2 < keys[i + 1]; k2++) cells.set(k2, u); } } } return {cells, d}; }`],
-  // (a request's count map in the generated code: each cell its sum, computed when first read, as carriedView's CountCells)
-  ['$cells', `class $cells extends Map { constructor(at) { super(); this.at = at; } get(x) { let v = super.get(x); if (v === undefined) { v = this.at(x); super.set(x, v); } return v; } }`],
-  ['$every', `function $every(keys, f) { const past = keys[keys.length - 1], d = f(past), cells = new Map(); for (let i = 0; i < keys.length - 1; i++) { const v = f(keys[i]); if (v !== d) cells.set(keys[i], v); } return {cells, d}; }`],
-]
-function runtimeFor(code: string): string {
-  const used = new Set<string>()
-  for (let grew = true; grew;) {
-    grew = false
-    const text = code + RUNTIME.filter(([name]) => used.has(name)).map(([, src]) => src).join('')
-    for (const [name] of RUNTIME) if (!used.has(name) && text.includes(`${name}(`)) { used.add(name); grew = true }
-  }
-  return RUNTIME.filter(([name]) => used.has(name)).map(([, src]) => `${src}\n`).join('')
-}
+// grow; the state passed in is consumed. fork copies a state to branch from. (Runtime helpers live in core/codegen.ts.)
 
 // A condition over two keys, k and k1, that holds wherever a term of k alone differs from a term of k1 alone: an
 // implication (a not-and, or an or with one) whose premises include x(k) = y(k1). The runtime then reads only the pairs
 // whose values match ($join), the rest holding by the premise: rows plus matches, not rows squared.
-function joinOf(c: C, k: string, k1: string): {x: E, y: E} | undefined {
+export function joinOf(c: C, k: string, k1: string): {x: E, y: E} | undefined {
   const reads = (t: E | C, key: string) => JSON.stringify(t).includes(`"op":"var","name":${JSON.stringify(key)}`)
   const premises = c.op === 'not' && c.x.op === 'and' ? c.x.xs : c.op === 'or' ? c.xs.flatMap(x => (x.op === 'not' ? (x.x.op === 'and' ? x.x.xs : [x.x]) : [])) : []
   for (const p of premises) {
@@ -870,9 +930,9 @@ export function compileJs(m: Machine): string { return compileJsMode(m, false) }
 // fastStep keeps the input state persistent. Its fork can wait until every
 // precondition and right-hand side has been evaluated, just before the writes.
 function compileJsMode(m: Machine, persistent: boolean, cells?: CompiledCells): string {
-  const {h, plain, queries, carried} = runnable(m)
+  const {h, plain, queries, carried} = runnable(m), recompute = recomputedSums(m)
   // (a condition or a write at every key over a tuple key: the interpreter decides those, part by part)
-  const atEvery = [...Object.values(plain.step.flags ?? {}).filter(c => c.op === 'all'), ...Object.values(plain.step.maps ?? {}).filter(w => 'each' in w)]
+  const atEvery = [...Object.values(plain.step.flags ?? {}).filter(c => c.op === 'all' && c.finite === undefined), ...Object.values(plain.step.maps ?? {}).filter(w => 'each' in w)]
   const arity = mapArities(plain)
   if (JSON.stringify(atEvery).includes('"op":"tup"') || Object.entries(plain.step.maps ?? {}).some(([map, w]) => 'each' in w && (arity[map] ?? 1) > 1))
     throw new Error(`${m.name}: compileJs takes no tuple key at every key (interpret runs it)`)
@@ -880,53 +940,46 @@ function compileJsMode(m: Machine, persistent: boolean, cells?: CompiledCells): 
   const flags = Object.keys(plain.step.flags ?? {}), carriedMaps = m.inputMaps ?? [], fns = Object.keys(m.fns ?? {})
   // A key bound by a quantified flag or a write at every key is the JS parameter k (k1, k2 for a flag's further keys).
   let bound: Record<string, string> = {}
-  const ex = (e: E): string => {
-    switch (e.op) {
-      case 'var': return bound[e.name] ?? (e.name.startsWith('r.') ? `r[${id(e.name.slice(2))}]` : plain.params.includes(e.name) || plain.inputs.includes(e.name) ? `env[${id(e.name)}]` : `s[${id(e.name)}]`)
-      case 'const': return String(e.value)
-      case 'add': return `$x(${ex(e.a)} + ${ex(e.b)})`
-      case 'sub': return `Math.max(0, ${ex(e.a)} - ${ex(e.b)})`
-      case 'mul': return `$x(${e.k} * ${ex(e.a)})`
-      case 'prod': return `$x(${ex(e.a)} * ${ex(e.b)})`
-      case 'min': return `Math.min(${ex(e.a)}, ${ex(e.b)})`
-      case 'max': return `Math.max(${ex(e.a)}, ${ex(e.b)})`
-      case 'if': return `(${cx(e.c)} ? ${ex(e.then)} : ${ex(e.else)})`
-      case 'tup': return `$p(${ex(e.a)}, ${ex(e.b)})`
-      case 'proj': return `$u(${ex(e.a)})[${e.k}]`
-      case 'get': {
-        const fn = m.fns && Object.hasOwn(m.fns, e.map) ? m.fns[e.map] : undefined, args = fn?.call ? pairedArgs(e.key, fn.arity!) : undefined
-        if (args) return `$n(fnc${fns.indexOf(e.map)}(${args.map(ex).join(', ')}), ${id(`${e.map}()`)})`
-        return fns.includes(e.map) ? `$n(fn${fns.indexOf(e.map)}(${ex(e.key)}), ${id(`${e.map}()`)})` : `(maps[${id(e.map)}].get(${ex(e.key)}) ?? ${carriedMaps.includes(e.map) ? '0' : `dft[${id(e.map)}] ?? ${plain.maps![e.map]}`})`
+  const {printE: ex, printC: cx} = createPrinter({
+    wrapArith: s => `$x(${s})`,
+    onVar: name => bound[name] ?? (name.startsWith('r.') ? `r[${id(name.slice(2))}]` : plain.params.includes(name) || plain.inputs.includes(name) ? `env[${id(name)}]` : `s[${id(name)}]`),
+    onGet: (map, key, printE) => {
+      const intrinsic = parseWordDivisionName(map)
+      if (intrinsic) {
+        const args = wordDivisionArgs(key, intrinsic.width)
+        if (!args) throw new Error(`${map} needs a right-nested word division tuple key`)
+        return `$wordDivisionValue(${intrinsic.width}, ${id(intrinsic.part)}, ${intrinsic.index}, [${args.map(printE).join(', ')}])`
       }
-    }
-  }
-  const cx = (c: C): string => {
-    switch (c.op) {
-      case '<': return `(${ex(c.a)} < ${ex(c.b)})`
-      case '<=': return `(${ex(c.a)} <= ${ex(c.b)})`
-      case '=': return `(${ex(c.a)} === ${ex(c.b)})`
-      case 'and': return c.xs.length ? `(${c.xs.map(cx).join(' && ')})` : 'true'
-      case 'or': return c.xs.length ? `(${c.xs.map(cx).join(' || ')})` : 'false'
-      case 'not': return `(!${cx(c.x)})`
-      case 'flag': return `flag${flags.indexOf(c.name)}`
-      case 'all': {
-        const names = boundOf(c), ks = names.map((_, i) => (i ? `k${i}` : 'k')), keys = names.length === 1 ? keysJs(c.c, c.key) : tupleJs(c), outer = bound
-        bound = {...bound, ...Object.fromEntries(names.map((n, i) => [n, ks[i]!]))}
-        const body = cx(c.c)
+      const fn = m.fns && Object.hasOwn(m.fns, map) ? m.fns[map] : undefined, args = fn?.call ? pairedArgs(key, fn.arity!) : undefined
+      if (args) return `$n(fnc${fns.indexOf(map)}(${args.map(printE).join(', ')}), ${id(`${map}()`)})`
+      return fns.includes(map) ? `$n(fn${fns.indexOf(map)}(${printE(key)}), ${id(`${map}()`)})` : `(maps[${id(map)}].get(${printE(key)}) ?? ${carriedMaps.includes(map) ? '0' : `dft[${id(map)}] ?? ${plain.maps![map]}`})`
+    },
+    onFlag: name => `flag${flags.indexOf(name)}`,
+    onAll: (c, printE, printC) => {
+      const finite = finiteBound(c)
+      if (finite) {
+        const size = printE(finite), outer = bound
+        bound = {...bound, [c.key]: 'fk'}
+        const body = printC(c.c)
         bound = outer
-        if (names.length === 2) {
-          const j = joinOf(c.c, names[0]!, names[1]!)
-          if (j) {
-            bound = {...bound, [names[0]!]: 'k', [names[1]!]: 'k1'}
-            const x = ex(j.x), y = ex(j.y)
-            bound = outer
-            return `$join(${keys}, k => ${x}, k1 => ${y}, (k, k1) => ${body})`
-          }
-        }
-        return names.length === 1 ? `${keys}.every(k => ${body})` : `(ks => ${ks.map(k => `ks.every(${k} => `).join('')}${body}${')'.repeat(ks.length)})(${keys})`
+        return `(fn => { $finite(); for (let fk = 0; fk < fn; fk++) { if ((fk & 255) === 0) $finite(); if (!${body}) return false; } return true; })($n(${size}, ${id(`size of ${c.finite}`)}))`
       }
-    }
-  }
+      const names = boundOf(c), ks = names.map((_, i) => (i ? `k${i}` : 'k')), keys = names.length === 1 ? keysJs(c.c, c.key) : tupleJs(c), outer = bound
+      bound = {...bound, ...Object.fromEntries(names.map((n, i) => [n, ks[i]!]))}
+      const body = printC(c.c)
+      bound = outer
+      if (names.length === 2) {
+        const j = joinOf(c.c, names[0]!, names[1]!)
+        if (j) {
+          bound = {...bound, [names[0]!]: 'k', [names[1]!]: 'k1'}
+          const x = printE(j.x), y = printE(j.y)
+          bound = outer
+          return `$join(${keys}, k => ${x}, k1 => ${y}, (k, k1) => ${body})`
+        }
+      }
+      return names.length === 1 ? `${keys}.every(k => ${body})` : `(ks => ${ks.map(k => `ks.every(${k} => `).join('')}${body}${')'.repeat(ks.length)})(${keys})`
+    },
+  })
   // The keys a quantifier or a write at every key is decided on (the interpreter's keysAt, or its breakKeys).
   const keysJs = (t: E | C, key: string): string => {
     if (plainKey(t, key)) return `$keys(maps, ${JSON.stringify(mapsIn(t).filter(mp => !fns.includes(mp)))})`
@@ -977,19 +1030,41 @@ function compileJsMode(m: Machine, persistent: boolean, cells?: CompiledCells): 
     bound = {...bound, [l.key]: 'lk'}
     const where = cx(l.where), by = l.by.map(b => (b.neg ? `(${ex(b.e)} - ${ex(b.neg)})` : ex(b.e)))
     bound = outer
-    const ms = mapsIn({op: 'and', xs: [l.where, ...l.by.flatMap(b => [b.e, ...(b.neg ? [b.neg] : [])].map(e => ({op: '=', a: e, b: e}) as C))]}).filter(mp => !fns.includes(mp))
+    const ms = mapsIn(observeAst(()=>({op: 'and', xs: [l.where, ...l.by.flatMap(b => [b.e, ...(b.neg ? [b.neg] : [])].map(e => (observeAst(()=>({op: '=', a: e, b: e}))) as C))]}))).filter(mp => !fns.includes(mp))
     const better = l.by.map((b, i) => `by[${i}] !== bb[${i}] ? by[${i}] ${b.desc ? '>' : '<'} bb[${i}] : `).join('') + 'false'
     lines.push(`{ const ks = $keys(maps, ${JSON.stringify(ms)}), past = ks.pop(); let lk = past; if (${where}) throw new RangeError(${id(`${m.name}: ${name} has no least (its condition holds at every key past the cells)`)}); let bk, bb; for (lk of ks.sort((a, b) => a - b)) { if (!(${where})) continue; const by = [${by.join(', ')}]; if (bk === undefined || (${better})) { bk = lk; bb = by; } } env[${id(name)}] = bk ?? 0; env[${id(l.some)}] = bk === undefined ? 0 : 1; }`)
   }
+  const sumEx = (e: E, keyVar?: string): string => createPrinter({
+    wrapArith: s => `$x(${s})`,
+    onVar: () => { throw new Error(`${m.name}: unexpected expression var in sum term`) },
+    onPair: () => { throw new Error(`${m.name}: unexpected expression tup in sum term`) },
+    onProj: () => { throw new Error(`${m.name}: unexpected expression proj in sum term`) },
+    onGet: map => (keyVar ? `(state.maps[${id(map)}].get(${keyVar}) ?? dft[${id(map)}] ?? ${plain.maps![map]!})` : `(dft[${id(map)}] ?? ${plain.maps![map]!})`),
+    onFlag: () => { throw new Error(`${m.name}: unexpected condition flag in sum term`) },
+    onAll: () => { throw new Error(`${m.name}: unexpected condition all in sum term`) },
+  }).printE(e)
+  const stepScalars = Object.entries(plain.step.state ?? {}).filter(([name]) => !recompute.has(name))
   lines.push(...flags.map((name, i) => `const flag${i} = ${cx(plain.step.flags![name]!)};`),
     // The rule's own assumption, as `allowed` (core/watch.ts) reads it (a history's machine assumes more: its relations).
     ...(m.assume ? [`if (!${cx(m.assume)}) throw new RangeError(${id(refused(m))});`] : []),
-    `const scalars = {...s, ${Object.entries(plain.step.state ?? {}).map(([name, e]) => `${id(name)}: ${ex(e)}`).join(', ')}};`,
+    ...(plain.primitiveFailure ? [`if (${cx(plain.primitiveFailure)}) { const e = new RangeError(${id(`${m.name}: fixed-width primitive failed`)}); e.name = "PrimitiveFailure"; throw e; }`] : []),
+    `const scalars = {${['...s', ...stepScalars.map(([name, e]) => `${id(name)}: ${ex(e)}`)].join(', ')}};`,
     ...[...sharedBreaks].map(([text, bk]) => `const ${bk} = ${breaksJs(JSON.parse(text) as Breaks)};`),
     ...writes.map(([name, w], i) => ('each' in w ? `const write${i} = ${every(w, sharedOf(name))};` : `const key${i} = ${ex(w.key)}, value${i} = ${ex(w.value)};`)))
   if (h) lines.push(`const keep = ${cx(h.keep)};`)
   if (persistent) lines.push('state = fork(state);')
   lines.push(...writes.map(([name, w], i) => ('each' in w ? `state.maps[${id(name)}] = write${i}.cells; dft[${id(name)}] = write${i}.d;` : `state.maps[${id(name)}].set(key${i}, value${i});`)))
+  for (const name of recompute) {
+    const sum = m.sums![name]!, read = mapsIn(sum.term), dfltExpr = sumEx(sum.term), atKeyExpr = sumEx(sum.term, '$k')
+    const errMsg = id(`${m.name}: the sum ${name} is infinite (its term is `)
+    if (!read.length) {
+      lines.push(`{ const $d = ${dfltExpr}; if ($d !== 0) throw new RangeError(${errMsg} + $d + " past the stored cells)"); scalars[${id(name)}] = 0; }`)
+    } else if (read.length === 1) {
+      lines.push(`{ const $d = ${dfltExpr}; if ($d !== 0) throw new RangeError(${errMsg} + $d + " past the stored cells)"); let $sum = 0; for (const $k of state.maps[${id(read[0]!)}].keys()) $sum = $x($sum + ${atKeyExpr}); scalars[${id(name)}] = $sum; }`)
+    } else {
+      lines.push(`{ const $d = ${dfltExpr}; if ($d !== 0) throw new RangeError(${errMsg} + $d + " past the stored cells)"); const $ks = new Set(); ${read.map(mp => `for (const $k of state.maps[${id(mp)}].keys()) $ks.add($k);`).join(' ')} let $sum = 0; for (const $k of $ks) $sum = $x($sum + ${atKeyExpr}); scalars[${id(name)}] = $sum; }`)
+    }
+  }
   if (h) lines.push(`if (keep) records.push({${h.record.map(f => `${id(f)}: env[${id(f)}]`).join(', ')}});`,
     // Drop the spent prefix now and then, not every step: amortized, each record is moved a bounded number of times.
     'if (head > 1024 && 2 * head > records.length) { records.splice(0, head); head = 0; }',
@@ -1021,12 +1096,13 @@ function compileJsMode(m: Machine, persistent: boolean, cells?: CompiledCells): 
 export function fork(state) {
   return {scalars: {...state.scalars}, maps: Object.fromEntries(Object.entries(state.maps).map(([name, cells]) => [name, new Map(cells)])), ...(state.defaults ? {defaults: {...state.defaults}} : {})${h ? ', history: state.history.slice(state.head), head: 0, last: state.last' : ''}};
 }
-export function step(params, state, input) {
+export function step(params, state, input${hasFinite(plain) ? ', $finite = () => { throw new Error("finite sort step requires a cancellation callback"); }' : ''}) {
   ${lines.join('\n  ')}
 }
 `
   return `// Generated from the machine ${m.name}. step consumes its state: keep the one it returns (fork to branch).
-${runtimeFor(fnDefs + code)}${fnDefs}${code}`
+${runtimeFor(fnDefs + code)}const $wordDivisionValue = ${wordDivisionValue.toString()};
+${fnDefs}${code}`
 }
 
 // Generated code as a function. Every caller passes source this library generated from its own terms, or a function's
@@ -1037,15 +1113,27 @@ export function compileFunction<F>(params: string[], body: string): F {
   return new Function(...params, body) as F
 }
 // compileJs's module, loaded: init, fork and step.
-export type Compiled = {init: (params: object) => State & {head?: number}, fork: (st: State) => State, step: (params: object, st: State, input: object) => State & {head?: number}, cells?: (params: object, st: State, input: object, tick: () => void) => Record<string, Map<number, number>>}
+export type Compiled = {init: (params: object) => State & {head?: number}, fork: (st: State) => State, step: (params: object, st: State, input: object, finiteCheck?: () => void) => State & {head?: number}, cells?: (params: object, st: State, input: object, tick: () => void) => Record<string, Map<number, number>>}
 // The counts the generated `cells` computes (their declarations) and the maps the request carries besides them.
 type CompiledCells = {decls: NonNullable<Machine['counts']>, inputMaps: string[]}
 export const loadJs = (m: Machine): Compiled => loadJsMode(m, false)
-const loadJsMode = (m: Machine, persistent: boolean, cells?: CompiledCells): Compiled => compileFunction<() => Compiled>([], `${compileJsMode(m, persistent, cells).replace(/^export function/gm, 'function')}\nreturn {init, fork, step${cells ? ', cells' : ''}}`)()
+const loadJsMode = (m: Machine, persistent: boolean, cells?: CompiledCells): Compiled => {
+  const js = compileFunction<() => Compiled>([], `${compileJsMode(m, persistent, cells).replace(/^export function/gm, 'function')}\nreturn {init, fork, step${cells ? ', cells' : ''}}`)()
+  if (hasFinite(m)) {
+    // Standalone generated modules require an explicit cooperative callback.
+    // The loaded runtime uses the same cancellation bridge as the interpreter.
+    const step = js.step
+    js.step = (params, st, input, check = () => runtimeWall.check?.('finite quantifier')) => step(params, st, input, check)
+  }
+  return js
+}
 // The interpreter's step (persistent: a copy of the state each) through loadJs's, several times faster, a request's counts
 // given to it as maps the request carries (carriedView's, each cell its sum when read); none with a history, or where the
 // generator refuses the machine.
 export function fastStep(m: Machine): ((params: Env, st: State, input: Request) => State) | undefined {
+  // Its static per-step charge cannot account for a parameter-sized loop.
+  // Proof-time callers must use the interruptible, per-node interpreter instead.
+  if (hasFinite(m)) return undefined
   // (the counts the step itself reads, in its guards, flags, writes or assumption: a count only a law reads is never
   // computed for a step; a count's body may read another count, so the closure is taken)
   const all = m.counts ?? {}, read = new Set<string>()
@@ -1057,8 +1145,12 @@ export function fastStep(m: Machine): ((params: Env, st: State, input: Request) 
   // (the counts compiled with the step, unless the machine has least keys, whose names the step alone computes)
   const compiledCells = cs.length && !Object.keys(m.leasts ?? {}).length
   try { if (m.history) return undefined; js = loadJsMode({...m, counts: undefined, inputMaps: [...m.inputMaps ?? [], ...cs]}, true, compiledCells ? {decls, inputMaps: m.inputMaps ?? []} : undefined) } catch { return undefined }
-  const only = cs.length ? {...m, counts: decls} : m, tick = () => runtimeWall.check?.('derived count')
+  let stepEvals = 0
+  walk([m.step, m.assume ?? null, m.leasts ?? null], o => { if (typeof o.op === 'string') stepEvals++ })
+  const only = cs.length ? {...m, counts: decls} : m, tick = () => { if (completeWorkProfile.enabled) startWork('ticks', 1, 'derived count'); else coreMeter.ticks += 1; runtimeWall.check?.('derived count') }
   return (params, st, input) => {
+    // Section 18's static expression-node charge per compiled step invocation.
+    observeEval(stepEvals, true)
     if (!cs.length) return js.step(params, st, input)
     const view = compiledCells ? js.cells!(params, st, input, tick) : carriedView(only, st, input, undefined, params).maps, carried: Request = {...input}
     for (const c of cs) carried[c] = view[c]!
@@ -1147,7 +1239,7 @@ function symC(c: C, s: Sym, truth: boolean): Cases<null> {
 
 // PROVE_DEBUG=1 logs the case counts to stderr; read through globalThis so the module also loads where there is no process.
 const proveDebug = !!env.PROVE_DEBUG
-const debug = (label: string, n: number) => { if (proveDebug) console.error(`[prove] ${label}: ${n} (${Math.round(performance.now())} ms)`) }
+const debug = (label: string, n: number) => { if (proveDebug) console.error(`[prove] ${label}: ${n} (${Math.round(traceNow())} ms)`) }
 // Drops the cases whose path is already impossible, so impossible branches don't multiply.
 function feasible<T>(cases: Cases<T>): Cases<T> {
   return cases.filter(c => {
@@ -1235,8 +1327,8 @@ export function prove(m: Machine, goal: Law, invariants: Law[] = [goal]): Proof 
   // Keys first: how each key the step reads or writes compares with each focus key of the same map, decided once.
   const stepReads = [
     ...Object.values(m.step.flags ?? {}).flatMap(readsOf),
-    ...Object.values(m.step.state ?? {}).flatMap(e => readsOf({op: '=', a: e, b: e})),
-    ...Object.entries(m.step.maps ?? {}).flatMap(([map, w]) => [...('each' in w ? [] : [{map, key: w.key}]), ...readsOf({op: '=', a: w.value, b: w.value})]),
+    ...Object.values(m.step.state ?? {}).flatMap(e => readsOf(observeAst(()=>({op: '=', a: e, b: e})))),
+    ...Object.entries(m.step.maps ?? {}).flatMap(([map, w]) => [...('each' in w ? [] : [{map, key: w.key}]), ...readsOf(observeAst(()=>({op: '=', a: w.value, b: w.value})))]),
   ]
   const pairs = new Map<string, {key: Lin, fkey: Lin}>()
   for (const r of stepReads) {
@@ -1312,10 +1404,9 @@ function renameKey(lin: Lin, from: string, to: Lin | undefined): Lin {
 // just need a stronger invariant.
 export function search(m: Machine, law: Law, depth = 3, bound = 2): {params: Env, trace: Env[]} | undefined {
   const run = interpret(m)
-  const holds = (params: Env, st: State) => {
-    const keys = law.forall ? [...new Set([0, ...Object.values(st.maps).flatMap(cells => [...cells.keys()])])] : [0]
-    return keys.every(key => evalC(law.holds, {...params, ...(law.forall ? {[law.forall]: key} : {})}, st, m))
-  }
+  finiteLawBound(law) // Preserve validation of explicit finite-domain metadata.
+  const condition: C = law.forall ? {op: 'all', key: law.forall, keys: law.keys, c: law.holds, finite: law.finite} : law.holds
+  const holds = (params: Env, st: State) => evalC(condition, params, st, m)
   const tops = new Map<string, number>()
   const conj = (c: C | undefined): C[] => (c === undefined ? [] : c.op === 'and' ? c.xs.flatMap(conj) : [c])
   for (const c of [...conj(m.pre), ...conj(m.assume)]) if ((c.op === '<' || c.op === '<=') && c.a.op === 'var' && c.b.op === 'const') {

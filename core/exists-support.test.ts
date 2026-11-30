@@ -1,8 +1,9 @@
 import {expect, test} from 'bun:test'
+import {tripwireGate} from './clock-tripwire-preload.ts'
 import {everyKey, exists, forall, nat, oneOf, proveRule, rule, when, yes} from './dsl.ts'
 import {cpair, evalC, interpret, type Law, type State} from './machine.ts'
 import {skolemOf, small, smallOf, witnessSupport} from './exists.ts'
-import {proveLaw, proveSetFast, withWall} from '../kernel/prove.ts'
+import {fullWork, proveLaw, proveSetFast, withWall} from '../kernel/prove.ts'
 
 // A generic row join with a forgotten input and two forwarding stages. No
 // helper invariant or ghost is supplied to the public proof request.
@@ -52,8 +53,19 @@ test('an orphan row is a genuine induction counterexample, not a reachable trace
 
 test('co-write provenance closes a renamed forwarding pipeline with nothing written', () => {
   const r = pipeline()
-  expect(withWall(performance.now() + 60000, () => proveRule(r, [safety(r)], {search: {ms: 60000}}))).toMatchObject({proven: true, checked: true})
-}, 90000)
+  // Batch 20261116-191741-58lq7l observed 369_881.1207 normal-path units.
+  // 600_000 is a work-unit margin, not an elapsed-time conversion.
+  const before = fullWork()
+  tripwireGate.active = true
+  try {
+    const v = proveRule(r, [safety(r)], {search: {work: 600_000}})
+    expect(v).toMatchObject({proven: true, checked: true})
+    expect(fullWork() - before).toBeLessThanOrEqual(600_000)
+    const exhausted = proveRule(r, [safety(r)], {search: {work: 0}})
+    expect(exhausted).toMatchObject({proven: false, checked: false, stuck: 'unknown'})
+    expect(exhausted.why).toMatch(/^work budget/)
+  } finally { tripwireGate.active = false }
+}, 180000) // The same 600k work bound completed after 126s in the shared full-file run.
 
 test('co-write provenance rejects a missing allowing relation', () => {
   const bad = pipeline(true)

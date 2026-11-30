@@ -22,17 +22,28 @@ printf '{"name":"smoke","private":true,"type":"module"}\n' > package.json
 npm install --no-audit --no-fund --silent "$tarball" "typescript@$(node -p "require('$root/package.json').devDependencies.typescript")" \
   "@gdp-ts/core@$(node -p "require('$root/package.json').devDependencies['@gdp-ts/core']")"
 cat > smoke.mjs <<'JS'
-import {everyKey, min, nat, proveRule, recur, rule, variant, when} from 'gdp-wired'
+import {everyKey, min, minimizeRun, nat, proveRule, recur, rule, variant, when} from 'gdp-wired'
+import {conformTrace} from 'gdp-wired/trace'
 import {interpret} from 'gdp-wired/machine'
+import {minimizeRunDetailed} from 'gdp-wired/minimize'
 import {leanProject, toLean} from 'gdp-wired/lean'
+import {lift} from 'gdp-wired/lift'
+if (typeof lift !== 'function') throw new Error('gdp-wired/lift: missing product entry point')
 const budget = rule('budget').params({b: nat, m: nat}).inputs({c: nat}).state({s: 0})
   .step(({c, s, b, m}) => ({s: when(s.lt(b), s.plus(min(c, m)), s)}))
-const v = proveRule(budget, [budget.law('spend stays within b + m', ({s, b, m}) => s.atMost(b.plus(m)))])
+const boundedLaw = budget.law('spend stays within b + m', ({s, b, m}) => s.atMost(b.plus(m)))
+const v = proveRule(budget, [boundedLaw])
 if (!v.proven || !v.checked) throw new Error(`not proven: ${JSON.stringify(v)}`)
+const uncapped = budget.step(({c, s, b}) => ({s: when(s.lt(b), s.plus(c), s)}))
+const minRun = minimizeRun(uncapped, boundedLaw, {params: {b: 1, m: 0}, trace: [{c: 0}, {c: 0}, {c: 2}, {c: 0}]})
+const minDet = minimizeRunDetailed(uncapped, boundedLaw, [{c: 0}, {c: 2}], {params: {b: 1, m: 0}})
+if (minRun.trace.length !== 1 || !minDet.minimal || minDet.to !== 1) throw new Error(`minimizeRun: unexpected result ${JSON.stringify({minRun, minDet})}`)
 const run = budget.compiled(), params = budget.encodeParams({b: 100, m: 30})
 let st = run.init(params)
 for (const c of [50, 40, 70, 20]) st = run.step(params, st, budget.encodeInput({c}))
 if (st.scalars.s !== 110) throw new Error(`compiled spend ${st.scalars.s}, not 110`)
+const tr = conformTrace(budget, [JSON.stringify({params: {b: 100, m: 30}}), JSON.stringify({input: {c: 50}, state: {s: 30}}), JSON.stringify({input: {c: 40}, state: {s: 60}})].join('\n'), {laws: [boundedLaw]})
+if (!tr.ok || tr.steps !== 2) throw new Error(`gdp-wired/trace: ${JSON.stringify(tr)}`)
 if (typeof interpret !== 'function') throw new Error('gdp-wired/machine has no interpret')
 const lean = toLean([{id: 'budget', machine: budget.machine, laws: [budget.law('spend stays within b + m', ({s, b, m}) => s.atMost(b.plus(m)))]}])
 if (!lean.includes('theorem law0') || !lean.includes('ρ «s» ≤ (ρ «b» + ρ «m»)')) throw new Error('gdp-wired/lean: no readable statement')
@@ -113,6 +124,28 @@ if (!asyncVerdict.proven || !asyncVerdict.checked || typeof browserCore.rule !==
 console.log(`node ${process.version}: proven, kernel accepts; compiled spend 110; Lean project of ${Object.keys(project).length} files; a gate minted once; a recurrence's lemma used`)
 JS
 node smoke.mjs
+# The installed Node CLI consumes only data. The tiny fixture uses hand-built
+# constant-contradiction certificates, never invariant discovery or search.
+mkdir "$work/lift-input"
+bun "$root/lean-kernel/lift/pipeline-fixture.ts" prepare "$work/lift-input"
+node node_modules/gdp-wired/dist/core/cli.js lift "$work/lift-input/capture" "$work/lift-input/source.json" \
+  --out "$work/lift-output" --emit-only --json > lift.json
+node --input-type=module - "$work/lift-output" <<'JS'
+import {createHash} from 'node:crypto'
+import {readFileSync} from 'node:fs'
+import {join} from 'node:path'
+const directory = process.argv[2], m = JSON.parse(readFileSync('lift.json', 'utf8'))
+if (m.status !== 'EMITTED_NOT_CHECKED' || m.leanExecuted !== false || m.allSizesProven !== false ||
+    m.sourceProjection.sourceTheorems.length !== 1) throw new Error('packaged lift made an invalid acceptance claim')
+for (const file of ['StructuralWeakening', 'TypedSource', 'InvariantSimulation', 'SemanticSums', 'RadixSumTransport']) {
+  if (!m.files[file + '.lean']) throw new Error('packaged lift missing promoted module: ' + file)
+}
+for (const [file, expected] of Object.entries(m.files)) {
+  const actual = createHash('sha256').update(readFileSync(join(directory, file))).digest('hex')
+  if (actual !== expected) throw new Error('packaged lift file hash mismatch: ' + file)
+}
+console.log(`node ${process.version}: packaged lift emitted ${Object.keys(m.files).length} hash-bound files; no source acceptance claimed`)
+JS
 # The CLI, as npx runs it: a TypeScript class with one law stated in a comment (proven) and one broken (exit 1).
 cat > wallet.ts <<'TS'
 export class Wallet {
@@ -132,14 +165,19 @@ npx --no-install gdp-wired check wallet2.ts --no-propose > cli.log || code=$?
 grep -q 'broken   a credit adds one more' cli.log || { cat cli.log; exit 1; }
 echo "gdp-wired check: a proven law exits 0, a broken one 1"
 cat > consumer.ts <<'TS'
-import {bool, forall, fun, nat, proveRule, proveSteps, record, recur, rule, variant, type Verdict} from 'gdp-wired'
+import {bool, forall, fun, minimizeRun, minimizeRunDetailed, type MinimizeOptions, type Minimized, nat, proveRule, proveSteps, record, recur, rule, variant, type Verdict, yes} from 'gdp-wired'
+import {minimizeRun as minimizeSubpath} from 'gdp-wired/minimize'
 import type {Machine} from 'gdp-wired/machine'
 import {check} from 'gdp-wired/kernel'
 import {type LeanItem, toLean} from 'gdp-wired/lean'
+import {lift, type LiftManifest} from 'gdp-wired/lift'
+const liftAPI: (capsule: string, source: string, out: string) => LiftManifest = lift
 import {product} from 'gdp-wired/compose'
 import {type Mint, guard} from 'gdp-wired/gdp'
 import {defineProof} from '@gdp-ts/core'
 import {type EffectOptions, type Service, extractEffect} from 'gdp-wired/effect'
+import {type RuleLogic, assignAction, enqueueAction, ifAction, raiseAction, runToEvents, serializeState, toLogic} from 'gdp-wired/xstate'
+import {type TraceResult, conformTrace, formatTraceResult, parseTraceJsonl} from 'gdp-wired/trace'
 import {type PyOptions, extractPython} from 'gdp-wired/extract-py'
 import {type GoOptions, extractGo} from 'gdp-wired/extract-go'
 import {type EverystateHook, toTla} from 'gdp-wired/tla'
@@ -166,7 +204,16 @@ const steps = recur('steps', {zero: 0, next: (_, y) => y.plus(1)}, {'at most x':
 const tlaSpec = toTla(caps, {params: {d: 2}})
 const evHook: EverystateHook | undefined = undefined
 const workerClient: GdpWorkerClient | undefined = undefined
-export {v, s, m, check, text, mint, ok, steps, effectRead, service, pyRead, goRead, tlaSpec, evHook, workerClient, proveMachineAsync, proveBrowserRule}
+const minOpts: MinimizeOptions = {ms: 1000}
+const minDetail: Minimized<{params: Record<string, number>, trace: Record<string, unknown>[]}> = minimizeRunDetailed(caps, caps.law('at most one a day', ({Day}) => forall(k => Day.at(k).atMost(1))), {params: {d: 1}, trace: []}, minOpts)
+const capsLogic: RuleLogic = toLogic(caps, {params: {d: 2}})
+const capsEvents = runToEvents(caps, {params: {d: 2}, trace: [{day: 0}]})
+const capsKey: string = serializeState(capsLogic.getInitialSnapshot())
+const traceCheck: TraceResult = conformTrace(caps, JSON.stringify({params: {d: 2}}) + '\n' + JSON.stringify({input: {day: 0}}))
+const traceMsg: string = formatTraceResult(traceCheck)
+const parsedTrace = parseTraceJsonl(JSON.stringify({input: {day: 0}}))
+const xstateEffects = enqueueAction(ifAction(() => yes, [assignAction(() => ({})), raiseAction('GO')]))
+export {v, s, m, check, text, mint, ok, steps, effectRead, service, pyRead, goRead, liftAPI, minimizeRun, minimizeSubpath, minDetail, capsLogic, capsEvents, capsKey, traceCheck, traceMsg, parsedTrace, xstateEffects, tlaSpec, evHook, workerClient, proveMachineAsync, proveBrowserRule}
 TS
 printf '{"compilerOptions":{"strict":true,"noEmit":true,"module":"nodenext","moduleResolution":"nodenext","target":"es2022","lib":["es2022"],"types":[],"skipLibCheck":false},"files":["consumer.ts"]}\n' > tsconfig.json
 npx tsc -p tsconfig.json
@@ -198,6 +245,22 @@ class Meter:
         return True
 PY
 sed 's|^    # gdp: law never past the cap.*|    # gdp: law a take always counts: used == old(used) + n|' meter.py > meter2.py
+# Native replay now supports this Python law: require the actual source proof.
+npx --no-install gdp-wired-cli check meter.py --no-propose --json > python-checked.json || { cat python-checked.json; exit 1; }
+node --input-type=module - <<'JS'
+import {readFileSync} from 'node:fs'
+const result = JSON.parse(readFileSync('python-checked.json', 'utf8'))
+const law = result.rules?.[0]?.laws?.[0]
+if (result.exit !== 0 || result.rules?.length !== 1 || !result.rules[0].ok || result.rules[0].laws?.length !== 1 ||
+    law?.name !== 'never past the cap' || law.verdict !== 'proven' || !['sampled', 'exhaustive'].includes(law.translation) || !(law.translationChecks > 0)) {
+  throw new Error(`gdp-wired-cli check: Python source proof was not checked: ${JSON.stringify(result)}`)
+}
+JS
+# Preserve the fail-closed controls by explicitly disabling source replay.
+cat > gdp.toml <<'TOML'
+[check]
+lawCrossCheck = false
+TOML
 for file in meter.py meter2.py; do
   code=0
   npx --no-install gdp-wired-cli check "$file" --no-propose --json --cert unchecked-certs > cli.json || code=$?
@@ -220,7 +283,8 @@ if (existsSync('unchecked-certs') && readdirSync('unchecked-certs').length) {
 }
 JS
 done
-echo "gdp-wired-cli check: unchecked Python laws exit 2, preserve model verdicts, and emit no source certificate"
+rm gdp.toml
+echo "gdp-wired-cli check: explicitly unchecked Python laws exit 2, preserve model verdicts, and emit no source certificate"
 # gdp-wired-check, the standalone checker (gdp-wired's second bin): the proven law's certificate (--cert) accepted
 # under plain node, and refused once a derivation's multiplier is raised.
 npx --no-install gdp-wired-cli check wallet.ts --no-propose --cert certs > cli.log || { cat cli.log; exit 1; }

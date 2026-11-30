@@ -27,10 +27,12 @@
 //                                      every item of a list (o.price its field; `o in asks` whether that item is still
 //                                      in it, the same item, not an equal one), at every two (or three) at once
 //   mode == "closed", outcome == SLOW_ERROR, mode == :closed        a choice by its value
-import {type Cond, Choice, Int, Str, Term, all, any, forall, no, not, yes} from './dsl.ts'
+import {type Cond, Choice, Int, ItemsRef, Str, Term, all, any, forall, no, not, yes} from './dsl.ts'
 import type {Extraction, Name} from './extract.ts'
+import {copyVariable} from './dsl-binders.ts'
 import {attachNativeLaw} from './source-check.ts'
 import {nativeLaw} from './native-law.ts'
+import {answerSignature} from './law-answer.ts'
 import {type AnyRule, type TwoRunLaw, agreement, isolation, noninterference} from './relational.ts'
 import {type BusinessDays, type Calendar, CalendarError, businessDays} from './calendar.ts'
 export {businessDays, type Calendar} from './calendar.ts'
@@ -40,6 +42,10 @@ export type LawText = {name: string, expr: string, where?: string, line?: number
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Built = {kind: 'law' | 'step', law: any, method?: string}
 export class LawError extends Error {}
+export class ScalarListQuantifierError extends LawError {
+  readonly shape = 'scalar-ordered-list-quantification'
+  constructor() { super('forall over a scalar ordered list is not supported: list values and membership must not be replaced by position keys') }
+}
 
 // --- reading the code's text -------------------------------------------------------------------------------------------
 // Every law stated in a file's text, with its line.
@@ -177,7 +183,7 @@ export function parse(s: string): X {
 // A value: a number (an integer of the builders'), a condition, a string, a choice, a literal string, None, a map's
 // cell, a value that may be None (its flag beside it), a map, a key.
 type V = {t: 'num', v: Int} | {t: 'cond', v: Cond} | {t: 'str', v: Str} | {t: 'choice', v: Choice<string>} | {t: 'lit', v: string, err?: LawError}
-  | {t: 'null', absence?: 'null' | 'undefined'} | {t: 'cell', rec: Record<string, unknown>, fields: string[]} | {t: 'opt', none: Cond, v?: V, absence?: 'null' | 'undefined'} | {t: 'map', n: Name, maps: Name[], env?: Record<string, unknown>} | {t: 'key', v: Term}
+  | {t: 'null', absence?: 'null' | 'undefined'} | {t: 'cell', rec: Record<string, unknown>, fields: string[]} | {t: 'opt', none: Cond, v?: V, absence?: 'null' | 'undefined'} | {t: 'map', n: Name, maps: Name[], env?: Record<string, unknown>, none?: Cond} | {t: 'key', v: Term} | {t: 'list', n: Name, env: Record<string, unknown>}
 // (bits: in a law of one step, which reads no function, each run of a mask's bits named by keys the law holds at every
 // value of, with the facts that make them that run: ks the keys, used how many are taken, hyps the facts)
 type Bits = {ks: Term[], used: number, hyps: Cond[]}
@@ -192,8 +198,20 @@ type Ctx = {strictOptional?: boolean, absence?: Record<string, 'null' | 'undefin
 // The extraction's names, with the request's time as `now` where the rule reads it and no name says so (a TypeScript
 // class's Date.now()).
 export function namesWithClock(x: Extraction): Name[] {
-  const ns = x.names ?? [], ins = (x.rule as {parts?: {inputs: [string, unknown][]}} | undefined)?.parts?.inputs.map(([n]) => n) ?? []
-  return ns.some(n => n.role === 'clock') || !ins.includes('now') || ns.some(n => n.code === 'now') ? ns : [...ns, {code: 'now', rule: 'now', role: 'clock'}]
+  // Result names from the model are the actual lowered variables; source method
+  // spelling is not necessarily a valid rule identifier (for example Ruby `seen?`).
+  const original = x.names ?? []
+  const ns = original.map(n => {
+    if (n.role !== 'result' || n.code !== 'result' || !n.method) return n
+    const result = x.model?.results?.[n.method]
+    if (!result) return n
+    const value = result.k === 'rec' ? result.fields.find(([field]) => field === 'value')?.[1] : result.name
+    const none = result.k === 'rec' ? result.fields.find(([field]) => field === 'none')?.[1] : result.k === 'maybe' ? result.missing : undefined
+    return value && (value !== n.rule || (n.none && none && n.none !== none)) ? {...n, rule: value, ...(n.none && none ? {none} : {})} : n
+  })
+  const ins = (x.rule as {parts?: {inputs: [string, unknown][]}} | undefined)?.parts?.inputs.map(([n]) => n) ?? []
+  const named = ns.every((n, i) => n === original[i]) ? original : ns
+  return named.some(n => n.role === 'clock') || !ins.includes('now') || named.some(n => n.code === 'now') ? named : [...named, {code: 'now', rule: 'now', role: 'clock', native: {kind: 'clock', key: 'now'}}]
 }
 type Pins = {times: {id: string, nat: boolean}[], at?: Map<string, Int>, guards?: Cond[]}
 export type LawOpts = {clock?: number, calendar?: Calendar}
@@ -233,7 +251,7 @@ export function buildLaw(x: Extraction, l: LawText, opts: LawOpts = {}): Built {
   }
   // (a law of one step reads no function, so business days there pin each time's week to a key, ∀w. guard → law)
   const body = (b: Record<string, unknown>, a: Record<string, unknown>) => (step && probe.roles.has('bdays') ? pinned(b, a, (bb, aa, p) => body0(bb, aa, p)) : bitBody(b, a))
-  const bind = (built: Built): Built => { attachNativeLaw(x.rule!, built.law, l.name, built.kind === 'step' ? gate ?? method : undefined, nativeLaw(e, opts, parse, {...Object.fromEntries(names.filter(n => n.role === 'const' && n.value !== undefined).map(n => [n.code, n.value!])), ...x.consts}, new Set(names.map(n => n.code.split('.')[0]!)))); return built }
+  const bind = (built: Built): Built => { attachNativeLaw(x.rule!, built.law, l.name, built.kind === 'step' ? gate ?? method : undefined, nativeLaw(e, opts, parse, {...Object.fromEntries(names.filter(n => n.role === 'const' && n.value !== undefined).map(n => [n.code, n.value!])), ...x.consts}, new Set(names.map(n => n.code.split('.')[0]!)), names.flatMap(n => n.native ? [{...n.native, code: n.code, ...(n.method ? {method: n.method} : {})}] : []), names)); return built }
   if (!step) return bind({kind: 'law', law: r.law(l.name, (env: never) => (x.quiet ? ((env as Record<string, Int>)[x.quiet]!.eq(0) as Cond).implies(body0(env, env)) : body0(env, env)))})
   const mname = names.find(n => n.role === 'method')?.rule
   return bind({kind: 'step', ...(gate ? {method: gate} : {}), law: r.stepLaw(l.name, (b: never, a: never) => body(b, a) as never, gate ? (b: never) => ((b as Record<string, unknown>)[mname!] as Choice<string>).is(gate) : undefined)})
@@ -270,6 +288,9 @@ function read(e: X, c: Ctx, names: Name[], dry: boolean): unknown {
     const overs = chain.map(f => {
       const over = val(f.over, c, names, dry)
       if (over.t !== 'map') throw new LawError(`forall ${f.v} in ...: over a map (a dict, a Map, a hash) or a list`)
+      // Record identity is represented by its stable key. A scalar value is not:
+      // neither its comparisons nor membership may silently use that position.
+      if (over.n.map?.ordered && over.n.map.scalar !== false) throw new ScalarListQuantifierError()
       return {over, env: f.over.k === 'old' || !c.step ? c.b : c.a}
     })
     if (dry) { for (const f of chain) c.keys.set(f.v, new Term({op: 'const', value: 0})); return cond(val(body, c, names, true), c.strictOptional) }
@@ -328,7 +349,7 @@ function val(e: X, c: Ctx, names: Name[], dry: boolean): V {
           if (one instanceof Int) {
             // (after the step: the sums over the map before it, as the state after it holds them, primed)
             const after = (m.env ?? c.a) === c.a && c.step && c.a !== c.b, src = (after ? c.b[m.n.rule] : map) as typeof map
-            const sumOf = (part: 'pos' | 'neg') => { const t = src.sum(cell => (cell[fs[0]!] as Int)[part]) as Term; return after && t.e.op === 'var' ? new Term({op: 'var', name: `${t.e.name}'`}) : t }
+            const sumOf = (part: 'pos' | 'neg') => { const t = src.sum(cell => (cell[fs[0]!] as Int)[part]) as Term; return after && t.e.op === 'var' ? new Term(copyVariable(t.e, {op: 'var', name: `${t.e.name}'`})) : t }
             return {t: 'num', v: new Int(sumOf('pos'), sumOf('neg'))}
           }
           return {t: 'num', v: Int.of(map.sum(cell => cell[fs[0]!]) as Term)}
@@ -438,7 +459,7 @@ const constOf = (x: X): number | undefined => (x.k === 'num' ? x.v : x.k === 'un
 function compare(op: string, a: V, b: V, e: X & {k: 'bin'}, strictOptional: Ctx['strictOptional']): Cond {
   if (b.t === 'null' || a.t === 'null') {
     const literal = a.t === 'null' ? a : b as V & {t: 'null'}
-    const o = a.t === 'null' ? b : a, none = o.t === 'opt' ? o.none : o.t === 'cell' ? not(o.rec.has as Cond) : undefined
+    const o = a.t === 'null' ? b : a, none = o.t === 'opt' || o.t === 'map' ? o.none : o.t === 'cell' ? not(o.rec.has as Cond) : undefined
     if (strictOptional && o.t === 'opt' && literal.absence && o.absence && literal.absence !== o.absence) return op === '==' ? no : op === '!=' ? yes : fail(`${op} with None`)
     if (!none) throw new LawError(`${show(a.t === 'null' ? e.b : e.a)} is never None here (the rule holds no None for it)`)
     return op === '==' ? none : op === '!=' ? not(none) : fail(`${op} with None`)
@@ -513,7 +534,7 @@ function path(e: X & {k: 'path'}, c: Ctx, names: Name[], dry: boolean): V {
   // (a call answered per constant arguments, C's: f(em, BUS_OFF) its answer f_x_18, by the code's constants)
   const call0 = e.segs[0]
   if (call0 && 'call' in call0 && call0.args && names.some(x => x.role === 'answer' && x.code.startsWith(`${e.head}_`))) {
-    const sig = splitArgs(call0.args).map(a => { const k = /^-?\d+$/.test(a) ? Number(a) : /^[A-Za-z_]\w*$/.test(a) ? c.consts?.[a] : undefined; return typeof k === 'number' ? String(k).replace('-', 'm') : 'x' }).join('_')
+    const sig = answerSignature(call0.args, c.consts)
     const per = names.find(x => x.role === 'answer' && x.code === `${e.head}_${sig}`)
     if (!per) throw new LawError(`${e.head}(${call0.args}): no answer of the code for these arguments (its answers: ${names.filter(x => x.role === 'answer' && x.code.startsWith(`${e.head}_`)).map(x => x.code).join(', ')})`)
     c.roles.add(per.role)
@@ -536,14 +557,14 @@ function path(e: X & {k: 'path'}, c: Ctx, names: Name[], dry: boolean): V {
         // (an answered call is one value a step, whatever its arguments: written f(...) or f())
         if (hit.role === 'answer' && next && 'call' in next && next.args) {
           // (a call answered per constant arguments, C's: f(em, BUS_OFF) its answer f_x_18, by the code's constants)
-          const sig = splitArgs(next.args).map(a => { const k = /^-?\d+$/.test(a) ? Number(a) : /^[A-Za-z_]\w*$/.test(a) ? c.consts?.[a] : undefined; return typeof k === 'number' ? String(k).replace('-', 'm') : 'x' }).join('_')
+          const sig = answerSignature(next.args, c.consts)
           const per = names.find(x => x.role === 'answer' && x.code === `${code}_${sig}`)
           if (per) { c.roles.add(per.role); return rest(e.segs.slice(skip + n), leaf(per, c, dry), c, names, dry, e) }
           throw new LawError(`${code}(${next.args}): an answered call's value is the request's, one a step: write it ${code}(...)`)
         }
         const segs = e.segs.slice(skip + n - 1 + (hit.role === 'answer' && next && 'call' in next ? 1 : 0))
         // (a map read where it is named: old(m) is the map before the step wherever its cells are read, `k in old(m)`)
-        return rest(segs, hit.map ? {t: 'map', n: hit, maps: names.filter(x => x.map && x.code === hit.code), env: c.a} : leaf(hit, c, dry), c, names, dry, e)
+        return rest(segs, hit.map ? {t: 'map', n: hit, maps: names.filter(x => x.map && x.code === hit.code), env: c.a, ...(hit.none ? {none: dry ? yes : c.a[hit.none] as Cond} : {})} : leaf(hit, c, dry), c, names, dry, e)
       }
     }
   }
@@ -573,10 +594,17 @@ function find(code: string, names: Name[], c: Ctx, stateOnly: boolean, called: b
     if (new Set(inputs.map(n => n.method)).size === 1) return inputs[0]
     throw new LawError(`${code} is an argument of ${inputs.map(n => n.method).join(', ')}: write the law on the method it is about (the line above it), or as <method>.${code}`)
   }
-  return names.find(n => n.role === 'state' && at(n) && !called)
+  const preferred = names.find(n => n.role === 'state' && at(n) && !called)
     ?? (stateOnly ? undefined : names.find(n => (n.role === 'param' || n.role === 'const' || n.role === 'clock') && n.code === code && !called))
-    ?? names.find(n => n.role === 'answer' && last(n))
-    ?? (stateOnly ? undefined : names.find(n => n.rule === code && !called))
+  if (preferred) return preferred
+  const answers = names.filter(n => n.role === 'answer' && last(n))
+  const here = c.method ? answers.filter(n => n.method === c.method) : []
+  const generic = answers.filter(n => n.method === undefined)
+  const candidates = here.length ? here : generic.length ? generic : c.method ? [] : answers
+  if (candidates.length > 1) throw new LawError(`${code}: ambiguous answered call of ${candidates.map(n => n.method ?? n.code).join(', ')}; write the law on its method or use its qualified name`)
+  if (candidates.length === 1) return candidates[0]
+  if (answers.length && c.method) throw new LawError(`${code}: no answer belongs to ${c.method} (its methods: ${answers.map(n => n.method).join(', ')})`)
+  return stateOnly ? undefined : names.find(n => n.rule === code && !called)
 }
 const results = (names: Name[], c: Ctx): Name | undefined => {
   const rs = names.filter(n => n.role === 'result' && n.code === 'result')
@@ -586,6 +614,7 @@ const results = (names: Name[], c: Ctx): Name | undefined => {
 }
 // A name's value: its variable in the environment (the state after the step where the law is a step's), its None-ness.
 function leaf(n: Name, c: Ctx, dry: boolean): V {
+  if (n.list) return {t: 'list', n, env: c.step && n.role === 'state' ? c.a : c.b}
   if (dry) return n.none && !n.rule ? {t: 'opt', none: yes} : n.none ? {t: 'opt', none: yes, v: DRY} : DRY
   if (n.role === 'const') return {t: 'num', v: Int.of(n.value!)}
   const env = c.step && (n.role === 'state' || n.role === 'result' || n.role === 'failed') ? c.a : c.b
@@ -597,6 +626,15 @@ function leaf(n: Name, c: Ctx, dry: boolean): V {
 function rest(segs: Seg[], v: V, c: Ctx, names: Name[], dry: boolean, e: X): V {
   for (let i = 0; i < segs.length; i++) {
     const s = segs[i]!
+    if (v.t === 'list') {
+      if (!('i' in s)) throw new LawError(`${show(e)}: a scalar list is read at a position (xs[i])`)
+      const index = val(s.i, c, names, dry)
+      if (dry) { v = DRY; continue }
+      const value = v.env[v.n.rule]
+      if (!(value instanceof ItemsRef)) throw new LawError(`${v.n.code}: not a scalar item list in the rule's environment`)
+      v = wrap(value.at(key(index)))
+      continue
+    }
     if (v.t === 'map') {
       const isGet = 'f' in s && ['get', 'fetch', 'getOrDefault', 'lookup'].includes(s.f) && segs[i + 1] && 'call' in segs[i + 1]!
       const isHas = 'f' in s && ['has', 'contains', 'containsKey', 'has_key', 'key?', 'has_key?', 'include?'].includes(s.f)
@@ -772,6 +810,3 @@ function split(s: string, sep: string): string[] {
   for (let i = topIndex(rest, sep); i >= 0; i = topIndex(rest, sep)) { out.push(rest.slice(0, i)); rest = rest.slice(i + sep.length) }
   return [...out, rest].map(t => t.trim()).filter(Boolean)
 }
-
-// (a call's arguments as written, split at the commas outside parentheses)
-function splitArgs(s: string): string[] { const out: string[] = []; let d = 0, cur = ''; for (const ch of s) { if (ch === '(' || ch === '[') d++; else if (ch === ')' || ch === ']') d--; if (ch === ',' && !d) { out.push(cur.trim()); cur = '' } else cur += ch } if (cur.trim()) out.push(cur.trim()); return out }

@@ -11,22 +11,30 @@
 // answers, skip, stores) from the flags or from gdp.toml (configFor, below). Exit code: 0 when no law stated in
 // the code is broken, 1 when one is, 2 when one couldn't be checked (the rule refused, or the law not read).
 import type {Extraction, Name} from './extract.ts'
+import {cleanupCSafetySnapshots} from './c/reader.ts'
+import type {CSafetyResult} from './c/safety.ts'
 import {fiberRun} from './fiber-run.ts'
 import {type SecurityCandidate, securityTemplates} from './security.ts'
-import {type Verdict, proveLeadsTo, proveRule, proveSteps} from './dsl.ts'
+import {type Verdict, proveLeadsTo as rawLeadsTo, proveRule as rawRule, proveSteps as rawSteps} from './dsl.ts'
+import {traceNow, withTraceWorkScope} from './trace-clock.ts'
 import type {TranslationFields} from './source-check.ts'
+import {type SearchTerminationFields, terminationWhy} from './search-termination.ts'
+import {validateWatchdog} from './search-watchdog.ts'
 import {sourceDiagnostic} from './source-diagnostic.ts'
 import type {Law} from './machine.ts'
 import {type Built, type Calendar, type Cite, LawError, type LawOpts, type LawText, buildLaw, buildLeadsTo, buildTwoRuns, citesIn, isLeadsTo, isTwoRuns, lawsIn, namesWithClock} from './laws.ts'
-import {type TwoRunLaw, certify, proveTwoRuns} from './relational.ts'
+import {type TwoRunLaw, certify, proveTwoRuns as rawTwoRuns} from './relational.ts'
+type SyncControl = {invoke: <T>(f: () => T) => T, candidates: number}
+let syncControl: SyncControl | undefined
+const admitted = <T>(f: () => T): T => syncControl ? syncControl.invoke(f) : f()
+const proveRule: typeof rawRule = (...a) => admitted(() => rawRule(...a))
+const proveSteps: typeof rawSteps = (...a) => admitted(() => rawSteps(...a))
+const proveLeadsTo: typeof rawLeadsTo = (...a) => admitted(() => rawLeadsTo(...a))
+const proveTwoRuns: typeof rawTwoRuns = (...a) => admitted(() => rawTwoRuns(...a))
+const cliNow = () => syncControl ? traceNow() : Date.now()
 import {type InEnv, contend, envOf, inEnv, shrinkRun} from './system.ts'
-
-type FS = {existsSync: (p: string) => boolean, readFileSync: (p: string, e: string) => string, readdirSync: (p: string) => string[], statSync: (p: string) => {isDirectory: () => boolean},
-  mkdirSync: (p: string, o: {recursive: boolean}) => unknown, writeFileSync: (p: string, s: string) => void}
-type Path = {resolve: (...p: string[]) => string, dirname: (p: string) => string, join: (...p: string[]) => string, basename: (p: string) => string, extname: (p: string) => string, relative: (a: string, b: string) => string}
-const proc = (globalThis as unknown as {process: {argv: string[], exitCode?: number, cwd: () => string, env: Record<string, string | undefined>, stdout: {write: (s: string) => void, isTTY?: boolean}, getBuiltinModule: (id: string) => unknown}}).process
-const fs = proc.getBuiltinModule('node:fs') as FS, path = proc.getBuiltinModule('node:path') as Path
-const out = (s = '') => proc.stdout.write(`${s}\n`)
+import {cliErr as err, cliFs as fs, cliOut as out, cliPath as path, cliProc as proc, parseCliFlags, up} from './cli-io.ts'
+export {up} from './cli-io.ts'
 // Color, plain ANSI: only on a terminal, never with --json, NO_COLOR (any value) or TERM=dumb; FORCE_COLOR turns it on.
 // Uncolored, the text is the same byte for byte.
 export const colors = (env: Record<string, string | undefined>, tty: boolean, json = false): boolean =>
@@ -37,24 +45,18 @@ const paint = (c: keyof typeof SGR, s: string | number) => (tint && s !== '' ? `
 const VERDICT = {proven: 'green', broken: 'red', unknown: 'yellow', 'not read': 'yellow'} as const
 
 // --- the options ---------------------------------------------------------------------------------------------------------
-export type Opts = {entry?: string, mode?: 'standalone', methods?: string[], failures?: 'refuse' | 'kept', onError?: 'refuse' | 'discard', json?: boolean, ms: number, propose: boolean, root?: string,
+export type Opts = {entry?: string, mode?: 'standalone', methods?: string[], failures?: 'refuse' | 'kept', onError?: 'refuse' | 'discard', json?: boolean, ms: number, work?: number, watchdogMs?: number, propose: boolean, root?: string,
   python?: string, clock?: string, cert?: string, [k: string]: unknown}
-function args(argv: string[]): {cmd: string, targets: string[], o: Opts} {
-  const o: Opts = {ms: 10_000, propose: true}, targets: string[] = []
-  let cmd = ''
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]!
-    if (a === '--json') o.json = true
-    else if (a === '--no-propose') o.propose = false
-    else if (a === '--security') o.security = true
-    else if (a === '--require-review') o.requireReview = true
-    else if (a.startsWith('--')) {
-      const [k, inline] = a.slice(2).split('=') as [string, string | undefined], v = inline ?? argv[++i] ?? ''
-      const key = k.replace(/-(\w)/g, (_, c: string) => c.toUpperCase())
-      o[key] = key === 'methods' ? v.split(',') : key === 'ms' ? Number(v) : v
-    } else if (!cmd) cmd = a
-    else targets.push(a)
+const CLI_BOOL_FLAGS = new Set(['--json', '--no-propose', '--security', '--safety', '--require-review', '--strict'])
+function args(argv: string[]): {cmd: string, targets: string[], o: Partial<Opts>} {
+  const {positionals, flags} = parseCliFlags(argv, CLI_BOOL_FLAGS, true)
+  const o: Partial<Opts> = {propose: true}
+  for (const [key, val] of Object.entries(flags)) {
+    if (key === 'noPropose') o.propose = false
+    else if (typeof val === 'boolean') o[key] = val
+    else o[key] = key === 'methods' ? val.split(',') : key === 'ms' || key === 'work' || key === 'watchdogMs' ? Number(val) : val
   }
+  const [cmd = '', ...targets] = positionals
   return {cmd, targets, o}
 }
 
@@ -83,11 +85,7 @@ function targetsOf(p: string): Target[] {
   return [{lang, at: abs, files: [abs]}]
 }
 const swiftFiles = (d: string): string[] => (fs.existsSync(d) ? fs.readdirSync(d).flatMap(f => { const p = path.join(d, f); return fs.statSync(p).isDirectory() ? swiftFiles(p) : f.endsWith('.swift') ? [p] : [] }) : [])
-const rustFiles = (crate: string): string[] => { const d = path.join(crate, 'src'); return fs.existsSync(d) ? fs.readdirSync(d).filter(f => f.endsWith('.rs')).map(f => path.join(d, f)) : [] }
-// The nearest directory from `d` up where `ok` holds.
-export function up(d: string, ok: (d: string) => boolean): string | undefined {
-  for (let x = d; ; x = path.dirname(x)) { if (ok(x)) return x; if (path.dirname(x) === x) return undefined }
-}
+const rustFiles = (crate: string): string[] => { const d = path.join(crate, 'src'); return fs.existsSync(d) ? fs.readdirSync(d).filter(f => f.endsWith('.rs')).map(f => path.join(crate, 'src', f)) : [] }
 
 // A front end run on a target with the options (each loaded only when its language is read).
 async function extractOne(t: Target, o: Record<string, unknown>): Promise<Extraction> {
@@ -99,7 +97,8 @@ async function extractOne(t: Target, o: Record<string, unknown>): Promise<Extrac
 }
 // A TypeScript file's relative imports, read beside it as TypeScript resolves them (two deep, at most 12 files), by their
 // path from the file's directory: their classes and functions are the code's own, read and inlined, not another module's.
-function relativeImports(entry: string): Record<string, string> {
+function relativeImports(entry: string, guard?: (file: string) => void): Record<string, string> {
+  guard?.(entry)
   const out: Record<string, string> = {}, seen = new Set([entry]), queue: [string, number][] = [[entry, 1]], dir = path.dirname(entry)
   while (queue.length && Object.keys(out).length < 12) {
     const [from, depth] = queue.shift()!
@@ -107,6 +106,7 @@ function relativeImports(entry: string): Record<string, string> {
       const base = path.join(path.dirname(from), m[1]!), bare = base.replace(/\.(js|jsx|mjs|cjs)$/, '')
       const hit = [base, ...['.ts', '.tsx', '.js', '.jsx', '.mjs'].map(x => `${bare}${x}`), ...['/index.ts', '/index.tsx', '/index.js'].map(x => `${base}${x}`)].find(c => fs.existsSync(c) && !fs.statSync(c).isDirectory())
       if (!hit || seen.has(hit) || Object.keys(out).length >= 12) continue
+      guard?.(hit)
       seen.add(hit)
       out[path.relative(dir, hit)] = fs.readFileSync(hit, 'utf8')
       if (depth < 2) queue.push([hit, depth + 1])
@@ -157,6 +157,9 @@ async function extractWith(t: Target, o: Record<string, unknown>): Promise<Extra
 //   stores.internal_usage_cache.attrs = {"dual_cache.redis_cache" = "None"}
 type Config = {all: Record<string, unknown>, rules: Record<string, Record<string, unknown>>, at?: string}
 export function configFor(from: string): Config {
+  // Workspace initial profile deliberately has no project-config overrides/interpreters.
+  // Do not even search ancestors outside the server-authorized workspace.
+  if (syncControl) return {all: {}, rules: {}}
   // (the first of the three in a directory that holds gdp's options)
   const holder = (d: string) => ['gdp.toml', 'pyproject.toml', 'package.json'].find(f => fs.existsSync(path.join(d, f)) && (f === 'gdp.toml' || (f === 'pyproject.toml' ? /^\[tool\.gdp\b/m : /"gdp"\s*:/).test(fs.readFileSync(path.join(d, f), 'utf8'))))
   const dir = up(from, d => !!holder(d))
@@ -223,15 +226,32 @@ const merge = (a: Record<string, unknown>, b: Record<string, unknown>): Record<s
 }
 
 // --- one target: its rules, their laws -------------------------------------------------------------------------------------
-type LawOut = Omit<TranslationFields, 'translationWitness'> & {translationWitness?: unknown, name: string, expr: string, where?: string, kind?: 'law' | 'step' | 'two runs' | 'leads to', from?: 'any', verdict: 'proven' | 'broken' | 'unknown' | 'not read', run?: string[], replayed?: string, why?: string, assumes?: string[], found?: string[], cites?: string[], cert?: string, ms: number}
+type LawOut = SearchTerminationFields & Omit<TranslationFields, 'translationWitness'> & {translationWitness?: unknown, name: string, expr: string, where?: string, kind?: 'law' | 'step' | 'two runs' | 'leads to', from?: 'any', verdict: 'proven' | 'broken' | 'unknown' | 'not read', run?: string[], fairRing?: Verdict['fairRing'], acceleratedRun?: Verdict['acceleratedRun'], replayed?: string, why?: string, assumes?: string[], found?: string[], cites?: string[], cert?: string, ms: number}
 const translationOf = (v: Verdict): Pick<LawOut, 'translation' | 'translationChecks' | 'translationWitness' | 'kernelProven'> => ({
   ...(v.translation ? {translation: v.translation} : {}), ...(v.translationChecks !== undefined ? {translationChecks: v.translationChecks} : {}),
   ...(v.kernelProven !== undefined ? {kernelProven: v.kernelProven} : {}),
   ...(v.translationWitness ? {translationWitness: sourceDiagnostic(v.translationWitness)} : {}),
 })
-export type RuleOut = {file: string, lang: string, entry?: string, ctor?: string, ok: boolean, refusals: {where: string, what: string}[], notes: string[], names: Name[], checked?: string, env?: string[],
+// Only structured provenance can explain cancellation. A semantic unknown whose
+// text happens to say "time" or "work" is not a stopped search. Native refusal
+// remains the primary diagnostic, with any search stop carried separately.
+const searchOf = (v: Verdict): SearchTerminationFields =>
+  v.stopped && v.termination && !(v.proven && v.checked) && !v.run
+    ? {stopped: true, termination: v.termination, ...(v.context ? {context: v.context} : {})} : {}
+const whyOf = (v: Verdict, semantic: string): string =>
+  searchOf(v).termination && v.translation !== 'unchecked' && v.translation !== 'error'
+    ? terminationWhy(v.termination!) : semantic
+
+type SupportAttempt = SearchTerminationFields & Pick<Partial<Verdict>, 'proven' | 'checked' | 'why' | 'translation' | 'kernelProven'> & {name: string, failure?: {name: string, message: string}}
+export type RuleOut = {supportAttempts?: SupportAttempt[], file: string, lang: string, entry?: string, ctor?: string, ok: boolean, refusals: {where: string, what: string}[], notes: string[], names: Name[], checked?: string, env?: string[],
   laws: LawOut[], proposed: LawOut[], brokenProposed?: number, source?: string,
-  security?: (LawOut & Pick<SecurityCandidate, 'securityKind' | 'review'>)[]}
+  security?: (LawOut & Pick<SecurityCandidate, 'securityKind' | 'review'>)[], safety?: SafetyReport}
+
+type SafetyReport = {why: string} | CSafetyResult
+function safetyReport(x: Extraction, requested: boolean): SafetyReport | undefined {
+  const report = (x as Extraction & {safety?: SafetyReport}).safety
+  return report ?? (requested ? {why: 'the extractor did not provide a C safety model'} : undefined)
+}
 
 // The entries to read: the one given, else the one inferred; where several classes or structs qualify, each of them; a
 // file of functions, each function a law is stated on.
@@ -240,7 +260,9 @@ export type RuleOut = {file: string, lang: string, entry?: string, ctor?: string
 type ReadRule = {entry?: string, ctor?: string, x: Extraction}
 // Each initializer is a separate scope, with its own original-code replay and laws. Never choose one
 // overload on the caller's behalf or let a successful variant hide another variant's refusal.
-async function expandInitializers(t: Target, o: Opts, laws: Scoped[], rows: ReadRule[]): Promise<ReadRule[]> {
+type SourceYield = {target: Target, options: Record<string, unknown>} | {lemmas: Extraction, ms: number, work?: number, watchdogMs?: number, output: RuleOut}
+type Pipeline<T> = Generator<SourceYield, T, Extraction>
+function* expandInitializers(t: Target, o: Opts, laws: Scoped[], rows: ReadRule[]): Pipeline<ReadRule[]> {
   if (!rows.some(r => r.x.initializers)) return rows
   const {json: _j, ms: _m, propose: _p, clock: _c, cert: _t, from: _fr, env: _e, ...flags} = o
   void _j; void _m; void _p; void _c; void _t; void _fr; void _e
@@ -255,34 +277,121 @@ async function expandInitializers(t: Target, o: Opts, laws: Scoped[], rows: Read
     const entry = row.entry ?? variants.name
     const opts = merge(merge({...shared, keep}, cfg.rules[entry] || {}), flags)
     // A rule-specific constructor choice discovered after entry inference still takes precedence.
-    if (opts.ctor !== undefined) { out.push({entry, x: await extractOne(t, {...opts, entry: variants.entry})}); continue }
+    if (opts.ctor !== undefined) { out.push({entry, x: yield {target: t, options: {...opts, entry: variants.entry}}}); continue }
     for (const ctor of [...new Set(variants.selectors)]) {
-      const x = await extractOne(t, {...opts, entry: variants.entry, ctor})
+      const x = yield {target: t, options: {...opts, entry: variants.entry, ctor}}
       x.notes.push(`initializer ${ctor}: separate scope; every initializer is required for coverage of the class`)
       out.push({entry, ctor, x})
     }
   }
   return out
 }
-async function rulesOf(t: Target, o: Opts, laws: Scoped[]): Promise<ReadRule[]> {
-  const got = await rulesOf0(t, o, laws)
-  if (o.entry) return expandInitializers(t, o, laws, got)
+// Extract C comment bodies (`// ...` and `/* ... */`), applying C phase-2 line splicing (`\<newline>`)
+// and skipping string literals, char literals, and C23 preprocessing numbers (`1'000`, `0xDE'AD`).
+function cCommentTexts(rawSrc: string): string[] {
+  const src = rawSrc.replace(/\\\r?\n/g, '')
+  const out: string[] = []
+  const isIdent = (c: string | undefined) => !!c && /[A-Za-z0-9_$]/.test(c)
+  const isDigit = (c: string | undefined) => !!c && c >= '0' && c <= '9'
+  const isPpCont = (c: string | undefined) => !!c && /[0-9A-Za-z_.]/.test(c)
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]!
+    if ((isDigit(ch) && !isIdent(src[i - 1])) || (ch === '.' && isDigit(src[i + 1]))) {
+      let j = i + (ch === '.' ? 2 : 1)
+      while (j < src.length) {
+        const c = src[j]!
+        if ((c === 'e' || c === 'E' || c === 'p' || c === 'P') && (src[j + 1] === '+' || src[j + 1] === '-')) { j += 2; continue }
+        if (c === "'" && /[0-9A-Za-z_]/.test(src[j + 1] ?? '')) { j += 2; continue }
+        if (isPpCont(c)) { j++; continue }
+        break
+      }
+      i = j - 1
+    } else if (ch === '"' || ch === "'") {
+      const q = ch
+      for (i++; i < src.length; i++) {
+        if (src[i] === '\\') { i++; continue }
+        if (src[i] === q || src[i] === '\n') break
+      }
+    } else if (ch === '/' && src[i + 1] === '/') {
+      const start = i + 2
+      while (i < src.length && src[i] !== '\n') i++
+      out.push(src.slice(start, i))
+    } else if (ch === '/' && src[i + 1] === '*') {
+      const start = i + 2
+      const end = src.indexOf('*/', start)
+      if (end < 0) { out.push(src.slice(start)); break }
+      out.push(src.slice(start, end))
+      i = end + 1
+    }
+  }
+  return out
+}
+// Normalize Unicode whitespace (including NBSP and newlines), block-comment leading `*`, and
+// fullwidth/compatibility colons so lookalike directives are never silently missed.
+const normalizeSafetyText = (s: string): string =>
+  s.replace(/[\uFF1A\uFE55\uFE13\u2236]/g, ':')
+    .replace(/\r?\n[ \t]*\*+[ \t]*/g, ' ')
+    .replace(/[\s\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000\uFEFF]+/g, ' ')
+// Accept `// gdp: safety`, `/* gdp: safety */`, multiline `/* gdp:\n safety */`, backslash-continued
+// `// ...\n gdp: safety`, case/punctuation variants, and trailing text, while rejecting assignments.
+const SAFETY_TAG_RE = /\bgdp[ \t\r\n]*:[ \t\r\n]*safety\b(?![ \t]*=)/i
+const SAFETY_LOOKALIKE_RE = /\bgdp(?:\s*:\s*|\s+)safe\w*(?:\s*=\s*\S+)?/i
+const SAFETY_LOOKALIKE_NOTE_RE = /looks like a gdp: safety directive/
+const hasSafetyTag = (t: Target): boolean =>
+  t.lang === 'c' && t.files.some(f => cCommentTexts(fs.readFileSync(f, 'utf8')).some(c => SAFETY_TAG_RE.test(c)))
+const safetyLookalikeNote = (t: Target): string | undefined => {
+  if (t.lang !== 'c' || hasSafetyTag(t)) return undefined
+  for (const f of t.files) {
+    for (const c of cCommentTexts(fs.readFileSync(f, 'utf8'))) {
+      const m = SAFETY_LOOKALIKE_RE.exec(normalizeSafetyText(c))
+      if (m) {
+        const shown = /^gdp: safety$/i.test(m[0].trim()) ? c.trim().slice(0, 60) : m[0].trim()
+        return `${path.basename(f)}: comment looks like a gdp: safety directive (${JSON.stringify(shown)}) but did not match 'gdp: safety'; write '// gdp: safety' or pass --safety to enable C safety checking`
+      }
+    }
+  }
+  return undefined
+}
+const safetyDisabledBy = (cfg: Config, entry?: string): boolean => cfg.all.safety === false || (!!entry && cfg.rules[entry]?.safety === false)
+const safetyOverrideRefusal = (t: Target): Extraction & {safety: SafetyReport} => ({
+  ok: false,
+  refusals: [{where: t.at, what: 'gdp.toml disables safety (safety = false), conflicting with the in-source gdp: safety directive'}],
+  notes: [],
+  safety: {why: 'gdp.toml cannot silently override an in-source gdp: safety directive'},
+})
+function* rulesOf(t: Target, o: Opts, laws: Scoped[]): Pipeline<ReadRule[]> {
+  const got = yield* rulesOf0(t, o, laws)
+  if (o.entry) return yield* expandInitializers(t, o, laws, got)
   // (a function that is a request of a rule read, a C file's globals', is read with it)
   const evs = (x: Extraction) => { const s = (x.model as {inputs?: {name: string, sort: {k: string, values?: string[]}}[]} | undefined)?.inputs?.find(v => v.name === (x.names ?? []).find(n => n.role === 'method')?.rule)?.sort; return s?.k === 'choice' ? s.values ?? [] : [] }
   const have = new Set(got.flatMap(r => [r.entry, r.x.model?.name, r.x.initializers?.name, ...(r.x.ok ? [...(r.x.names ?? []).map(n => n.method), ...evs(r.x)] : [])].filter((n): n is string => !!n)))
-  const more = [...new Set(laws.map(l => l.cls ?? l.fn).filter((n): n is string => !!n && !have.has(n)))]
-  if (!more.length) return expandInitializers(t, o, laws, got)
+  const triedEntries = new Set(got.map(r => r.entry ?? r.x.model?.name).filter((n): n is string => !!n))
+  const more = [...new Set(laws.flatMap(l => {
+    if (l.owner) {
+      if (got.some(r => ownsLaw(l, r))) return []
+      if (l.owner.kind === 'anon-class' || l.owner.kind === 'file' || !l.owner.name) return []
+      return triedEntries.has(l.owner.name) ? [] : [l.owner.name]
+    }
+    const n = l.cls ?? l.fn
+    return n && !have.has(n) ? [n] : []
+  }))]
+  if (!more.length) return yield* expandInitializers(t, o, laws, got)
   const {json: _j, ms: _m, propose: _p, clock: _c, cert: _t, from: _fr, env: _e, ...flags} = o
   void _j; void _m; void _p; void _c; void _t; void _fr
   const cfg = configFor(t.lang === 'go' || t.lang === 'rust' || fs.statSync(t.at).isDirectory() ? t.at : path.dirname(t.at))
   const {clock: _k, from: _f, env: _v, calendar: _cal, ...shared} = cfg.all
   void _k; void _f
   const keep = [...new Set(laws.flatMap(l => l.expr.match(/[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*/g) ?? []).flatMap(k => (k.includes('::') ? [k, ...k.split('::')] : [k])))]
-  const extra = await Promise.all(more.map(async entry => ({entry, x: await extractOne(t, {...merge(merge({...shared, keep}, cfg.rules[entry] || {}), flags), entry})})))
+  const safetyTag = hasSafetyTag(t)
+  const extra: ReadRule[] = []
+  for (const entry of more) {
+    if (safetyTag && safetyDisabledBy(cfg, entry)) { extra.push({entry, x: safetyOverrideRefusal(t)}); continue }
+    extra.push({entry, x: yield {target: t, options: {...merge(merge({...shared, keep}, cfg.rules[entry] || {}), flags), ...(safetyTag ? {safety: true} : {}), entry}}})
+  }
   // (the first rule, read with no entry named, kept only where it read something or nothing else was)
-  return expandInitializers(t, o, laws, [...got.filter(r => r.x.ok || r.entry || !extra.length), ...extra])
+  return yield* expandInitializers(t, o, laws, [...got.filter(r => r.x.ok || r.entry || !extra.length), ...extra])
 }
-async function rulesOf0(t: Target, o: Opts, laws: Scoped[]): Promise<{entry?: string, x: Extraction}[]> {
+function* rulesOf0(t: Target, o: Opts, laws: Scoped[]): Pipeline<ReadRule[]> {
   const {json: _j, ms: _m, propose: _p, clock: _c, cert: _t, from: _fr, env: _e, ...flags} = o
   void _j; void _m; void _p; void _c; void _t; void _fr
   // (the options: gdp.toml's for every rule, then the rule's own, then the flags; a rule found with no entry named is
@@ -293,24 +402,31 @@ async function rulesOf0(t: Target, o: Opts, laws: Scoped[]): Promise<{entry?: st
   void _k
   // (the names the laws read, so an argument a law reads stays in the rule though the code ignores it)
   const keep = [...new Set(laws.flatMap(l => l.expr.match(/[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*/g) ?? []).flatMap(k => (k.includes('::') ? [k, ...k.split('::')] : [k])))]
-  const optsFor = (entry?: string) => merge(merge({...shared, keep}, (entry && cfg.rules[entry]) || {}), flags)
-  const one = async (entry?: string) => {
-    const x = await extractOne(t, {...optsFor(entry), ...(entry ? {entry} : {})}), found = x.model?.name
-    return !entry && found && cfg.rules[found] ? {entry: found, x: await extractOne(t, {...optsFor(found), entry: found})} : {entry, x}
+  const safetyTag = hasSafetyTag(t)
+  const optsFor = (entry?: string) => ({...merge(merge({...shared, keep}, (entry && cfg.rules[entry]) || {}), flags), ...(safetyTag ? {safety: true} : {})})
+  const one = function* (entry?: string): Pipeline<ReadRule> {
+    if (safetyTag && safetyDisabledBy(cfg, entry)) return {entry, x: safetyOverrideRefusal(t)}
+    const x = yield {target: t, options: {...optsFor(entry), ...(entry ? {entry} : {})}}
+    const found = x.model?.name ?? (x as Extraction & {entry?: string}).entry
+    if (!entry && found && safetyTag && safetyDisabledBy(cfg, found)) return {entry: found, x: safetyOverrideRefusal(t)}
+    return !entry && found && cfg.rules[found] ? {entry: found, x: yield {target: t, options: {...optsFor(found), entry: found}}} : {entry, x}
   }
+  const manyOf = function* (entries: string[]): Pipeline<ReadRule[]> { const rows: ReadRule[] = []; for (const entry of entries) rows.push(yield* one(entry)); return rows }
   const given = o.entry ?? (cfg.all.entry as string | undefined)
-  if (given) return [await one(given)]
+  if (given) return [yield* one(given)]
   if (t.lang === 'ts' || t.lang === 'cpp') {
-    const code = t.files.map(f => fs.readFileSync(f, 'utf8')).join('\n')
-    const re = t.lang === 'cpp' ? /^\s*(?:class|struct)\s+(\w+)\s*(?::[^{]*)?\{/gm : /export\s+(?:default\s+)?(?:abstract\s+)?class\s+(\w+)|export\s+(?:const|function)\s+(\w+)/g
-    // (C++: a class its source file defines methods of, `Alarm::detected(...) {`, declared in its header)
-    const defs = t.lang === 'cpp' ? [...code.matchAll(/^[\w:<>*&\s]*?\b(\w+)::~?\w+\s*\([^;]*?\)\s*(?:const\s*)?(?::[^{;]*)?\{/gm)].map(m => m[1]!) : []
-    const cands = [...new Set([...[...code.matchAll(re)].map(m => m[1] ?? m[2]!), ...defs])]
-    const all = await Promise.all(cands.map(c => one(c)))
+    const cands = t.lang === 'ts' ? tsExports(t.files) : (() => {
+      const code = t.files.map(f => fs.readFileSync(f, 'utf8')).join('\n')
+      const re = /^\s*(?:class|struct)\s+(\w+)\s*(?::[^{]*)?\{/gm
+      // (C++: a class its source file defines methods of, `Alarm::detected(...) {`, declared in its header)
+      const defs = [...code.matchAll(/^[\w:<>*&\s]*?\b(\w+)::~?\w+\s*\([^;]*?\)\s*(?:const\s*)?(?::[^{;]*)?\{/gm)].map(m => m[1]!)
+      return [...new Set([...[...code.matchAll(re)].map(m => m[1]!), ...defs])]
+    })()
+    const all = yield* manyOf(cands)
     const good = all.filter(r => r.x.ok)
     return good.length ? good : all.length ? all : [{x: {ok: false, refusals: [{where: t.at, what: 'no class or exported function to read: name the entry (--entry)'}], notes: []}}]
   }
-  const first = await one()
+  const first = yield* one()
   if (first.x.ok) return [first]
   // (refused with no entry named: the rules gdp.toml names that the code has, each with its options)
   // (a rule gdp.toml names, where the file defines a class, struct or function of that name: never a word of its prose)
@@ -318,18 +434,31 @@ async function rulesOf0(t: Target, o: Opts, laws: Scoped[]): Promise<{entry?: st
   // (and each class the refusal names: gdp.toml's rules beside the file's others, not instead of them)
   const many = /several (?:classes|structs) (?:write their state|written by the file's functions) \(([^)]*)\)/.exec(first.x.refusals[0]?.what ?? '')?.[1]!.split(', ') ?? []
   const fns0 = [...new Set(laws.filter(l => !l.cls && l.fn).map(l => l.fn!))]
-  if (named.length) return Promise.all([...new Set([...many, ...named, ...fns0])].map(k => one(k)))
+  if (named.length) return yield* manyOf([...new Set([...many, ...named, ...fns0])])
   // (a contract's file names its contracts: refused with none named, the refusal is the rule's)
   if (t.lang === 'solidity') return [first]
   // (else each class the refusal names, and each function outside a class a law is stated on)
   const what = first.x.refusals[0]?.what ?? ''
   const several = /several (?:classes|structs) (?:write their state|written by the file's functions) \(([^)]*)\)/.exec(what)?.[1]!.split(', ') ?? []
   const fns = [...new Set(laws.filter(l => !l.cls && l.fn).map(l => l.fn!))]
-  return several.length || fns.length ? Promise.all([...several, ...fns].map(c => one(c))) : [first]
+  return several.length || fns.length ? yield* manyOf([...several, ...fns]) : [first]
 }
 
-// A law with where it sits in the code: the class (or struct, module) it is in and the function after it.
-type Scoped = LawText & {cls?: string, fn?: string}
+// A law with where it sits in the code: the class (or struct, module) it is in, the function after it,
+// and (for TS/JS) the exact AST declaration owner span it belongs to.
+type LawOwner = {file: string, start: number, end: number, kind: 'class' | 'anon-class' | 'function' | 'var' | 'member' | 'file', name?: string}
+type Scoped = LawText & {cls?: string, fn?: string, owner?: LawOwner, memberOwner?: {file: string, start: number, end: number}, inBody?: boolean, why?: string}
+const sameSpan = (a: {file: string, start: number, end: number}, b: {file: string, start: number, end: number}): boolean =>
+  a.start >= 0 && path.resolve(a.file) === path.resolve(b.file) && a.start === b.start && a.end === b.end
+const ownsLaw = (l: Scoped, r: ReadRule): boolean => {
+  if (!l.owner) return false
+  const spans = r.x.declSpans
+  if (spans?.length) return spans.some(sp => sameSpan(l.owner!, sp) || (!!l.memberOwner && sameSpan(l.memberOwner, sp)))
+  if (!r.x.ok && l.owner.kind !== 'anon-class' && l.owner.kind !== 'file' && l.owner.name) {
+    return (r.entry ?? r.x.model?.name) === l.owner.name
+  }
+  return false
+}
 // (a class statement's name: its keyword at the start of a line, after modifiers; never a word in a comment)
 const classAt = (line: string) => {
   const m = /^\s*(?:(?:export|default|public|private|protected|internal|abstract|final|sealed|open|data|static|partial|pub(?:\([^)]*\))?|unsafe)\s+)*(?:class|struct|actor|defmodule|module|object|impl(?:<[^>]*>)?|record|interface|contract)\s+([\w.:]+)|^\s*type\s+(\w+)\s+struct\b/.exec(line.replace(/(#|\/\/).*$/, ''))
@@ -344,9 +473,235 @@ const declares = (code: string, open: number) => {
   const m = /^\s*(?:[A-Za-z_$][\w$]*\s+)*([A-Za-z_$][\w$]*)\s*(?:;|=(?![=>]))/.exec(code.slice(i + 1))
   return !!m && !/^(const|override|final|noexcept|volatile|default|delete)$/.test(m[1]!)
 }
+// AST-based law scoping for TypeScript/JavaScript so template literals, comments, strings, and closed classes
+// can never spoof the enclosing class or target method.
+type TSMod = typeof import('typescript')
+let cachedTS: TSMod | undefined
+function loadTS(): TSMod {
+  if (cachedTS) return cachedTS
+  const {createRequire} = proc.getBuiltinModule('node:module') as {createRequire: (p: string) => (id: string) => unknown}
+  cachedTS = createRequire(import.meta.url)('typescript') as TSMod
+  return cachedTS
+}
+function tsExports(files: string[]): string[] {
+  const ts = loadTS(), out: string[] = []
+  const hasExport = (st: import('typescript').Statement) => !!(ts.canHaveModifiers(st) && ts.getModifiers(st)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword))
+  for (const f of files) {
+    const text = fs.readFileSync(f, 'utf8'), ext = path.extname(f).toLowerCase()
+    const kind = ext === '.tsx' ? ts.ScriptKind.TSX : ext === '.jsx' ? ts.ScriptKind.JSX : ext === '.js' || ext === '.mjs' || ext === '.cjs' ? ts.ScriptKind.JS : ts.ScriptKind.TS
+    const sf = ts.createSourceFile(f, text, ts.ScriptTarget.ES2022, true, kind)
+    for (const st of sf.statements) {
+      if (!hasExport(st)) continue
+      if ((ts.isClassDeclaration(st) || ts.isFunctionDeclaration(st)) && st.name) out.push(st.name.text)
+      else if (ts.isVariableStatement(st)) for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) out.push(d.name.text)
+    }
+  }
+  return [...new Set(out)]
+}
+function scopedTS(file: string, text: string, laws: LawText[]): Scoped[] {
+  if (!laws.length) return []
+  const ts = loadTS(), ext = path.extname(file).toLowerCase()
+  const kind = ext === '.tsx' ? ts.ScriptKind.TSX : ext === '.jsx' ? ts.ScriptKind.JSX : ext === '.js' || ext === '.mjs' || ext === '.cjs' ? ts.ScriptKind.JS : ts.ScriptKind.TS
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, kind), lines = text.split('\n')
+  const propName = (n: import('typescript').PropertyName | undefined): string | undefined =>
+    n && (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isNumericLiteral(n)) ? n.text : undefined
+  const unwrap = (n: import('typescript').Expression): import('typescript').Expression => {
+    while (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n)) n = n.expression
+    return n
+  }
+  const isCallableInit = (init: import('typescript').Expression | undefined): boolean => {
+    if (!init) return false
+    const e = unwrap(init)
+    if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return true
+    if (ts.isCallExpression(e) && e.arguments.length >= 1) {
+      const first = unwrap(e.arguments[0]!)
+      if (ts.isFunctionExpression(first) && first.asteriskToken) {
+        const callee = unwrap(e.expression), head = ts.isCallExpression(callee) ? unwrap(callee.expression) : callee
+        if (ts.isPropertyAccessExpression(head) && (head.name.text === 'fn' || head.name.text === 'fnUntraced')) return true
+      }
+    }
+    return false
+  }
+  const spanOf = (n: import('typescript').Node) => ({file, start: n.getStart(sf), end: n.end})
+  const declNameOf = (st: import('typescript').Node): string | undefined => {
+    if (ts.isClassDeclaration(st) || ts.isFunctionDeclaration(st)) return st.name?.text
+    if (ts.isVariableDeclaration(st)) return ts.isIdentifier(st.name) ? st.name.text : undefined
+    if (ts.isExportAssignment(st)) return 'default'
+    return undefined
+  }
+  const varDeclOwner = (d: import('typescript').VariableDeclaration): {cls?: string, fn?: string, owner: LawOwner} => {
+    const vName = ts.isIdentifier(d.name) ? d.name.text : undefined
+    const isCls = !!(d.initializer && ts.isClassExpression(unwrap(d.initializer)))
+    const owner: LawOwner = {...spanOf(d), kind: isCls ? 'class' : 'var', ...(vName ? {name: vName} : {})}
+    return {...(isCls && vName ? {cls: vName} : vName ? {fn: vName} : {}), owner}
+  }
+  const listOf = (n: import('typescript').Node): readonly import('typescript').Node[] | undefined => {
+    if (ts.isSourceFile(n) || ts.isBlock(n) || ts.isModuleBlock(n) || ts.isCaseClause(n) || ts.isDefaultClause(n)) return n.statements
+    if (ts.isClassDeclaration(n) || ts.isClassExpression(n)) return n.members
+    if (ts.isObjectLiteralExpression(n)) return n.properties
+    return undefined
+  }
+  return laws.map(l => {
+    const lineIdx = Math.max(0, (l.line ?? 1) - 1), rawLine = lines[lineIdx] ?? ''
+    const indent = /^\s*/.exec(rawLine)![0].length
+    const standalone = /^\s*(?:(?:\/\/+|\/\*+|\*)\s*gdp:\s*law\b|@(?:GdpLaw|gdp\.law|gdp_law)\b)/i.test(rawLine)
+      && !/^\s*\/\*.*\*\/\s*\S/.test(rawLine)
+    if (!standalone) {
+      return {
+        ...l,
+        owner: {file, start: -1, end: -1, kind: 'file'},
+        inBody: false,
+        why: 'write the law on its own line above the declaration it is about',
+      }
+    }
+    const lineStart = sf.getPositionOfLineAndCharacter(lineIdx, 0)
+    const lineEnd = lineIdx + 1 < lines.length ? sf.getPositionOfLineAndCharacter(lineIdx + 1, 0) : text.length
+    const pos = Math.min(text.length, lineStart + indent)
+    // Collect the exact chain of AST nodes whose real token span [getStart(sf), end) covers `pos`.
+    const chain: import('typescript').Node[] = [sf]
+    const descend = (n: import('typescript').Node): void => {
+      ts.forEachChild(n, c => {
+        const s = c.getStart(sf)
+        if (s <= pos && pos < c.end) { chain.push(c); descend(c) }
+      })
+    }
+    descend(sf)
+    // Innermost enclosing class (named OR anonymous `export default class` / `wrap(class {...})`).
+    let clsNode: import('typescript').ClassDeclaration | import('typescript').ClassExpression | undefined
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const n = chain[i]!
+      if (ts.isClassDeclaration(n) || ts.isClassExpression(n)) { clsNode = n; break }
+    }
+    const memberTarget = (stopAt: import('typescript').Node): string | undefined => {
+      let container: import('typescript').Node = stopAt
+      for (let i = chain.length - 1; i >= 0; i--) {
+        const n = chain[i]!
+        if (listOf(n)) {
+          if ((ts.isClassDeclaration(n) || ts.isClassExpression(n)) && n.members.pos > pos) continue
+          container = n
+          break
+        }
+        if (n === stopAt) break
+      }
+      const items = listOf(container) ?? []
+      const next = items.find(it => { const s = it.getStart(sf); return s >= lineStart && s < lineEnd })
+        ?? items.find(it => it.getStart(sf) >= pos)
+      if (next) {
+        if (ts.isMethodDeclaration(next) || ts.isGetAccessorDeclaration(next) || ts.isSetAccessorDeclaration(next)) return propName(next.name)
+        if (ts.isFunctionDeclaration(next) && next.name) return next.name.text
+        if (ts.isPropertyDeclaration(next) && isCallableInit(next.initializer)) return propName(next.name)
+        if (ts.isPropertyAssignment(next) || ts.isShorthandPropertyAssignment(next)) return propName(next.name)
+        if (ts.isVariableStatement(next)) {
+          const d = next.declarationList.declarations[0]
+          if (d && ts.isIdentifier(d.name) && isCallableInit(d.initializer)) return d.name.text
+        }
+      }
+      for (let i = chain.length - 1; i >= 0; i--) {
+        const n = chain[i]!
+        if (n === stopAt) break
+        if (ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n)) return propName(n.name)
+        if (ts.isFunctionDeclaration(n) && n.name) return n.name.text
+      }
+      return undefined
+    }
+    if (clsNode) {
+      let cls: string | undefined
+      let owner: LawOwner
+      if (ts.isClassDeclaration(clsNode) && clsNode.name) {
+        cls = clsNode.name.text
+        owner = {...spanOf(clsNode), kind: 'class', name: cls}
+      } else {
+        let p: import('typescript').Node | undefined = clsNode.parent
+        while (p && (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p))) p = p.parent
+        if (ts.isClassExpression(clsNode) && p && ts.isVariableDeclaration(p) && ts.isIdentifier(p.name) && p.parent.parent?.parent === sf) {
+          cls = p.name.text
+          owner = {...spanOf(p), kind: 'class', name: cls}
+        } else {
+          owner = {...spanOf(clsNode), kind: 'anon-class', name: clsNode.name?.text ?? (ts.isClassDeclaration(clsNode) ? 'default class' : 'anonymous class')}
+        }
+      }
+      const inDecorator = chain.some(n => ts.isDecorator(n))
+      if (inDecorator) {
+        if (chain.some(n => ts.isDecorator(n) && n.parent === clsNode)) return {...l, ...(cls ? {cls} : {}), owner, inBody: false}
+        for (let i = chain.length - 1; i >= 0; i--) {
+          const n = chain[i]!
+          if (n === clsNode) break
+          if (ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n)) {
+            const fn = propName(n.name)
+            return {...l, ...(cls ? {cls} : {}), ...(fn ? {fn} : {}), owner, inBody: true}
+          }
+        }
+      }
+      const clsIdx = chain.indexOf(clsNode)
+      const enclosingMember = clsNode.members.find(m => clsIdx >= 0 && chain[clsIdx + 1] === m)
+      const targetMember = enclosingMember ?? (clsNode.members.pos <= pos ? clsNode.members.find(m => m.getStart(sf) >= pos) : undefined)
+      const isStaticMember = !!(targetMember && ts.canHaveModifiers(targetMember) && ts.getModifiers(targetMember)?.some(m => m.kind === ts.SyntaxKind.StaticKeyword))
+      if (targetMember && isStaticMember) {
+        const mName = 'name' in targetMember ? propName(targetMember.name as import('typescript').PropertyName | undefined) : undefined
+        const fullName = cls && mName ? `${cls}.${mName}` : mName
+        const mOwner: LawOwner = {...spanOf(targetMember), kind: 'member', ...(fullName ? {name: fullName} : {})}
+        const memberFn = enclosingMember ? memberTarget(enclosingMember) : undefined
+        return {...l, ...(memberFn ? {fn: memberFn, inBody: true} : {inBody: false}), owner: mOwner}
+      }
+      const memberOwner = targetMember ? spanOf(targetMember) : undefined
+      const fn = memberTarget(clsNode)
+      return {...l, ...(cls ? {cls} : {}), ...(fn ? {fn} : {}), owner, ...(memberOwner ? {memberOwner} : {}), inBody: true}
+    }
+    // Inside a top-level VariableStatement: bind to the specific VariableDeclaration covering `pos`,
+    // or (between comma-separated declarators) to the next VariableDeclaration in that list.
+    if (chain.length >= 2 && ts.isVariableStatement(chain[1]!)) {
+      const topStmt = chain[1]!
+      const varDecl = chain.find((n): n is import('typescript').VariableDeclaration => ts.isVariableDeclaration(n) && n.parent.parent === topStmt)
+      if (varDecl) {
+        const {owner} = varDeclOwner(varDecl), vName = declNameOf(varDecl)
+        const memberFn = memberTarget(varDecl)
+        return {...l, ...(memberFn ? {fn: memberFn, inBody: true} : vName ? {fn: vName, inBody: false} : {inBody: false}), owner}
+      }
+      const decls = topStmt.declarationList.declarations
+      const nextDecl = decls.find(d => { const s = d.getStart(sf); return s >= pos && s < lineEnd })
+        ?? decls.find(d => d.getStart(sf) >= pos)
+      if (!nextDecl) return {...l, owner: {file, start: -1, end: -1, kind: 'file'}, inBody: false}
+      return {...l, ...varDeclOwner(nextDecl), inBody: false}
+    }
+    // Inside another top-level non-class statement (e.g. a FunctionDeclaration or ExportAssignment).
+    if (chain.length >= 2) {
+      const topStmt = chain[1]!
+      const tName = declNameOf(topStmt)
+      const owner: LawOwner = {...spanOf(topStmt), kind: ts.isFunctionDeclaration(topStmt) ? 'function' : ts.isExportAssignment(topStmt) ? 'var' : 'file', ...(tName ? {name: tName} : {})}
+      const memberFn = memberTarget(topStmt)
+      return {...l, ...(memberFn ? {fn: memberFn, inBody: true} : tName ? {fn: tName, inBody: false} : {inBody: false}), owner}
+    }
+    // At top level of SourceFile: bind strictly to the next top-level declaration node.
+    const items = sf.statements.filter(st => !ts.isEmptyStatement(st))
+    const next = items.find(it => { const s = it.getStart(sf); return s >= lineStart && s < lineEnd })
+      ?? items.find(it => it.getStart(sf) >= pos)
+    if (!next) return {...l, owner: {file, start: -1, end: -1, kind: 'file'}, inBody: false}
+    if (ts.isClassDeclaration(next)) {
+      const cls = next.name?.text
+      const owner: LawOwner = {...spanOf(next), kind: cls ? 'class' : 'anon-class', name: cls ?? 'default class'}
+      return {...l, ...(cls ? {cls} : {}), owner, inBody: false}
+    }
+    if (ts.isFunctionDeclaration(next)) {
+      const fn = next.name?.text
+      const owner: LawOwner = {...spanOf(next), kind: 'function', name: fn ?? 'default function'}
+      return {...l, ...(fn ? {fn} : {}), owner, inBody: false}
+    }
+    if (ts.isVariableStatement(next)) {
+      const d = next.declarationList.declarations[0]
+      if (!d) return {...l, owner: {file, start: -1, end: -1, kind: 'file'}, inBody: false}
+      return {...l, ...varDeclOwner(d), inBody: false}
+    }
+    if (ts.isExportAssignment(next)) {
+      return {...l, fn: 'default', owner: {...spanOf(next), kind: 'var', name: 'default'}, inBody: false}
+    }
+    return {...l, owner: {...spanOf(next), kind: 'file'}, inBody: false}
+  })
+}
 export function scoped(file: string): Scoped[] {
-  const text = fs.readFileSync(file, 'utf8'), lines = text.split('\n')
-  return lawsIn(text, path.basename(file)).map(l => {
+  const text = fs.readFileSync(file, 'utf8'), laws = lawsIn(text, path.basename(file))
+  if (/\.[cm]?[jt]sx?$/.test(file)) return scopedTS(file, text, laws)
+  const lines = text.split('\n')
+  return laws.map(l => {
     let cls: string | undefined, fn: string | undefined
     // (the nearest enclosing class statement: its keyword at the start of a line, after modifiers, never a word in a
     // docstring's or a comment's prose; in Python, at an indentation that encloses the law's)
@@ -383,22 +738,73 @@ export function scoped(file: string): Scoped[] {
   })
 }
 
+// Both drivers consume the same enumeration, configuration and proof/proposal algorithm.
 export async function checkTarget(t: Target, o: Opts): Promise<RuleOut[]> {
+  return drivePipeline(checkPipeline(t, o))
+}
+async function drivePipeline<T>(pipeline: Pipeline<T>): Promise<T> {
+  let next = pipeline.next()
+  while (!next.done) {
+    const job = next.value
+    if ('target' in job) next = pipeline.next(await extractOne(job.target, job.options))
+    else {
+      const {withLemmas} = await import('./effect.ts'), w = withLemmas(job.lemmas, {...(job.work === undefined ? {ms: job.ms} : {work: job.work}), watchdogMs: job.watchdogMs})
+      job.output.supportAttempts = w.attempts.map(a => ({name: a.name, ...(a.verdict ? {proven: a.verdict.proven, checked: a.verdict.checked, ...searchOf(a.verdict), ...(a.verdict.why ? {why: a.verdict.why} : {}), ...(a.verdict.translation ? {translation: a.verdict.translation} : {}), ...(a.verdict.kernelProven === undefined ? {} : {kernelProven: a.verdict.kernelProven})} : {}), ...(a.failure ? {failure: a.failure} : {})}))
+      job.output.notes = [...job.output.notes, ...w.proven.map(n => `lemma proven, beside every law: ${n}`), ...w.unproven.map(n => `lemma not proven (left out): ${n}`)]
+      next = pipeline.next(w.x)
+    }
+  }
+  return next.value
+}
+
+// Initialization only: no source reads/extraction/proof before the caller's counted scope.
+// Async-only Effect/XState and package-oriented front ends intentionally remain unsupported.
+export async function prepareFileCheck() {
+  const [{extractPython}, {extract}] = await Promise.all([import('./extract-py.ts'), import('./extract.ts')])
+  return (file: string, root: string, control: SyncControl, guard: (file: string) => void): RuleOut[] => {
+    if (syncControl) throw new Error('nested synchronous source checks are unsupported')
+    const lang = EXT[path.extname(file)]
+    if (lang !== 'python' && lang !== 'ts') throw new Error('workspace check supports Python and plain TypeScript/JavaScript files only')
+    syncControl = control
+    try { return withTraceWorkScope(() => {
+      guard(file)
+      const pipeline = checkPipeline({lang, at: file, files: [file]}, {ms: 2000, propose: true})
+      let next = pipeline.next()
+      while (!next.done) {
+        const job = next.value
+        if (!('target' in job)) throw new Error('Effect lemmas require an async-only source engine')
+        guard(job.target.at)
+        const code = fs.readFileSync(job.target.at, 'utf8')
+        if (lang === 'ts' && /(?:from\s+|import\s*\(\s*|require\s*\(\s*|import\s*)['"](?:effect|xstate)(?:[/'"])/.test(code)) throw new Error('Effect/XState workspace checks require an async-only source engine')
+        const options = {...job.options, root}
+        const x = control.invoke(() => lang === 'python' ? extractPython(job.target.at, options) : extract({code, file: job.target.at}, {...options, files: relativeImports(job.target.at, guard)} as never))
+        next = pipeline.next(x)
+      }
+      guard(file)
+      return next.value
+    }) } finally { syncControl = undefined }
+  }
+}
+
+function* checkPipeline(t: Target, o: Opts): Pipeline<RuleOut[]> {
   const laws = t.files.flatMap(scoped), cites = t.files.flatMap(f => citesIn(fs.readFileSync(f, 'utf8'), path.basename(f)))
-  const rules = await rulesOf(t, o, laws)
+  const rules = yield* rulesOf(t, o, laws)
   const outs: RuleOut[] = []
   // (the clock's unit, for durations in a law: the language's clock, or clock = "s" | "ms" in gdp.toml or --clock)
   const unit = o.clock ?? configFor(t.lang === 'go' || t.lang === 'rust' || fs.statSync(t.at).isDirectory() ? t.at : path.dirname(t.at)).all.clock ?? CLOCK[t.lang]
   const others = Object.fromEntries(rules.filter(r => r.x.ok && r.ctor === undefined).map(r => [r.entry ?? r.x.model?.name ?? '', r.x]))
   const cfg = configFor(t.lang === 'go' || t.lang === 'rust' || fs.statSync(t.at).isDirectory() ? t.at : path.dirname(t.at))
-  const baseCtx: Ctx = {ms: o.ms, clock: unit === 's' ? 1 : unit === 'ms' ? 1000 : undefined, others, cites, cert: o.cert, file: path.relative(proc.cwd(), t.at) || t.at, ...(cfg.all.calendar ? {calendar: cfg.all.calendar as Calendar} : {})}
+  const baseCtx: Ctx = {ms: o.ms, ...(o.work === undefined ? {} : {work: o.work}), watchdogMs: o.watchdogMs, clock: unit === 's' ? 1 : unit === 'ms' ? 1000 : undefined, others, cites, cert: o.cert, file: path.relative(proc.cwd(), t.at) || t.at, ...(cfg.all.calendar ? {calendar: cfg.all.calendar as Calendar} : {})}
   for (const [initializerIndex, {entry, ctor, x: x0}] of rules.entries()) {
     // Different initial states must never overwrite one another's certificates.
     const ctx = ctor !== undefined && baseCtx.cert ? {...baseCtx, cert: path.join(baseCtx.cert, `initializer-${initializerIndex}`)} : baseCtx
     let x = x0
-    const name = entry ?? (x.model?.name || undefined)
+    const name = entry ?? (x.model?.name || (x as Extraction & {entry?: string}).entry || undefined)
     // (a target that is the working directory, a crate's or a package's: `.`)
     const r: RuleOut = {file: path.relative(proc.cwd(), t.at) || '.', lang: LANG_NAME[t.lang], ...(name ? {entry: name} : {}), ...(ctor !== undefined ? {ctor} : {}), ok: x.ok, refusals: x.refusals, notes: x.notes, names: x.names ?? [], laws: [], proposed: [], ...(x.source ? {source: x.source} : {})}
+    const safety = safetyReport(x, o.safety === true || hasSafetyTag(t))
+    if (safety) r.safety = safety
+    else if (o.safety !== true) { const warn = safetyLookalikeNote(t); if (warn && !r.notes.includes(warn)) r.notes.push(warn) }
     outs.push(r)
     // (the laws of this rule: all where it is the file's one, else those in its class or on it or its methods, and those
     // outside every class and function)
@@ -409,16 +815,19 @@ export async function checkTarget(t: Target, o: Opts): Promise<RuleOut[]> {
     // (a law on a function outside any class is that function's, where the file has a rule of its name, never a method
     // of another rule that shares the name)
     const fnRules = new Set(rules.map(r => r.entry ?? r.x.model?.name).filter(Boolean))
-    const mine = rules.length === 1 ? laws.filter(l => !name || (l.cls ? l.cls === name : !l.fn || l.fn === name || ms0.has(l.fn))) : laws.filter(l => (!l.cls && !l.fn) || (l.cls ? l.cls === name : l.fn === name || (ms0.has(l.fn) && !fnRules.has(l.fn))))
+    const mine = laws.filter(l => l.owner
+      ? ownsLaw(l, {entry, ctor, x: x0})
+      : rules.length === 1 ? (!name || (l.cls ? l.cls === name : !l.fn || l.fn === name || ms0.has(l.fn)))
+      : ((!l.cls && !l.fn) || (l.cls ? l.cls === name : l.fn === name || (ms0.has(l.fn) && !fnRules.has(l.fn)))))
     if (!x.ok || !x.rule) { r.laws = mine.map(l => ({name: l.name, expr: l.expr, where: l.where, verdict: 'not read', why: 'the rule was refused', ms: 0})); continue }
     // (an Effect service's primitives: the lemmas of their use proven first, each proven one beside every law)
-    if ((x as {lemmas?: unknown[]}).lemmas?.length) { const {withLemmas} = await import('./effect.ts'), w = withLemmas(x, {ms: Math.max(o.ms, 30_000)}); x = w.x; r.notes = [...r.notes, ...w.proven.map(n => `lemma proven, beside every law: ${n}`), ...w.unproven.map(n => `lemma not proven (left out): ${n}`)] }
+    if ((x as {lemmas?: unknown[]}).lemmas?.length) x = yield {lemmas: x, ms: Math.max(o.ms, 30_000), work: o.work, watchdogMs: o.watchdogMs, output: r}
     const ev = x.evidence
     if (ev) r.checked = `checked against ${'probes' in ev ? `the code: ${ev.requests} requests from the start, ${ev.fromStates} from drawn states, ${ev.probes.steps} from the prover's witnesses` : `XState's own actor: ${(ev as unknown as {events: number}).events} events`}${ev.coverage.arms ? `, ${ev.coverage.hit} of ${ev.coverage.arms} branch arms` : ''}${'startsOutside' in ev && ev.startsOutside ? `; ${ev.startsOutside} starts whose constructor passes 2^53 - 1 left out (outside the rule's numbers: the claim is for starts within them)` : ''}`
     // (the rule's methods: the choice of method where it has several, else the one each name says)
     const evSort = x.model?.inputs.find(v => v.name === x.model?.event)?.sort
     const methods = new Set([...(x.names ?? []).filter(n => n.method).map(n => n.method!), ...(evSort?.k === 'choice' ? evSort.values : [])])
-    const stated = mine.map(l => ({...l, ...(l.fn && methods.has(l.fn) ? {method: l.fn} : {})}))
+    const stated = mine.map(l => ({...l, ...(l.fn && methods.has(l.fn) && (!l.owner || l.inBody) ? {method: l.fn} : {})}))
     const proven: unknown[] = []
     // (the environment the code runs in: --env, gdp.toml's env for the rule or every rule, or a `gdp: env` comment in
     // its class: every call at once at its isolation level, keys that expire, retries; its laws lifted to it)
@@ -460,22 +869,23 @@ export async function checkTarget(t: Target, o: Opts): Promise<RuleOut[]> {
     const order = [...stated.keys()].sort((a, b) => rank(stated[a]!) - rank(stated[b]!))
     // (from any state, the laws about states as one inductive set: the largest the stated ones make, each law the
     // kernel's step breaks taken out in turn (Houdini), the others proven together; one taken out is judged alone)
-    const inductive = from && x.rule && !sys ? houdini(x, stated.filter(m => twice(m).length === 1 && kindOf(m) === 'law'), o.ms, ctx) : undefined
+    const inductive = from && x.rule && !sys ? houdini(x, stated.filter(m => twice(m).length === 1 && kindOf(m) === 'law'), o.ms, ctx, o.work, o.watchdogMs) : undefined
+    const siblings = !from && !sys ? stated.filter(m => twice(m).length === 1) : undefined
     const outsOf: LawOut[] = []
     for (const i of order) {
       const l = stated[i]!
       outsOf[i] = twice(l).length > 1 ? {name: l.name, expr: l.expr, where: l.where, verdict: 'not read' as const, why: `a law of this name is stated twice (${twice(l).join(', ')}): a law is known by its name`, ms: 0}
-        : sys ? proveInEnv(x, l, o.ms, proven as Law[], {...ctx, sys, entry: name}) : prove(x, l, o.ms, proven, {...ctx, entry: name, ...(from ? {from, inductive, together: stated.filter(m => twice(m).length === 1 && kindOf(m) === 'law' && inductive!.has(m.name))} : {})})
+        : sys ? proveInEnv(x, l, o.ms, proven as Law[], {...ctx, sys, entry: name}) : prove(x, l, o.ms, proven, {...ctx, entry: name, ...(from ? {from, inductive, together: stated.filter(m => twice(m).length === 1 && kindOf(m) === 'law' && inductive!.has(m.name))} : siblings ? {siblings} : {})})
     }
     r.laws = outsOf
     if (o.security) {
       // Deliberately separate from accepted policy and from heuristic proposals that hide broken guesses.
       // Do not pass previously proven candidates as hypotheses; use the same environment/replay as stated laws.
-      const candidates = securityTemplates(x), until = Date.now() + o.ms
-      r.security = candidates.map(l => ({...(Date.now() >= until
+      const candidates = securityTemplates(x), until = cliNow() + o.ms
+      r.security = candidates.map(l => ({...(cliNow() >= until
         ? {name: l.name, expr: l.expr, verdict: 'unknown' as const, why: 'security proposal budget exhausted', ms: 0}
-        : sys ? proveInEnv(x, l, Math.max(1, Math.min(2000, until - Date.now())), [], {...ctx, sys, entry: name, cert: undefined})
-        : prove(x, l, Math.max(1, Math.min(2000, until - Date.now())), [], {...ctx, entry: name, cert: undefined})),
+        : sys ? proveInEnv(x, l, Math.max(1, Math.min(2000, until - cliNow())), [], {...ctx, sys, entry: name, cert: undefined})
+        : prove(x, l, Math.max(1, Math.min(2000, until - cliNow())), [], {...ctx, entry: name, cert: undefined})),
         securityKind: l.securityKind, review: l.review,
         where: `${l.method ? `above ${l.method}: ` : ''}${COMMENT[t.lang]} gdp: law ${l.name}: ${l.expr}`}))
       r.notes.push('security candidates require policy review; arbitrary requests in arbitrary order, values within the extracted types; bind identity/roles to authentication, not caller claims')
@@ -485,9 +895,15 @@ export async function checkTarget(t: Target, o: Opts): Promise<RuleOut[]> {
   // (every law stated is accounted for: one that no rule took is reported not read, with why, never dropped)
   const told = new Set(outs.flatMap(r => r.laws.map(l => l.where)))
   const lost = laws.filter(l => !told.has(l.where))
-  if (lost.length) outs.push({file: path.relative(proc.cwd(), t.at) || '.', lang: LANG_NAME[t.lang], entry: [...new Set(lost.map(l => l.cls ?? l.fn ?? '(the file)'))].join(', '), ok: false,
-    refusals: [{where: t.at, what: 'laws no rule read'}], notes: [], names: [], proposed: [],
-    laws: lost.map(l => ({name: l.name, expr: l.expr, where: l.where, verdict: 'not read' as const, why: `no rule read for it (${l.cls ? `class ${l.cls}` : l.fn ? `function ${l.fn}` : 'the file'}): name its entry (--entry, or [rules.<entry>] in gdp.toml)`, ms: 0}))})
+  if (lost.length) {
+    const lostEntry = (l: Scoped) => l.owner?.kind === 'member' && l.owner.name ? l.owner.name
+      : l.cls ?? (l.owner?.kind === 'anon-class' ? `(${l.owner.name ?? 'anonymous class'})` : l.owner?.name ?? l.fn ?? '(the file)')
+    const lostTarget = (l: Scoped) => l.owner?.kind === 'member' && l.owner.name ? `member ${l.owner.name}`
+      : l.cls ? `class ${l.cls}` : l.owner?.kind === 'anon-class' ? `anonymous ${l.owner.name ?? 'class'}` : l.owner?.kind === 'function' && l.owner.name ? `function ${l.owner.name}` : l.fn ? `function ${l.fn}` : 'the file'
+    outs.push({file: path.relative(proc.cwd(), t.at) || '.', lang: LANG_NAME[t.lang], entry: [...new Set(lost.map(lostEntry))].join(', '), ok: false,
+      refusals: [{where: t.at, what: 'laws no rule read'}], notes: [], names: [], proposed: [],
+      laws: lost.map(l => ({name: l.name, expr: l.expr, where: l.where, verdict: 'not read' as const, why: l.why ?? `no rule read for it (${lostTarget(l)}): name its entry (--entry, or [rules.<entry>] in gdp.toml)`, ms: 0}))})
+  }
   // (a citation of no law stated in the target: refused, as a law not read is)
   const named = new Set(laws.map(l => l.name))
   for (const c of cites.filter(c => !named.has(c.law))) outs[0]?.laws.push({name: c.law, expr: '', where: c.where, verdict: 'not read', why: `a citation of no law stated here (gdp: cite <law name>: <clause>): ${c.text}`, ms: 0})
@@ -496,14 +912,14 @@ export async function checkTarget(t: Target, o: Opts): Promise<RuleOut[]> {
 // The unit of each language's clock (Date.now() and a Clock's millis count milliseconds; time.time(), DateTime.diff in
 // seconds and Instant's as_secs count seconds); the others say it in gdp.toml (clock = "s" or "ms").
 const CLOCK: Partial<Record<Lang, string>> = {python: 's', elixir: 's', rust: 's', ts: 'ms', java: 'ms', kotlin: 'ms'}
-type Ctx = {sys?: InEnv, ms: number, clock?: number, calendar?: Calendar, others: Record<string, Extraction>, cites: Cite[], cert?: string, file: string, entry?: string, from?: 'any', together?: LawText[], inductive?: Set<string>}
+type Ctx = {sys?: InEnv, ms: number, work?: number, watchdogMs?: number, clock?: number, calendar?: Calendar, others: Record<string, Extraction>, cites: Cite[], cert?: string, file: string, entry?: string, from?: 'any', together?: LawText[], inductive?: Set<string>, siblings?: LawText[]}
 // The largest set of these laws that is inductive from every state they allow together: each law whose step the
 // kernel breaks taken out, the rest tried again.
-function houdini(x: Extraction, ls: LawText[], ms: number, opts: LawOpts): Set<string> {
+function houdini(x: Extraction, ls: LawText[], ms: number, opts: LawOpts, work?: number, watchdogMs?: number): Set<string> {
   let set = ls.flatMap(l => { try { const b = buildLaw(x, l, opts); return b.kind === 'law' ? [{l, law: b.law as Law}] : [] } catch { return [] } })
   for (let i = 0; i <= ls.length && set.length; i++) {
     let v: Verdict
-    try { v = proveRule(x.rule!, [...(x.invariants ?? []), ...set.map(s => s.law)], {search: {ms}, from: 'any'}) } catch { return new Set() }
+    try { v = proveRule(x.rule!, [...(x.invariants ?? []), ...set.map(s => s.law)], {search: work === undefined ? {ms} : {work}, from: 'any', watchdogMs}) } catch { return new Set() }
     if (v.proven && v.checked && !v.assumes) return new Set(set.map(s => s.l.name))
     const bad = set.find(s => v.goal === s.l.name || v.goal?.startsWith(`${s.l.name} @`))
     if (!bad) return new Set()
@@ -518,53 +934,116 @@ function houdini(x: Extraction, ls: LawText[], ms: number, opts: LawOpts): Set<s
 // an interchange document whose meta holds them.
 // The rule a law is proven on: the extraction's, declaring the divisors the law reads that the code doesn't (x // k,
 // x % k: floor division and remainder by a constant, known by their facts), its machine made again with them.
+function divisorsOf(expr: string): number[] {
+  return [...new Set([...expr.matchAll(/(?:\/\/|%)\s*(\d+)/g)].map(m => Number(m[1])).filter(k => k >= 1))].sort((a, b) => a - b)
+}
 function ruleFor(x: Extraction, expr: string): Extraction {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const r = x.rule as any as {spec?: {arith?: Set<number>}, withDivisors: (...ks: number[]) => unknown} | undefined
   if (!r) return x
-  const ks = [...expr.matchAll(/(?:\/\/|%)\s*(\d+)/g)].map(m => Number(m[1])).filter(k => k >= 1)
+  const ks = divisorsOf(expr)
   return ks.length ? {...x, rule: r.withDivisors(...ks) as never} : x
 }
-function prove(x0: Extraction, l: LawText, ms: number, proven: unknown[], ctx?: Ctx): LawOut {
+function prove(x0: Extraction, l: LawText, ms: number, proven: unknown[], ctx?: Ctx, work = ctx?.work): LawOut {
   const x = ruleFor(x0, l.expr)
-  const t0 = Date.now(), cites = ctx?.cites.filter(c => c.law === l.name).map(c => c.text) ?? []
+  const t0 = cliNow(), cites = ctx?.cites.filter(c => c.law === l.name).map(c => c.text) ?? []
   const base = {name: l.name, expr: l.expr, ...(l.where ? {where: l.where} : {}), ...(cites.length ? {cites} : {})}
-  const inv = x.invariants ?? [], search = {search: {ms}, ...(ctx?.from ? {from: ctx.from} : {})}
+  const inv = x.invariants ?? [], search = {search: work === undefined ? {ms} : {work}, watchdogMs: ctx?.watchdogMs, ...(ctx?.from ? {from: ctx.from} : {})}
   // (whenever <from>, later <to>: proven with the rule's invariants and the laws proven so far, each helpful request fair)
   if (isLeadsTo(l.expr)) {
+    if (work !== undefined || ctx?.watchdogMs !== undefined) return {...base, kind: 'leads to', verdict: 'unknown', why: `explicit ${work !== undefined ? 'work budget' : 'watchdog'} is not supported for leads-to checks`, ms: 0}
     let lt: unknown
     try { lt = buildLeadsTo(x, l, {clock: ctx?.clock}) } catch (e) { if (e instanceof LawError) return {...base, verdict: 'not read', why: (e as Error).message, ms: 0}; throw e }
     let v: Verdict
-    try { v = proveLeadsTo(x.rule! as never, [...inv, ...proven] as never, lt as never, {ms}) } catch (e) { return {...base, kind: 'leads to', verdict: 'unknown', why: (e as Error).message, ms: Date.now() - t0} }
-    return {...base, ...translationOf(v), kind: 'leads to', verdict: v.proven && v.checked ? 'proven' : 'unknown', ...(v.proven && v.checked ? {} : {why: [v.goal, v.stuck, v.why].filter(Boolean).join('; ') || 'not proven'}), ms: Date.now() - t0}
+    try { v = proveLeadsTo(x.rule! as never, [...inv, ...proven] as never, lt as never, {ms}) } catch (e) { return {...base, kind: 'leads to', verdict: 'unknown', why: (e as Error).message, ms: cliNow() - t0} }
+    const checked = v.proven && v.checked, ring = v.translation === undefined ? v.fairRing : undefined
+    return {...base, ...translationOf(v), ...searchOf(v), kind: 'leads to', verdict: checked ? 'proven' : 'unknown',
+      ...(ring ? {fairRing: ring, why: `a model fair ring stays pending (${ring.stem.length} stem steps, ${ring.sets.length} recurring sets); native source replay unavailable`} :
+        checked ? {} : {why: whyOf(v, [v.goal, v.stuck, v.why].filter(Boolean).join('; ') || 'not proven')}), ms: cliNow() - t0}
   }
   let b: Built | undefined, two: TwoRunLaw | undefined
   // (a law that can't be built is not read, with why: never the whole check aborted)
   try { if (isTwoRuns(l.expr)) two = buildTwoRuns(x, l, ctx?.others); else b = buildLaw(x, l, ctx ?? {}) } catch (e) { return {...base, verdict: 'not read', why: (e as Error).message, ms: 0} }
   const kind = two ? 'two runs' as const : b!.kind
+  if (two && (work !== undefined || ctx?.watchdogMs !== undefined)) return {...base, kind, verdict: 'unknown', why: `explicit ${work !== undefined ? 'work budget' : 'watchdog'} is not supported for two-run checks: helper preflight is not yet ${work !== undefined ? 'work' : 'watchdog'}-scoped`, ms: 0}
   let v: Verdict & {given?: Law[]}
   // (from any state, a law about states outside the inductive set: false from the start (a run), or true there and
   // needing a law beside it to hold from every state the laws allow)
   if (ctx?.from && ctx.inductive && b?.kind === 'law' && !ctx.inductive.has(l.name)) {
     let r: Verdict
-    try { r = proveRule(x.rule!, [...inv, b.law], {search: {ms}}) } catch (e) { return {...base, kind: 'law', verdict: 'unknown', why: (e as Error).message, ms: Date.now() - t0} }
-    if (r.run && r.translation !== 'unchecked') return {...base, ...translationOf(r), kind: 'law', verdict: 'broken', run: runOf(x, r.run), ms: Date.now() - t0}
-    return {...base, ...translationOf(r), kind: 'law', verdict: 'unknown', why: r.proven && r.checked ? `true in every state a run from the start reaches, not inductive from every state the laws allow (from = "any"): state the law it needs beside it${r.found?.laws?.length ? `: ${r.found.laws.map(f => f.text).join('; ')}` : ''}` : r.why ?? r.stuck ?? 'not proven', ...(r.found?.laws?.length ? {found: r.found.laws.map(f => f.text)} : {}), ms: Date.now() - t0}
+    try { r = proveRule(x.rule!, [...inv, b.law], {search: work === undefined ? {ms} : {work}, watchdogMs: ctx?.watchdogMs}) } catch (e) { return {...base, kind: 'law', verdict: 'unknown', why: (e as Error).message, ms: cliNow() - t0} }
+    if (r.run && r.translation !== 'unchecked' && r.translation !== 'error') return {...base, ...translationOf(r), ...searchOf(r), kind: 'law', verdict: 'broken', run: runOf(x, r.run), ms: cliNow() - t0}
+    return {...base, ...translationOf(r), ...searchOf(r), kind: 'law', verdict: r.translation === 'error' ? 'not read' : 'unknown', why: r.proven && r.checked ? `true in every state a run from the start reaches, not inductive from every state the laws allow (from = "any"): state the law it needs beside it${r.found?.laws?.length ? `: ${r.found.laws.map(f => f.text).join('; ')}` : ''}` : whyOf(r, r.why ?? r.stuck ?? 'not proven'), ...(r.found?.laws?.length ? {found: r.found.laws.map(f => f.text)} : {}), ms: cliNow() - t0}
   }
   // (from any state: a law about states proven with the others stated beside it, as one inductive set)
   const beside = (): Law[] => (ctx?.together ?? []).filter(m => m.name !== l.name).flatMap(m => { try { const y = buildLaw(x, m, ctx ?? {}); return y.kind === 'law' ? [y.law] : [] } catch { return [] } })
   try { v = two ? proveTwoRuns(two, {...search, invariants: [two.sides[0] === x.rule ? inv : (ctx?.others && Object.values(ctx.others).find(o => o.rule === two!.sides[0])?.invariants) ?? [], inv]}) : b!.kind === 'law' ? proveRule(x.rule!, [...inv, ...(ctx?.from ? beside() : []), b!.law], search) : proveSteps(x.rule!, [...inv, ...proven] as never, [b!.law], search) }
-  catch (e) { return {...base, kind, verdict: 'unknown', why: (e as Error).message, ms: Date.now() - t0} }
+  catch (e) { return {...base, kind, verdict: 'unknown', why: (e as Error).message, ms: cliNow() - t0} }
   // (from any state: a step that breaks the law from a state the laws allow refutes it, reachable or not; the run that
   // reaches one from the start, where the search from the start finds it, is shown with it)
-  if (ctx?.from && !v.proven && !v.run && v.stuck === 'sat' && v.witness && b) {
-    try { const r = b.kind === 'law' ? proveRule(x.rule!, [...inv, b.law], {search: {ms}}) : proveSteps(x.rule!, [...inv, ...proven] as never, [b.law], {search: {ms}}); if (r.run) v = {...v, run: r.run} } catch { /* the state stands alone */ }
+  if (ctx?.from && !v.proven && !v.run && !v.stopped && v.stuck === 'sat' && v.witness && b) {
+    try { const r = b.kind === 'law' ? proveRule(x.rule!, [...inv, b.law], {search: work === undefined ? {ms} : {work}, watchdogMs: ctx?.watchdogMs}) : proveSteps(x.rule!, [...inv, ...proven] as never, [b.law], {search: work === undefined ? {ms} : {work}, watchdogMs: ctx?.watchdogMs}); if (r.run) v = {...v, run: r.run} } catch { /* the state stands alone */ }
     if (!v.run) v = {...v, why: `broken from a state the laws allow (from = "any"), no run from the start found reaching it`}
   }
-  const brokenAt = !!(ctx?.from && !v.proven && !v.run && v.stuck === 'sat' && v.witness)
+  const accelerated = v.translation === undefined && v.acceleratedRun?.checked ? v.acceleratedRun : undefined
+  if (accelerated) return {...base, ...searchOf(v), kind, verdict: 'unknown', acceleratedRun: accelerated,
+    why: `an accelerated model run of ${accelerated.totalSteps} admitted steps breaks the law; native source replay unavailable`, ms: cliNow() - t0}
+  const brokenAt = !!(ctx?.from && !v.proven && !v.run && !searchOf(v).stopped && v.stuck === 'sat' && v.witness)
   let verdict: LawOut['verdict'] = v.proven && v.checked && !(ctx?.from && v.assumes) ? 'proven' : v.run || brokenAt ? 'broken' : 'unknown', replayed: string | undefined
   if (v.translation === 'unchecked') verdict = 'unknown'
   if (v.translation === 'error') verdict = 'not read'
+  let jointCertInvs: Law[] | undefined
+  // Fallback only: when an ordinary reachable-state law ends unknown (neither proven nor refuted), retry it jointly
+  // with the other laws stated on the same rule within the time left in this law's own budget. Credit only this law,
+  // and only if the kernel checks the whole joint family (including this law).
+  if (verdict === 'unknown' && b && !ctx?.from && work === undefined && !v.proven && !v.run
+      && !(v.stopped && v.termination?.kind === 'wall-deadline')
+      && v.translation !== 'unchecked' && v.translation !== 'error' && (ctx?.siblings?.length ?? 0) > 1) {
+    const budgetCap = ctx!.watchdogMs !== undefined ? Math.min(ms, ctx!.watchdogMs) : ms
+    const remaining = Math.floor(budgetCap - (cliNow() - t0))
+    if (remaining >= 1) {
+      const targetDivs = divisorsOf(l.expr).join(',')
+      const jointInvs: Law[] = [...inv]
+      const jointSteps: unknown[] = []
+      const addedStated = new Set<string>()
+      let siblingCount = 0
+      let targetInJoint = false
+      for (const m of ctx!.siblings!) {
+        if (m.name === l.name) {
+          if (b.kind === 'law') jointInvs.push(b.law)
+          else jointSteps.push(b.law)
+          addedStated.add(m.name)
+          targetInJoint = true
+          continue
+        }
+        if (isLeadsTo(m.expr) || isTwoRuns(m.expr) || divisorsOf(m.expr).join(',') !== targetDivs) continue
+        let sb: Built
+        try { sb = buildLaw(x, m, ctx!) } catch { continue }
+        if (sb.kind === 'law') jointInvs.push(sb.law)
+        else jointSteps.push(sb.law)
+        addedStated.add(m.name)
+        siblingCount++
+      }
+      if (b.kind === 'step') {
+        for (const p of proven as Law[]) if (!addedStated.has(p.name)) jointInvs.push(p)
+      }
+      if (targetInJoint && siblingCount >= 1) {
+        const jointOpts = {search: {ms: remaining}, ...(!syncControl || ctx!.watchdogMs !== undefined ? {watchdogMs: remaining} : {})}
+        try {
+          const jv = jointSteps.length
+            ? proveSteps(x.rule!, jointInvs, jointSteps as never, jointOpts)
+            : proveRule(x.rule!, jointInvs, jointOpts)
+          if (jv.proven && jv.checked && jv.translation !== 'unchecked' && jv.translation !== 'error') {
+            v = jv
+            verdict = 'proven'
+            jointCertInvs = jointInvs
+          }
+        } catch (e) {
+          if (e && typeof e === 'object' && (e as {name?: string}).name === 'Refusal') throw e
+        }
+      }
+    }
+  }
   if (ctx?.from && v.proven && v.assumes) v.why = `proven only in states a run from the start reaches (from = "any" asks for every state the laws allow): it needs ${v.assumes.laws.join('; ') || 'k-induction'}`
   // (a run the front end replays on the code: broken only where the code runs it so)
   if (verdict === 'broken' && x.replay && v.run && !two) { const r = x.replay(v.run, b!.law); if (r.ok) replayed = r.what; else { verdict = 'unknown'; v.why = `a run breaks it in the rule, not on the code: ${r.what}` } }
@@ -577,16 +1056,18 @@ function prove(x0: Extraction, l: LawText, ms: number, proven: unknown[], ctx?: 
     const more = v.found?.laws?.map(f => f.law) ?? []
     const meta = {producer: 'gdp-wired check', file: ctx.file, ...(ctx.entry ? {entry: ctx.entry} : {}), law: l.name, expr: l.expr, ...(l.where ? {where: l.where} : {}), cites}
     const doc = v.k ? undefined : two ? certify(two.rule, [...v.given ?? [], ...more, ...two.laws], two.stepLaws, meta)
+      : jointCertInvs ? certify(x.rule!, [...jointCertInvs, ...more], b!.kind === 'step' ? [b!.law] : [], meta)
       : b!.kind === 'law' ? certify(x.rule!, [...inv, ...more, b!.law], [], meta) : certify(x.rule!, [...inv, ...proven as Law[], ...more], [b!.law], meta)
     if (doc) { fs.mkdirSync(ctx.cert, {recursive: true}); cert = path.join(ctx.cert, `${[ctx.entry ?? path.basename(ctx.file), l.name].join('.').replace(/[^\w.-]+/g, '-')}.json`); fs.writeFileSync(cert, JSON.stringify(doc)) }
   }
-  return {...base, ...translationOf(v), kind, verdict, ...(ctx?.from && verdict === 'proven' ? {from: 'any' as const} : {}), ...(replayed ? {replayed} : {}), ...(v.run && verdict === 'broken' ? {run: two ? pairRunOf(x, v.run, two) : runOf(x, v.run)} : {}), ...(verdict === 'unknown' || verdict === 'not read' || (verdict === 'broken' && !v.run) ? {why: [v.why ?? v.stuck ?? 'not proven', ...(at.length ? [`a state the laws allow where a step breaks it, no run from the start found reaching it: ${at.join(', ')}`] : [])].join('; ')} : {}),
-    ...(v.run && !two ? {assumes: assumedOf(x, v.run)} : {}), ...(found?.length ? {found} : {}), ...(cert ? {cert} : {}), ms: Date.now() - t0}
+  return {...base, ...translationOf(v), ...searchOf(v), kind, verdict, ...(ctx?.from && verdict === 'proven' ? {from: 'any' as const} : {}), ...(replayed ? {replayed} : {}), ...(v.run && verdict === 'broken' ? {run: two ? pairRunOf(x, v.run, two) : runOf(x, v.run)} : {}), ...(verdict === 'unknown' || verdict === 'not read' || (verdict === 'broken' && !v.run) ? {why: whyOf(v, [v.why ?? v.stuck ?? 'not proven', ...(at.length ? [`a state the laws allow where a step breaks it, no run from the start found reaching it: ${at.join(', ')}`] : [])].join('; '))} : {}),
+    ...(v.run && !two ? {assumes: assumedOf(x, v.run)} : {}), ...(found?.length ? {found} : {}), ...(cert ? {cert} : {}), ms: cliNow() - t0}
 }
 // A law of a rule in its environment (core/system.ts's inEnv): built on the rule as the code's names read it, then
 // lifted to every call at once; proven of the system, a run shown as the calls' steps.
 function proveInEnv(x: Extraction, l: LawText, ms: number, proven: Law[], ctx: Ctx & {sys: InEnv}): LawOut {
-  const t0 = Date.now(), sys = ctx.sys, base = {name: l.name, expr: l.expr, ...(l.where ? {where: l.where} : {})}
+  const work = ctx.work
+  const t0 = cliNow(), sys = ctx.sys, base = {name: l.name, expr: l.expr, ...(l.where ? {where: l.where} : {})}
   if (isLeadsTo(l.expr) || isTwoRuns(l.expr)) return {...base, verdict: 'not read', why: `a ${isLeadsTo(l.expr) ? 'leads-to' : 'two-run'} law is not lifted to the environment (state it of the rule with no env)`, ms: 0}
   // (at most one call between a and b: a flow's mutual exclusion, its leases running out where their keys expire)
   const bw = /^at\s+most\s+one\s+call\s+between\s+([\w.]+)\s+and\s+([\w.]+)$/i.exec(l.expr.trim())
@@ -595,15 +1076,15 @@ function proveInEnv(x: Extraction, l: LawText, ms: number, proven: Law[], ctx: C
   const inv = (x.invariants ?? []).map(sys.law)
   let v: Verdict, law: Law | ReturnType<InEnv['step']>
   try {
-    if (b.kind === 'law') { law = bw ? b.law as Law : sys.law(b.law as Law); v = proveRule(sys.rule, [...inv, law], {search: {ms}}) }
-    else { law = sys.step(b.law); v = proveSteps(sys.rule, [...inv, ...proven], [law as never], {search: {ms}}) }
-  } catch (e) { return {...base, kind: b.kind, verdict: 'unknown', why: (e as Error).message, ms: Date.now() - t0} }
+    if (b.kind === 'law') { law = bw ? b.law as Law : sys.law(b.law as Law); v = proveRule(sys.rule, [...inv, law], {search: work === undefined ? {ms} : {work}, watchdogMs: ctx?.watchdogMs}) }
+    else { law = sys.step(b.law); v = proveSteps(sys.rule, [...inv, ...proven], [law as never], {search: work === undefined ? {ms} : {work}, watchdogMs: ctx?.watchdogMs}) }
+  } catch (e) { return {...base, kind: b.kind, verdict: 'unknown', why: (e as Error).message, ms: cliNow() - t0} }
   // (not proven and no run: calls contending with one request, a run the search's own draws seldom make)
-  if (!(v.proven && v.checked) && !v.run) { const run = contend(sys, law!, {ms: Math.min(ms, 10_000)}); if (run) v = {...v, run: run as never} }
+  if (work === undefined && !v.stopped && !(v.proven && v.checked) && !v.run) { const run = contend(sys, law!, {ms: Math.min(ms, 10_000)}); if (run) v = {...v, run: run as never} }
   const verdict: LawOut['verdict'] = v.translation === 'unchecked' ? 'unknown' : v.translation === 'error' ? 'not read' : v.proven && v.checked ? 'proven' : v.run ? 'broken' : 'unknown'
   if (verdict === 'proven' && b.kind === 'law') proven.push(law as Law)
   const found = v.found?.laws?.map(f => f.text)
-  return {...base, ...translationOf(v), kind: b.kind, verdict, ...(v.run && verdict === 'broken' ? {run: sysRunOf(x, sys, shrinkRun(sys.rule, law!, v.run))} : {}), ...(verdict === 'unknown' || verdict === 'not read' ? {why: v.why ?? v.stuck ?? 'not proven'} : {}), ...(found?.length ? {found} : {}), ms: Date.now() - t0}
+  return {...base, ...translationOf(v), ...searchOf(v), kind: b.kind, verdict, ...(v.run && verdict === 'broken' ? {run: sysRunOf(x, sys, shrinkRun(sys.rule, law!, v.run))} : {}), ...(verdict === 'unknown' || verdict === 'not read' ? {why: whyOf(v, v.why ?? v.stuck ?? 'not proven')} : {}), ...(found?.length ? {found} : {}), ms: cliNow() - t0}
 }
 // A run of the system as each call's steps: a call begins with its request, reads, commits; a store's key expires.
 function sysRunOf(x: Extraction, sys: InEnv, run: NonNullable<Verdict['run']>): string[] {
@@ -736,11 +1217,11 @@ function propose(x: Extraction, lang: Lang, o: Opts, proven: unknown[], stated: 
     add(`${codeOf(v)} never goes down`, `${codeOf(v)} >= old(${codeOf(v)})`)
     add(`${codeOf(v)} never goes up`, `${codeOf(v)} <= old(${codeOf(v)})`)
   }
-  const shown: LawOut[] = [], until = Date.now() + Math.max(5000, o.ms * 2)
+  const shown: LawOut[] = [], until = cliNow() + Math.max(5000, o.ms * 2)
   let broken = 0
   const fixed = new Set<string>()
-  for (const c of cands.slice(0, 40)) {
-    if (Date.now() > until) break
+  for (const c of cands.slice(0, syncControl ? Math.min(40, syncControl.candidates) : 40)) {
+    if (cliNow() > until) break
     const v = /^(.+) never (?:changes|goes (?:down|up))$/.exec(c.name)?.[1]
     if (v && fixed.has(v)) continue
     const r = prove(x, c, Math.min(o.ms, 2000), proven)
@@ -757,6 +1238,7 @@ export const proposedLaws = (x: Extraction, lang: Lang, ms = 2000): {shown: LawO
 const ROLE: Record<Name['role'], string> = {state: 'state', param: 'made with', input: 'request', answer: 'answered', result: 'result', failed: 'failed', method: 'method', clock: 'clock', const: 'constant'}
 function printRule(r: RuleOut, o: Opts) {
   out(`${r.file}${r.entry ? `: ${r.entry}` : ''}${r.ctor !== undefined ? ` [ctor ${r.ctor}]` : ''} (${r.lang})`)
+  const safetyWarnings = r.notes.filter(n => SAFETY_LOOKALIKE_NOTE_RE.test(n))
   if (!r.ok) {
     for (const f of r.refusals) out(`  ${paint('yellow', `refused at ${f.where}:`)} ${f.what}`)
   } else {
@@ -768,6 +1250,7 @@ function printRule(r: RuleOut, o: Opts) {
     const w = Math.min(36, Math.max(...r.names.map(n => label(n).length), 8))
     for (const n of r.names) out(`    ${paint('dim', `${label(n).padEnd(w)}  ${ROLE[n.role].padEnd(9)} ${n.rule}${n.none ? `${n.rule ? ', ' : ''}None: ${n.none}` : ''}${n.map ? ` (cells: ${n.map.fields.join(', ')}${n.map.tpl ? `; key ${JSON.stringify(n.map.tpl)}` : ''})` : ''}${n.role === 'const' ? String(n.value) : ''}`)}`)
   }
+  for (const n of safetyWarnings) out(`  ${paint('yellow', 'warning:')} ${n}`)
   const law = (l: LawOut, proposed: boolean) => {
     out(`    ${paint(VERDICT[l.verdict], l.verdict)}${' '.repeat(Math.max(0, 9 - l.verdict.length))}${l.name}${l.from ? ' (from any state)' : ''}${proposed ? '' : `  ${paint('dim', `(${l.where})`)}`}`)
     if (!proposed && l.verdict !== 'proven') out(`             ${l.expr}`)
@@ -778,10 +1261,53 @@ function printRule(r: RuleOut, o: Opts) {
     for (const a of l.assumes ?? []) out(`             ${a}`)
     if (l.found) out(`             proven with what the search found: ${l.found.join('; ')}`)
     if (l.why && l.verdict !== 'proven') out(`             ${l.why}`)
+    if (l.stopped && l.termination) {
+      out(`             stopped: true; ${terminationWhy(l.termination)}`)
+      if (l.context) out(`             search context (not a reachable run): ${JSON.stringify(l.context)}`)
+    }
     if (l.translationWitness) out(`             translation witness: ${JSON.stringify(l.translationWitness)}`)
     if (proposed) out(`             ${l.where}`)
   }
+  for (const a of r.supportAttempts ?? []) {
+    out(`  optional support ${a.name}: ${a.proven && a.checked ? 'proven' : 'not proven'}${a.stopped && a.termination ? `; stopped: true; ${terminationWhy(a.termination)}` : ''}`)
+    if (a.why || a.failure) out(`    ${a.why ?? `${a.failure!.name}: ${a.failure!.message}`}`)
+    if (a.context) out(`    context: ${JSON.stringify(a.context)}`)
+  }
   if (r.laws.length) { out('  laws stated in the code:'); for (const l of r.laws) law(l, false) }
+  if (r.safety) {
+    out('  C safety (first-fault model; broken obligations replayed under ASan/UBSan):')
+    if ('why' in r.safety) out(`    ${paint('yellow', 'unchecked')}: ${r.safety.why}`)
+    else {
+      const color = (s: string) => s === 'proven' ? 'green' : s === 'broken' ? 'red' : 'yellow'
+      const cov = r.safety.coveredFunctions.length ? r.safety.coveredFunctions.join(', ') : 'none'
+      const helpers = r.safety.coveredHelpers?.length ? `; static helpers inlined: ${r.safety.coveredHelpers.join(', ')}` : ''
+      out(`    ${paint(color(r.safety.status), r.safety.status)} (covers: ${cov}${helpers})`)
+      if (r.safety.macroConfig) {
+        const mc = r.safety.macroConfig
+        const defs = mc.defines.length ? mc.defines.join(', ') : 'none'
+        const incs = mc.includeDirs.length ? mc.includeDirs.join(', ') : 'none'
+        const compiler = mc.compiler
+          ? `; compiler: ${mc.compiler}${mc.compilerPath ? ` (${mc.compilerPath})` : ''}`
+          : mc.compilerPath ? `; compiler: ${mc.compilerPath}` : ''
+        const libc = mc.libc ? `; libc: ${mc.libc}` : ''
+        const userF = mc.userFilesSha256
+          ? `; user files: ${mc.userFiles?.length ?? 0} (sha256:${mc.userFilesSha256})`
+          : ''
+        const sysHdrs = mc.systemHeadersSha256
+          ? `; system headers: ${mc.systemHeaders?.length ?? 0} (sha256:${mc.systemHeadersSha256})`
+          : ''
+        const envNote = mc.envScrubbed ? 'scrubbed' : 'inherited'
+        out(`    macro config: target: ${mc.target}${compiler}${libc}${userF}${sysHdrs}; std: ${mc.std} (__STDC_VERSION__=${mc.stdcVersion}); env: ${envNote}; -I flags: ${incs}; -D flags: ${defs}; NDEBUG=${mc.ndebugDefined ? 'defined' : 'undefined'}, __OPTIMIZE__=${mc.optimizeDefined ? 'defined' : 'undefined'}, DEBUG=${mc.debugDefined ? 'defined' : 'undefined'}`)
+      }
+      if (r.safety.uncheckedFunctions?.length) out(`    ${paint('yellow', 'unchecked functions:')} ${r.safety.uncheckedFunctions.join(', ')}`)
+      for (const s of r.safety.issues) {
+        out(`    ${paint(color(s.status), s.status)}: ${s.kind} at ${s.where}`)
+        if (s.replay?.requests.length) out(`      run: ${s.replay.requests.join(' -> ')}`)
+        for (const line of s.replay?.reports ?? []) out(`      sanitizer: ${line}`)
+      }
+      for (const a of r.safety.assumptions) out(`    ${a}`)
+    }
+  }
   if (r.security) {
     out('  security candidates (NOT accepted policy; review the requirement and authentication boundary):')
     for (const l of r.security) law(l, true)
@@ -792,13 +1318,16 @@ function printRule(r: RuleOut, o: Opts) {
     for (const l of r.proposed) law(l, true)
     if (r.brokenProposed) out(`    (${r.brokenProposed} more proposed and broken by a run: not shown)`)
   }
-  if (r.ok && !r.laws.length) out(`  no law stated: write one as \`${COMMENT[(Object.keys(LANG_NAME) as Lang[]).find(k => LANG_NAME[k] === r.lang)!]} gdp: law <name>: <expr>\` over the names above`)
+  if (r.ok && !r.safety && !r.laws.length) out(`  no law stated: write one as \`${COMMENT[(Object.keys(LANG_NAME) as Lang[]).find(k => LANG_NAME[k] === r.lang)!]} gdp: law <name>: <expr>\` over the names above`)
   void o
   out()
 }
 const label = (n: Name) => (n.role === 'answer' ? `${n.code.split('.').pop()}(...)` : n.role === 'input' && n.method ? `${n.method}(${n.code})` : n.role === 'result' && n.method ? `${n.method}() result` : n.code)
 
-const USAGE = `gdp-wired check <file|dir>... [--entry X] [--mode standalone] [--methods a,b] [--failures kept] [--on-error discard] [--json] [--ms 10000] [--no-propose] [--clock s|ms] [--cert <dir>] [--from any] [--require-review] [--security]
+const USAGE = `gdp-wired check <file|dir>... [--entry X] [--mode standalone] [--methods a,b] [--failures kept] [--on-error discard] [--json] [--ms 10000 | --work UNITS] [--watchdog-ms MS] [--no-propose] [--clock s|ms] [--cert <dir>] [--from any] [--require-review] [--security]
+gdp-wired conform <file> --trace <run.jsonl> [--entry X] [--params '{"..."}'] [--strict] [--json]
+gdp-wired emit <module>#<export> [--out <file.ts>] [--check] [--verify] [--laws <export>] [--step-laws <export>] [--name <ident>] [--from any] [--ms 10000] [--json]
+gdp-wired lift <capsule> <source.json> [--out DIR] [--emit-only] [--sha256 HASH] [--json]
 gdp-wired mutate <config.json> [--json]
 gdp-wired draft <file> --clause <text> | --clause-file <file> --cite <ref> [--llm <command> | --answer <file>] [--by <who>]
 
@@ -810,6 +1339,7 @@ the clause a law answers: \`gdp: cite <law name>: <clause>\` (drafted from the c
 --cert <dir> writes each proven law's certificate (its meta the citations); --from any (or from = "any" in gdp.toml, for every
 rule or one) proves every law from every state the laws allow, for code that steps the rule from states it is handed. Exit code: 1 when a stated law is broken, 2 when
 one couldn't be checked.
+--safety (or a C file's \`// gdp: safety\`) checks undefined-behavior obligations in the supported C subset and replays broken obligations under ASan/UBSan.
 --security proposes authorization, tenant-write isolation, workflow, quota and ledger candidates over the code's names.
 Candidates require policy review, show broken runs too, and do not affect the exit code. Arbitrary input identities are
 not authenticated identities. State the intended policy with gdp: law comments; use gdp: env for concurrent isolation.`
@@ -817,9 +1347,19 @@ not authenticated identities. State the intended policy with gdp: law comments; 
 // Every target's rules and their laws, and the exit code (1: a stated law broken; 2: one not checked).
 export async function check(targets: string[], given: Partial<Opts> = {}, each?: (r: RuleOut) => void): Promise<{rules: RuleOut[], exit: number}> {
   const o: Opts = {ms: 10_000, propose: true, ...given}, all: RuleOut[] = []
+  validateWatchdog(o.watchdogMs)
+  if (o.work !== undefined) {
+    if (given.ms !== undefined) throw new RangeError('choose a work budget or a legacy ms budget, not both')
+    if (!Number.isSafeInteger(o.work) || o.work < 0) throw new RangeError('work budget must be a nonnegative safe integer')
+    if (o.propose || o.security) throw new RangeError('explicit work check requires propose: false and does not support security proposals')
+  }
   for (const p of targets) for (const t of targetsOf(p)) { const rs = await checkTarget(t, o); all.push(...rs); if (each) rs.forEach(each) }
   const stated = all.flatMap(r => r.laws)
-  return {rules: all, exit: stated.some(l => l.translation === 'unchecked' || l.translation === 'error') ? 2 : stated.some(l => l.verdict === 'broken') ? 1 : stated.some(l => l.verdict === 'not read') || o.security && all.some(r => !r.ok) ? 2 : 0}
+  // A sampled source translation cannot turn an unknown proof into a successful check.
+  const safetyLookalike = all.some(r => r.notes.some(n => SAFETY_LOOKALIKE_NOTE_RE.test(n)))
+  const uncheckedSafety = safetyLookalike || all.some(r => r.safety && ('why' in r.safety || r.safety.status === 'unchecked' || r.safety.status === 'unproven'))
+  const brokenSafety = all.some(r => r.safety && !('why' in r.safety) && r.safety.status === 'broken')
+  return {rules: all, exit: uncheckedSafety || stated.some(l => l.verdict === 'unknown' || l.translation === 'unchecked' || l.translation === 'error') ? 2 : brokenSafety || stated.some(l => l.verdict === 'broken') ? 1 : stated.some(l => l.verdict === 'not read' || l.verdict !== 'proven') || o.security && all.some(r => !r.ok) ? 2 : 0}
 }
 // --- draft: laws from a clause, for a person to review ----------------------------------------------------------------
 // gdp-wired draft <file> --clause <text> | --clause-file <f> --cite <ref> [--llm <command> | --answer <file>] [--by <who>]:
@@ -829,7 +1369,7 @@ async function draft(target: string, o: Opts): Promise<number> {
   const {draftComments, draftPrompt, parseDraft, vetDrafts} = await import('./draft.ts')
   const clause = (o.clause as string | undefined) ?? (o.clauseFile ? fs.readFileSync(o.clauseFile as string, 'utf8') : undefined), cite = (o.cite as string | undefined) ?? 'the clause'
   if (!clause) { out('gdp-wired draft: --clause <text> or --clause-file <file>'); return 2 }
-  const t = targetsOf(target)[0]!, rules = await rulesOf(t, {...o, propose: false}, []), x = rules.find(r => r.x.ok)?.x
+  const t = targetsOf(target)[0]!, rules = await drivePipeline(rulesOf(t, {...o, propose: false}, [])), x = rules.find(r => r.x.ok)?.x
   if (!x) { out(`gdp-wired draft: no rule read from ${target}: ${rules[0]?.x.refusals[0]?.what ?? ''}`); return 2 }
   const prompt = draftPrompt(x, clause, cite)
   let answer: string
@@ -849,10 +1389,45 @@ async function draft(target: string, o: Opts): Promise<number> {
   return kept.length ? 0 : 2
 }
 
+async function conform(target: string, o: Opts): Promise<number> {
+  const {conformTrace, formatTraceResult} = await import('./trace.ts')
+  const traceFile = o.trace as string | undefined
+  if (!traceFile) { out('gdp-wired conform: --trace <run.jsonl>'); return 2 }
+  const absTrace = path.resolve(traceFile)
+  if (!fs.existsSync(absTrace)) { out(`gdp-wired conform: ${traceFile}: no such file`); return 2 }
+  let extraParams: Record<string, unknown> | undefined
+  if (o.params !== undefined) {
+    try { extraParams = (typeof o.params === 'string' ? JSON.parse(o.params) : o.params) as Record<string, unknown> } catch (e) {
+      out(`gdp-wired conform: invalid --params JSON (${(e as Error).message})`); return 2
+    }
+  }
+  const t = targetsOf(target)[0]!, rules = await drivePipeline(rulesOf(t, {...o, propose: false}, [])), hit = rules.find(r => r.x.ok && r.x.rule)
+  if (!hit?.x.rule) {
+    const why = rules[0]?.x.refusals[0]?.what ?? 'no rule read'
+    if (o.json) out(JSON.stringify({ok: false, error: `${target}: ${why}`}, null, 1))
+    else out(`gdp-wired conform: no rule read from ${target}: ${why}`)
+    return 2
+  }
+  const text = fs.readFileSync(absTrace, 'utf8')
+  const result = conformTrace(hit.x.rule as never, text, {
+    ...(extraParams ? {params: extraParams} : {}),
+    ...(hit.x.names ? {names: hit.x.names} : {}),
+    strict: Boolean(o.strict),
+  })
+  if (o.json) out(JSON.stringify({file: target, entry: hit.entry, trace: traceFile, ...result}, null, 1))
+  else out(formatTraceResult(result, `${target}${hit.entry ? `: ${hit.entry}` : ''}`))
+  if (result.ok) return 0
+  return result.failure?.kind === 'parse' ? 2 : 1
+}
+
 // Every target's rules and their laws, and the exit code (1: a stated law broken; 2: one not checked, or with
 // --require-review, one cited unreviewed).
 export async function main(argv: string[]): Promise<number> {
-  const {cmd, targets, o} = args(argv)
+  if (argv[0] === 'lift') return (await import('./lift-cli.ts')).liftMain(argv.slice(1))
+  if (argv[0] === 'emit') return (await import('./emit-cli.ts')).emitMain(argv.slice(1))
+  const {cmd, targets, o: given} = args(argv)
+  const o: Opts = {ms: 10_000, propose: true, ...given}
+  if (cmd === 'conform' && targets.length === 1) return conform(targets[0]!, o)
   if (cmd === 'mutate' && targets.length === 1) {
     const {checkMutations} = await import('./mutate.ts')
     const file = path.resolve(targets[0]!), config = JSON.parse(fs.readFileSync(file, 'utf8')) as import('./mutate.ts').MutationConfig
@@ -863,7 +1438,7 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === 'draft' && targets.length === 1) return draft(targets[0]!, o)
   if (cmd !== 'check' || !targets.length) { out(USAGE); return cmd === 'help' || cmd === '--help' || cmd === '-h' || !cmd ? 0 : 2 }
   tint = colors(proc.env, !!proc.stdout.isTTY, !!o.json)
-  const {rules: all, exit: code0} = await check(targets, o, o.json ? undefined : r => printRule(r, o))
+  const {rules: all, exit: code0} = await check(targets, given, o.json ? undefined : r => printRule(r, o))
   const stated = all.flatMap(r => r.laws)
   const {reviewOf} = await import('./draft.ts'), unreviewed = stated.filter(l => (l.cites ?? []).some(c => reviewOf(c) === 'unreviewed'))
   const code = code0 === 0 && o.requireReview && unreviewed.length ? 2 : code0
@@ -876,7 +1451,50 @@ export async function main(argv: string[]): Promise<number> {
   return code
 }
 
+export function runCli(argv: string[] = proc.argv.slice(2), opts: {label?: string, run?: (argv: string[]) => Promise<number>} = {}): void {
+  const label = opts.label ?? 'gdp-wired', run = opts.run ?? main
+  let settled = false, reported = false, sigExiting = false
+  // Fail-safe: never exit 0 unless main() resolves and authorizes the final code.
+  proc.exitCode = 2
+  const onUnsettled = (why: string) => {
+    if (settled || sigExiting || reported) return
+    reported = true
+    proc.exitCode = 2
+    err(`gdp-wired: the check did not complete (${why})`)
+  }
+  const onSignal = (code: number) => () => {
+    if (sigExiting) return
+    sigExiting = true
+    cleanupCSafetySnapshots()
+    proc.exit?.(code)
+  }
+  proc.on?.('SIGINT', onSignal(130))
+  proc.on?.('SIGTERM', onSignal(143))
+  proc.on?.('beforeExit', () => { onUnsettled('main did not settle before process exit') })
+  proc.on?.('exit', () => { cleanupCSafetySnapshots(); onUnsettled('process exited before main settled') })
+  let pending: Promise<number>
+  try {
+    pending = run(argv)
+  } catch (e) {
+    settled = true
+    out(`${label}: ${e instanceof Error ? e.message : String(e)}`)
+    proc.exitCode = 2
+    return
+  }
+  pending.then(
+    c => {
+      settled = true
+      proc.exitCode = typeof c === 'number' && Number.isInteger(c) ? c : 2
+    },
+    e => {
+      settled = true
+      out(`${label}: ${e instanceof Error ? e.message : String(e)}`)
+      proc.exitCode = 2
+    },
+  )
+}
+
 if (!(globalThis as {__GDP_WIRED_STANDALONE__?: boolean}).__GDP_WIRED_STANDALONE__
   && (import.meta.url === `file://${proc.argv[1]}` || /\/(cli\.(ts|js)|gdp-wired)$/.test(proc.argv[1] ?? ''))) {
-  main(proc.argv.slice(2)).then(c => { proc.exitCode = c }, e => { out(`gdp-wired: ${(e as Error).message}`); proc.exitCode = 2 })
+  runCli(proc.argv.slice(2))
 }

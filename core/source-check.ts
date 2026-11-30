@@ -1,11 +1,13 @@
 // Source proofs are proofs of translated rules. Keep their native observations outside the
 // symbolic rule and outside serialized evidence, and require a native-law check at finalization.
 // This module has no extractor/TypeScript dependency: ordinary builder proofs stay unchanged.
+import type {NativeExecutionObservation} from './native-observations.ts'
 export type Translation = 'exhaustive' | 'sampled' | 'unchecked' | 'error'
 export type NativeObservation = {
   where: string, method?: string, before: unknown, after: unknown,
   params: Record<string, unknown>, inputs: Record<string, unknown>, bindings: Record<string, unknown>,
   args: unknown[], result: unknown, failed: boolean, legacyResult?: boolean,
+  observed?: NativeExecutionObservation, nativeEquality?: 'scalar',
 }
 export type NativeJournal = {
   enabled: boolean, complete: boolean, scope: 'exhaustive' | 'sampled', reason?: string,
@@ -16,6 +18,8 @@ export type TranslationFields = {translation?: Translation, translationChecks?: 
 // the private observations must downgrade a source proof, not turn it into a DSL proof.
 const sourceMarker = Symbol.for('gdp-wired.source-proof.v1')
 const marked = (value: object): boolean => Object.prototype.hasOwnProperty.call(value, sourceMarker)
+// A model counterexample is not a native source replay.
+export const isSourceBound = (rule: object, laws: object[]): boolean => marked(rule) || laws.some(marked)
 const mark = (value: object, enumerable = false): void => { if (!marked(value)) Object.defineProperty(value, sourceMarker, {value: true, enumerable}) }
 const markRule = (value: object): void => {
   mark(value)
@@ -28,6 +32,15 @@ export function inheritSource(from: object, to: object, transparent = false): vo
   if (marked(from)) markRule(to)
   const source = sources.get(from)
   if (transparent && source) sources.set(to, source)
+}
+// Rule.machine makes a fresh structural model. Carry source provenance onto that
+// exact model so public consumers that receive only a Machine still fail closed.
+// The marker is enumerable here: spread/reconstruction keeps the warning, but
+// never the private WeakMap journal (a copied machine is therefore rejected).
+export function bindSourceMachine(rule: object, machine: object): void {
+  const source = sources.get(rule)
+  if (source) { mark(machine, true); sources.set(machine, source) }
+  else if (marked(rule)) mark(machine, true)
 }
 const evidence = new WeakMap<object, NativeJournal>()
 const sources = new WeakMap<object, {root: object, journal?: NativeJournal, generated: Set<object>}>()
@@ -42,9 +55,10 @@ export function attachNativeLaw(rule: object, law: object, name: string, method:
   nativeLaws.set(law, {rule: sources.get(rule)?.root ?? rule, name, method, evaluate})
 }
 type TranslatedVerdict<V> = Omit<V, 'proven' | 'checked'> & {proven: boolean, checked: boolean} & TranslationFields
-export function translationVerdict<V extends {proven: boolean, checked: boolean, why?: string, stuck?: string}>(rule: object, laws: object[], verdict: V): TranslatedVerdict<V> {
+export function translationVerdict<V extends {proven: boolean, checked: boolean, why?: string, stuck?: string, fairRing?: unknown, acceleratedRun?: unknown}>(rule: object, laws: object[], input: V): TranslatedVerdict<V> {
   const source = sources.get(rule), bound = laws.map(l => nativeLaws.get(l)).filter(x => x !== undefined)
-  if (!source && !bound.length && !marked(rule) && !laws.some(marked)) return verdict
+  if (!source && !bound.length && !marked(rule) && !laws.some(marked)) return input
+  const verdict = input.fairRing === undefined && input.acceleratedRun === undefined ? input : {...input, fairRing: undefined, acceleratedRun: undefined}
   const journal = source?.journal
   const unchecked = (why: string): TranslatedVerdict<V> => ({...verdict, proven: false, checked: false, kernelProven: verdict.proven && verdict.checked, translation: 'unchecked', why: `source translation unchecked: ${why}`})
   if (!journal?.enabled || !journal.complete) return unchecked(journal?.reason ?? 'native source replay is unavailable or disabled')
@@ -66,6 +80,13 @@ export function translationVerdict<V extends {proven: boolean, checked: boolean,
     if (!observed) return unchecked(`no native observation of ${law.method ?? law.name}`)
   }
   return {...verdict, translation: journal.scope, translationChecks: checks}
+}
+// Lean export is a public proof boundary. It must repeat source admission from
+// the bound machine and laws instead of trusting caller-supplied fields or an
+// old verdict: the journal and native-law identities live only in these maps.
+export function requireSourceTranslation(rule: object, laws: object[]): void {
+  const verdict = translationVerdict<{proven: boolean, checked: boolean, why?: string}>(rule, laws, {proven: true, checked: true})
+  if (!verdict.proven || !verdict.checked) throw new Error(verdict.why ?? 'source translation was not checked')
 }
 const sourceIdentity = new WeakMap<object, number>(), cloneIdentity = new WeakMap<object, number>()
 let nextIdentity = 0

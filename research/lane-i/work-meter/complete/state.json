@@ -1,0 +1,146 @@
+{
+  "status": "Raw artifact verified, targeted/mutation/type checks passed across original + corrected tooling receipts; isolated source committed",
+  "baseSnapshot": "30f9c3ba",
+  "privateIndex": "$TMPDIR/lane-i-complete.index",
+  "task": "4575fac2-7dbb-4fcf-859f-63aba9e3e9c5",
+  "waiterPid": 90266,
+  "batch": "20261110-123336-6maehh",
+  "resultDirectory": "runs/lane-i/complete-structural",
+  "next": "Collect source/ledger/boundaries/bitmap composition checks; freeze and commit passing composed source; continue real F3 attachment and no-wall original-model census.",
+  "launch": "supercomputer --repo $TMPDIR/lane-i-paxos-runner.djtUt9 run --jobs ../gdp-wired-integ/research/lane-i/work-meter/complete/prepare.jobs.json --out ../gdp-wired-integ/runs/lane-i/complete-ast-preparation --backend boat --class interactive --data ../gdp-wired-integ/research/lane-i/generator:generator-input --data ../gdp-wired-integ/research/lane-i/work-meter/complete:complete-input --data $TMPDIR/lane-i-gated-follow-up.wehlxC:frozen",
+  "unvalidated": [
+    "new raw observations",
+    "constructor typing and coverage",
+    "checker erasure",
+    "tests",
+    "phase ledger",
+    "weights/W",
+    "quiet intake",
+    "29-protocol census"
+  ],
+  "productionChanged": false,
+  "subagents": 0,
+  "previousFailure": {
+    "batch": "20261110-121916-gkoq76",
+    "task": "fbe45f88-28d0-430b-9915-6429d3d8c15c",
+    "resultDirectory": "runs/lane-i/complete-ast-preparation",
+    "jobExit": 1,
+    "clientExit": 0,
+    "cause": "constructor child failed; driver discarded its error receipt; not yet diagnosed"
+  },
+  "previousRun": {
+    "status": "changed candidate validation in flight; no production promotion",
+    "baseSnapshot": "30f9c3ba",
+    "privateIndex": "$TMPDIR/lane-i-complete.index",
+    "task": "cd893c39-f0e2-4935-9ca3-5c9b57c0c9b7",
+    "waiterPid": 58588,
+    "batch": "20261110-123003-1cvbpa",
+    "resultDirectory": "runs/lane-i/complete-progress",
+    "next": "collect bounded AST mismatch or successful source artifact; then freeze and launch validation/checks.jobs.json",
+    "launch": "supercomputer --repo $TMPDIR/lane-i-paxos-runner.djtUt9 run --jobs ../gdp-wired-integ/research/lane-i/work-meter/complete/prepare.jobs.json --out ../gdp-wired-integ/runs/lane-i/complete-ast-preparation --backend boat --class interactive --data ../gdp-wired-integ/research/lane-i/generator:generator-input --data ../gdp-wired-integ/research/lane-i/work-meter/complete:complete-input --data $TMPDIR/lane-i-gated-follow-up.wehlxC:frozen",
+    "unvalidated": [
+      "new raw observations",
+      "constructor typing and coverage",
+      "checker erasure",
+      "tests",
+      "phase ledger",
+      "weights/W",
+      "quiet intake",
+      "29-protocol census"
+    ],
+    "productionChanged": false,
+    "subagents": 0,
+    "previousFailure": {
+      "batch": "20261110-121916-gkoq76",
+      "task": "fbe45f88-28d0-430b-9915-6429d3d8c15c",
+      "resultDirectory": "runs/lane-i/complete-ast-preparation",
+      "jobExit": 1,
+      "clientExit": 0,
+      "cause": "constructor child failed; driver discarded its error receipt; not yet diagnosed"
+    },
+    "previousRun": {
+      "status": "first preparation failed; source verified, child error was not retained by driver; diagnostic-only rerun in flight",
+      "baseSnapshot": "30f9c3ba",
+      "privateIndex": "$TMPDIR/lane-i-complete.index",
+      "task": "beef01f4-b4a7-4abf-b1e5-499bea073500",
+      "waiterPid": 42471,
+      "batch": "20261110-122546-ln00nn",
+      "resultDirectory": "runs/lane-i/complete-ast-diagnostics",
+      "next": "collect diagnostic child receipt; fix only established cause; rerun failed preparation; freeze emitted patch; run combined checks",
+      "launch": "supercomputer --repo $TMPDIR/lane-i-paxos-runner.djtUt9 run --jobs ../gdp-wired-integ/research/lane-i/work-meter/complete/prepare.jobs.json --out ../gdp-wired-integ/runs/lane-i/complete-ast-preparation --backend boat --class interactive --data ../gdp-wired-integ/research/lane-i/generator:generator-input --data ../gdp-wired-integ/research/lane-i/work-meter/complete:complete-input --data $TMPDIR/lane-i-gated-follow-up.wehlxC:frozen",
+      "unvalidated": [
+        "new raw observations",
+        "constructor typing and coverage",
+        "checker erasure",
+        "tests",
+        "phase ledger",
+        "weights/W",
+        "quiet intake",
+        "29-protocol census"
+      ],
+      "productionChanged": false,
+      "subagents": 0,
+      "previousFailure": {
+        "batch": "20261110-121916-gkoq76",
+        "task": "fbe45f88-28d0-430b-9915-6429d3d8c15c",
+        "resultDirectory": "runs/lane-i/complete-ast-preparation",
+        "jobExit": 1,
+        "clientExit": 0,
+        "cause": "constructor child failed; driver discarded its error receipt; not yet diagnosed"
+      }
+    }
+  },
+  "lastCollected": {
+    "batch": "20261110-123659-26mbwo",
+    "task": "97b9bf2d-e8d6-4401-a7e6-3d57de8c6861",
+    "job": "complete-ast-artifact",
+    "jobExit": 0,
+    "resultDirectory": "runs/lane-i/complete-artifact",
+    "sites": 1626,
+    "rawBytes": 982162,
+    "declaredSha256": "52571387a7f165ec76af1e34ea9fe06192abd43d555cd6aa78b2cef93c1734ba",
+    "chunks": 29
+  },
+  "activeTasks": [
+    {
+      "task": "f8c02604-563e-4901-8b37-7ccb7e70fb86",
+      "pid": 418417,
+      "results": "runs/lane-i/resume-compose"
+    },
+    {
+      "task": "23d241b4-e68b-4762-aec9-19ac8b2b8ea2",
+      "pid": 427349,
+      "results": "runs/lane-i/resume-composition-validation"
+    }
+  ],
+  "rerunFirst": [],
+  "artifactVerification": {
+    "batch": "20261110-201003-umjycw",
+    "job": "resume-artifact-verify",
+    "exit": 0,
+    "sha256": "52571387a7f165ec76af1e34ea9fe06192abd43d555cd6aa78b2cef93c1734ba",
+    "bytes": 982162,
+    "sites": 1626,
+    "files": 78,
+    "sourceBlobsVerified": true
+  },
+  "originalValidation": {
+    "batch": "20261110-201047-bdfcqp",
+    "rawTests": 132,
+    "mutationTests": {
+      "zero": 267,
+      "double": 267,
+      "random": 267
+    },
+    "error": "staged prepare.ts:4 TS2307 relative recovery-input module",
+    "audit": "20261110-201404-7rf4tk"
+  },
+  "verifiedSource": {
+    "revision": "9a36137ece0525d077ecf4509b686b2e6bdf3058",
+    "branch": "claude/lane-i-complete-raw",
+    "tree": "2a21332d3fb0717cf0d4f0f3ba502ffd4d1f9a22",
+    "typeRecheckBatch": "20261110-201440-608dz0",
+    "finalSourceReceiptAudit": "20261110-201859-i4jf59",
+    "productionIntegrated": false
+  }
+}

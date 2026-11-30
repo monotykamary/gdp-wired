@@ -36,7 +36,7 @@ for (const f of trusted) {
 const assetList = readdirSync(coreDir, {withFileTypes: true})
   .filter(d => d.isDirectory() && d.name !== 'orm-fixtures' && d.name !== 'reader-fixtures')
   .flatMap(d => readdirSync(join(coreDir, d.name), {recursive: true, encoding: 'utf8'}).map(f => `${d.name}/${f}`))
-  .filter(f => !/(^|\/)(examples|generated|target|\.build|__pycache__|node_modules)(\/|$)|\.ts$|\.class$/.test(f) && statSync(join(coreDir, f)).isFile())
+  .filter(f => !/(^|\/)(examples|generated|target|\.build|__pycache__|node_modules)(\/|$)|\.ts$|\.class$|(^|\/)\.(gitignore|npmignore)$/.test(f) && statSync(join(coreDir, f)).isFile())
   .sort()
 
 const assets: Record<string, string> = {}

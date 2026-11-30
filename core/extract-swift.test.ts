@@ -3,13 +3,14 @@
 // The cases: a UInt8 that traps past its range and one that wraps (&+), an Optional, an enum's raw value, a throw and a
 // precondition; injected protocols (a store by a key, an answer over a declared result) with the entry inferred; an
 // actor; the refusals; the adversarial round's Swift shapes. Skipped where swift isn't installed
-// (research/langs/swift/modal_swift.py runs them with Swift 6.3.3 on boat, or in the official Linux image).
+// (the suite's extract-swift job runs them with the box image's Swift, supercomputer/setup.sh).
 import {expect, test} from 'bun:test'
 import {execFileSync} from 'node:child_process'
 import {mkdtempSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {extractSwift} from './extract-swift.ts'
 import {proveRule, proveSteps} from './dsl.ts'
+import {buildLaw} from './laws.ts'
 import {ADV, cases as advCases, judge} from '../research/langs/adversarial/cases.test-lib.ts'
 
 const hasSwift = (() => { try { execFileSync(process.env.GDP_SWIFT ?? 'swift', ['--version'], {stdio: 'ignore'}); return true } catch { return false } })()
@@ -46,6 +47,40 @@ t('the boundary inferred: an injected store by its keys, an answer over a protoc
   expect(step(x, 'an allowed hit keeps the user within the limit', (b, a) => a.allow_result.implies(b.limit.atLeast(a.counter_hits.at(b.user).value))).proven).toBe(true)
   expect(step(x, 'a denial counts nothing', (b, a) => a.allow_result.not().implies(a.counter_hits.at(b.user).value.eq(b.counter_hits.at(b.user).value))).proven).toBe(true)
   expect(step(x, 'a denied user is counted', (b, a) => a.allow_result.not().implies(a.denied.at(b.user).value.atLeast(1))).proven).toBe(true)
+}, 900_000)
+
+// Independent scalar positive, false-native-lowering and disabled controls;
+// the original callback claims above remain untouched and separately blocked.
+t('Swift native scalar arguments have tamper and disabled controls', () => {
+  const dir = mkdtempSync(`${tmpdir()}/gdp-sw-native-`), file = `${dir}/Meter.swift`
+  writeFileSync(file, `struct Meter {
+    var value: UInt8 = 0
+    init() {}
+    mutating func set(_ n: UInt8) { value = n }
+  }`)
+  const read = (disabled: boolean) => {
+    const x = extractSwift(file, {entry: 'Meter', check: disabled ? {runs: 0, states: 0, probes: false} : budget})
+    if (!disabled) return ok(x)
+    expect(x.ok).toBe(true)
+    expect(x.evidence?.requests ?? 0).toBe(0)
+    return x
+  }
+  const law = (x: X, expr: string) => {
+    const b = buildLaw(x, {name: 'set exact', expr, method: 'set'})
+    if (b.kind !== 'step') throw new Error('expected a step law')
+    return b.law
+  }
+  const x = read(false)
+  const v = proveSteps(x.rule!, x.invariants ?? [], [law(x, 'value == n')], {search: false})
+  expect(v).toMatchObject({proven: true, checked: true, translation: 'sampled'})
+  expect(v.translationChecks).toBeGreaterThan(0)
+  const wrong = law(x, 'value != n')
+  wrong.then = {op: '<=', a: {op: 'const', value: 0}, b: {op: 'const', value: 0}}
+  const rejected = proveSteps(x.rule!, x.invariants ?? [], [wrong], {search: false})
+  expect(rejected).toMatchObject({proven: false, checked: false, kernelProven: true, translation: 'error'})
+  expect(rejected.translationWitness?.bindings).toHaveProperty('n')
+  const disabled = read(true)
+  expect(proveSteps(disabled.rule!, disabled.invariants ?? [], [law(disabled, 'value == n')], {search: false})).toMatchObject({proven: false, checked: false, translation: 'unchecked'})
 }, 900_000)
 
 t('initializer alternatives retain separate original-code replays', () => {
@@ -113,6 +148,12 @@ t('an actor: its methods each one step', () => {
   expect(proveRule(x.rule!, [...(x.invariants ?? []), x.rule!.law('n within the cap', ({n, cap}: A) => n.atMost(cap))]).proven).toBe(false)
   const y = ok(extractSwift(`${DIR}Tally.swift`, {entry: 'Tally', methods: ['add'], check: budget}))
   expect(step(y, 'an add keeps n within the cap', (_b, a) => a.n.atMost(a.cap), b => b.n.atMost(b.cap)).proven).toBe(true)
+  // Keep the original positive until crash-observation support is established;
+  // this registered companion is the same guarded claim, not a scalar smoke test.
+  const add = buildLaw(y, {name: 'an add keeps n within the cap (native)', expr: 'old(n) <= old(cap) implies n <= cap', method: 'add'})
+  const v = proveSteps(y.rule!, y.invariants ?? [], [add.law])
+  expect(v).toMatchObject({proven: true, checked: true, translation: 'sampled'})
+  expect(v.translationChecks).toBeGreaterThan(0)
 }, 900_000)
 
 t('refusals, each where it is with why', () => {
@@ -162,3 +203,54 @@ for (const [seed, entry] of [[735726, 'Tally'], [739158, 'Meter'], [744834, 'Met
     expect(x.refusals[0]!.what).toMatch(/delimiter characters.*reader limit 32/)
   }, 60_000)
 }
+
+t('contextual .case resolves nested enums across sibling types, extensions, and switch/if expressions', () => {
+  const dir = mkdtempSync(`${tmpdir()}/gdp-swdotcase-`)
+  writeFileSync(`${dir}/Other.swift`, `
+struct OtherMachine {
+  enum State { case idle, closed }
+  var state: State = .idle
+}
+`)
+  writeFileSync(`${dir}/RequestMachine.swift`, `
+struct RequestMachine {
+  var state: State = .initialized
+  var transitions: Int = 0
+
+  init() {
+    self.state = .initialized
+  }
+
+  mutating func advance(ready: Bool) -> State {
+    let next: State = switch self.state {
+    case .initialized: ready ? .running : .initialized
+    case .running: .finished
+    case .finished: .finished
+    }
+    if next != self.state {
+      self.transitions = self.transitions &+ 1
+      self.state = next
+    }
+    return self.state
+  }
+
+  func isFinished() -> Bool {
+    return self.state == .finished
+  }
+}
+
+extension RequestMachine {
+  enum State {
+    case initialized
+    case running
+    case finished
+  }
+}
+`)
+  const x = ok(extractSwift(`${dir}/RequestMachine.swift`, {entry: 'RequestMachine', check: budget}))
+  expect(x.evidence!.mismatch).toBeUndefined()
+  const finishedStays = buildLaw(x, {name: 'finished is absorbing (native)', expr: 'old(state) == "finished" implies state == "finished" and transitions == old(transitions)', method: 'advance'})
+  const v = proveSteps(x.rule!, x.invariants ?? [], [finishedStays.law])
+  expect(v).toMatchObject({proven: true, checked: true, translation: 'sampled'})
+  expect(v.translationChecks).toBeGreaterThan(0)
+}, 900_000)

@@ -8,9 +8,10 @@
 // and flags; `then` with the state before the first step (plain names), the first request and its flags, the j-th
 // request as input@j, and the state and maps after the last step (primed names).
 import {type C, type E, type Law, type Machine, type Request, type State, carriedView, evalC, evalE, type interpret, numbersOf, walk} from './machine.ts'
-import type {StepLaw} from '../kernel/kernel.ts'
+import {finiteLawBound, type StepLaw} from '../kernel/kernel.ts'
 import {someHolds} from './exists.ts'
-import {checkWall} from './wall.ts'
+import {checkWall, inBudget, checkWorkEndpoint} from './wall.ts'
+import {withEvaluationAdmission} from './evaluation-admission.ts'
 
 export type Watched = Law | StepLaw
 export const isStepLaw = (w: Watched): w is StepLaw => 'then' in w
@@ -95,6 +96,14 @@ function turns(c: C, names: string[]): (i: number, env: Env, st: State, m: Machi
 
 // The tuples every watch has read a law at (core/dsl.ts's refuteByRuns counts its budget in them).
 export const watchWork = {n: 0}
+// Count of existential evaluations where someHolds could not decide the law (fail-visible rather than silently true).
+export const watchUndecided = {n: 0}
+export class WatchUndecided extends Error {
+  constructor(readonly law: string) {
+    super(`watch: existential law "${law}" is undecided on this state`)
+    this.name = 'WatchUndecided'
+  }
+}
 // Watches one law or step law along one run: `start` with the state at the start, `step` after each step the run takes
 // (the state before, the request, the state after). Each says whether the law still holds.
 export function watch(m: Machine, run: Runtime, w: Watched, params: Env, bound: number) {
@@ -106,20 +115,31 @@ export function watch(m: Machine, run: Runtime, w: Watched, params: Env, bound: 
   const turn = names.some(x => !mapRead.has(x)) ? turns(isStepLaw(w) ? w.then : w.holds, names) : undefined
   const atKeys = (keys: number[][], env: Env, f: (env: Env) => boolean, st?: State, mm?: Machine): boolean => {
     let visited = 0
+    const work = inBudget()
     const go = (i: number): boolean => {
-      if ((visited++ & 255) === 0) checkWall('preflight law bindings')
+      const tick = visited++
+      if ((tick & 255) === 0) checkWall('preflight law bindings')
+      else if (work && (tick & 15) === 0) checkWorkEndpoint('preflight law bindings')
       if (i === names.length) { watchWork.n++; return f(env) }
       const more = turn && st && mm && !mapRead.has(names[i]!) ? turn(i, env, st, mm).filter(k => !keys[i]!.includes(k)) : []
       for (const key of more.length ? [...keys[i]!, ...more] : keys[i]!) { env[names[i]!] = key; if (!go(i + 1)) return false }
       return true
     }
-    return go(0)
+    return withEvaluationAdmission(() => go(0))
   }
   if (!isStepLaw(w)) {
-    // A law with "there exists" (core/exists.ts): broken only where no value can be a witness, as far as that is decided
-    // (one natural or integer read linearly); undecided, it is kept.
-    const at = (env: Env, st: State) => (w.some?.length ? someHolds(w.holds, w.some, {...env}, st, m, true)?.holds ?? true : evalC(w.holds, env, st, m))
-    const holds = (st: State) => atKeys(per(bound, st, () => keysOf(bound, st)), {...params}, env => at(env, st), st, m)
+    // A law with "there exists" (core/exists.ts): decided by someHolds; when undecided, fail visibly with WatchUndecided
+    // instead of coercing to true.
+    const at = (env: Env, st: State) => {
+      if (!w.some?.length) return evalC(w.holds, env, st, m)
+      const res = someHolds(w.holds, w.some, {...env}, st, m, true)
+      if (res === undefined) { watchUndecided.n++; throw new WatchUndecided(w.name) }
+      return res.holds
+    }
+    const finite = finiteLawBound(w)
+    const holds = (st: State) => finite
+      ? evalC({op: 'all', key: w.forall!, c: w.holds, finite: w.finite}, params, st, m)
+      : atKeys(per(bound, st, () => keysOf(bound, st)), {...params}, env => at(env, st), st, m)
     return {start: holds, step: (_before: State, _input: Request, after: State) => holds(after)}
   }
   const k = w.steps ?? 1, whens = w.when === undefined ? [] : Array.isArray(w.when) ? w.when : [w.when]

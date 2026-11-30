@@ -1,3 +1,8 @@
+import {retainFrom, retainCounted, retainAggregate, publishProof, withPublicRule, retainStepProof, publishStepProof, retainLiveProof, publishLiveProof} from './proof-output.ts'
+import {searchAggregate} from './aggregate-search.ts'
+import {type DeclareSum, cellSeeds, coveringSeeds} from './covering.ts'
+import {extractSumReset} from './sum-reset.ts'
+import {searchNow as countedSearchNow} from './wall.ts'
 // Typed builders for machines, decisions and loops: names are declared once and come back as typed values, so a
 // misspelled name, a law that reads a request, or a step that sets an undeclared variable is a TypeScript error, and
 // the input kinds the kernel would otherwise see as hand encodings (a flag, an optional fact, a choice among values)
@@ -15,25 +20,50 @@
 //
 // A step returns its updates as one object: every right-hand side reads the state before the step, as the kernel and
 // both runtimes do.
+import {FixedWord, fixedFailure, fixedSelect} from './fixed-integers.ts'
+import {captureFixed} from './fixed-division.ts'
+import {scaleDecimalHalfEven} from './decimal-round.ts'
+export {fixedInt, FixedWord, fixedFailure, fixedSelect} from './fixed-integers.ts'
+import {binder, copyVariable, encodeBinders, generatedVariable, guardReserved, internalName, plainDeclaration, variable} from './dsl-binders.ts'
 import {type Tried, candidates, cone, searchCounted} from './counts.ts'
-import {type TranslationFields, inheritSource, translationVerdict} from './source-check.ts'
+import {proveCandidateSeeds} from './candidate-seeds.ts'
+import {orderedPairSeed} from './ordered-pair-seeds.ts'
+import {filterUnguardedSeeds, proposeUnguardedSeeds} from './unguard-seeds.ts'
+import {tryLockstepScalars} from './lockstep.ts'
+import {proveCountedCandidateSeeds} from './counted-candidate-seeds.ts'
+import {stepSeedFamilies, tryStepSeed} from './step-seeds.ts'
+import {type TranslationFields, bindSourceMachine, inheritSource, isSourceBound, translationVerdict} from './source-check.ts'
 import {env as knobs} from './solver.ts'
-import {type C, type E, type Fn, argsKey, bindDirect, directOf, type Law, type Least, type Recurrence, type Machine, type MapUpdate, type Rand, type Request, type State, type Sum, machineTerms, part, tuple, carriedView, compileFunction, divName, divisor, divisorsIn, evalC, evalE, fnCall, interpret, isArithmetic, loadJs, modName, numbersOf, pairedArgs, seeded, sourceFreeFn, withArithmetic} from './machine.ts'
-import {allowed, keysOf, requestEnv, watch, watchWork} from './watch.ts'
-import {ghostOf, proveSome, skolemOf, someHolds, substVars, substVarsE, witnessSupport} from './exists.ts'
-import {type Fold, type Ghosted, type Goal, type Liveness, type Loop, type Recur, type StepLaw, type Tree, check, mapArities, checkRecur, foldObligations, ghostedMachine, loopObligations, someOfGhostsOk, substC, sumMachine} from '../kernel/kernel.ts'
-import {type Report, certLoop, clock, counted, factsFor, fullRate, grow, pastWall, proveLaw, proveLaws, proveLiveness, proveSetFast, proveStepLaws, usualProof, withDeadline, withWall} from '../kernel/prove.ts'
-import {WallExpired, checkWall, searchWall} from './wall.ts'
+import {type C, type E, type Fn, argsKey, bindDirect, directOf, type Law, type Least, type Recurrence, type Machine, type MapUpdate, type Rand, type Request, type State, type Sum, machineTerms, part, tuple, carriedView, compileFunction, divName, divisor, divisorsIn, evalC, evalE, exactMapSum, fnCall, hasFinite, interpret, isArithmetic, loadJs, modName, numbersOf, pairedArgs, seeded, sourceFreeFn, walk, withArithmetic} from './machine.ts'
+import {WatchUndecided, allowed, keysOf, requestEnv, watch, watchWork} from './watch.ts'
+import {ghostOf, proveSome, skolemOf, smallOfChecked, someHolds, substVars, substVarsE, witnessSupport} from './exists.ts'
+import {type Fold, type Ghosted, type Goal, type Liveness, type Loop, type Recur, type StepLaw, type Tree, check, mapArities, checkRecur, foldObligations, ghostedMachine, loopObligations, sideGoals, someOfGhostsOk, substC, sumMachine} from '../kernel/kernel.ts'
+import {type Report, certLoop, clock, counted, factsFor, fullRate, grow, pastWall, proveLaw, proveLaws, proveLiveness, proveSetFast, proveStepLaws, usualProof, withModelRounds, type ModelRoundPolicy, withWall} from '../kernel/prove.ts'
+import {WallExpired, checkWall, checkBudget, checkWorkEndpoint, searchWall, withBudget, inBudget, BudgetExpired} from './wall.ts'
+import {completeWorkProfile} from './work-profile.ts'
+import {stepWorkProfile} from './step-work.ts'
+import {workLedger} from './work-admission.ts'
+import {withStageAllowance, withStageDeadline, withStageWall, withStageWork, remainingStageWork} from './dsl-deadline.ts'
+import {type SearchTermination, completedSearch, searchContext, stoppedSearch} from './search-termination.ts'
+import {WatchdogExpired, checkWatchdog, withSearchWatchdog} from './search-watchdog.ts'
+import {withPublicSearchPolicy} from './search-policy.ts'
+import {captureWorkContext, workContext, workRefusalWhy} from './work-refusal.ts'
+import {type WorkAmount, workDivide, workFromNumber, workToNumber} from './work-amount.ts'
 import {type Translated, type UsualProof, certCyclic, certOn, crossCyclic, cyclicOn, foldNodes, proveCyclic, quietly, recurNodes, translatedProof, uncovered} from './cyclic.ts'
 import {discover} from './discover.ts'
 import {inferLaws, inferRates} from './infer.ts'
 import {bmcFits, findBoundedRun} from './bmc.ts'
 import {type EverystateHook, falsifyMachineWithEverystate} from './tla.ts'
+import {type AcceleratedRun, type AcceleratedSegment, checkAcceleratedRun, findAcceleratedRefutation, formatAcceleratedSummary} from './accel-refute.ts'
+export type {AcceleratedRun, AcceleratedSegment}
+export {checkAcceleratedRun, findAcceleratedRefutation, formatAcceleratedSummary}
 import {conjunction, proveKInduction} from './kind.ts'
 import {cycleLemmas, findLeadsTo, findRank} from './cycles.ts'
 import {findNeverEnds} from './nonterm.ts'
-import {findRing, leadsByTerms} from './live.ts'
+import {findRing, leadsByTerms, type Ring} from './live.ts'
+import {leadsByWriteSupports} from './live-support.ts'
 import {type FreshLaw, freshLaws} from './fresh.ts'
+import {type EmitFunOptions, type EmitResult, type EmitRuleOptions, emitFold, emitFun, emitLoop, emitRule} from './emit.ts'
 
 // --- terms and conditions -------------------------------------------------------------------------------------------
 
@@ -125,10 +155,12 @@ export function when<K extends string>(c: Cond, then: Choice<K>, otherwise: Choi
 export function when(c: Cond, then: Str, otherwise: Str | string): Str
 export function when(c: Cond, then: string, otherwise: Str): Str
 export function when<V>(c: Cond, then: Maybe<V>, otherwise: Maybe<V>): Maybe<V>
+export function when(c: Cond, then: FixedWord, otherwise: FixedWord): FixedWord
 export function when(c: Cond, then: Cond, otherwise: Cond): Cond
 export function when<C extends Cases, T extends string>(c: Cond, then: Variant<C, T>, otherwise: Variant<C, T>): Variant<C, T>
 export function when<T extends Record<string, unknown>>(c: Cond, then: T, otherwise: T): T
 export function when(c: Cond, then: unknown, otherwise: unknown): unknown {
+  if (then instanceof FixedWord && otherwise instanceof FixedWord) return fixedSelect(c, then, otherwise)
   if (then instanceof Cond && otherwise instanceof Cond) return choose(c, then, otherwise)
   if (then instanceof Variant && otherwise instanceof Variant) {
     if (then.kind.names.join() !== otherwise.kind.names.join()) throw new Error('when: variants of other cases')
@@ -168,6 +200,7 @@ const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === 'obj
 // missing in both or present in both and the same, a variant in the same case with the same fields, a record field by
 // field.
 export function same(a: unknown, b: unknown): Cond {
+  if (a instanceof FixedWord && b instanceof FixedWord) return a.eq(b)
   if (a instanceof Cond && b instanceof Cond) return a.iff(b)
   if (a instanceof Choice && b instanceof Choice) return a.n.eq(b.n)
   if (a instanceof Str && b instanceof Str) return a.eq(b)
@@ -231,8 +264,9 @@ export abstract class Kind<V> {
   // `int.from(({n}) => n.times(2))` typechecking as it runs)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   from(init: Raw | ((p: any) => unknown)): Init<V> { return {kind: this, init} }
+  inspect?(): KindInfo
 }
-const v = (name: string) => new Term({op: 'var', name}, scope?.vars[name])
+const v = (name: string) => new Term(variable(name), scope?.vars[name])
 // Concrete values for the builders to carry (crossCheck): variables by name, maps' cells, the keys a condition at every
 // key is decided over (undefined: not decided), flags by name.
 type Scope = {vars: Record<string, number>, maps: Record<string, {cells: ReadonlyMap<number, number>, dflt: number}>, keys?: number[], flags: Record<string, boolean>}
@@ -741,28 +775,35 @@ class IntKind extends Kind<Int> {
 }
 export const int: Kind<Int> = new IntKind()
 // A decimal with `places` places, encoded as its integer count of 10^-places: given as a number or a string ("12.50").
+// By default inputs needing more than `places` decimal places throw RangeError; `{round: 'half-even'}` rounds from
+// the shortest round-trip decimal string (`String(x)`) using exact digit-level half-even rounding.
+export type DecimalRound = 'half-even'
+export type DecimalOptions = {readonly round?: DecimalRound}
 class DecimalKind extends Kind<Decimal> {
-  constructor(readonly places: number) { super() }
+  constructor(readonly places: number, readonly round?: DecimalRound) { super() }
   vars(name: string) { return [name, `${name}$neg`] }
   assume() { return [] }
   build(name: string, get: (part: string) => Term) { return new Decimal(new Int(get(name), get(`${name}$neg`)), this.places) }
   store(name: string, value: unknown) {
-    const i = normal(typeof value === 'string' ? Int.of(scaledOf(value, this.places)) : new Decimal(Int.of(0), this.places).lift(value as DecimalLike))
+    const i = normal(typeof value === 'string'
+      ? Int.of(this.round === 'half-even' ? scaleDecimalHalfEven(value, this.places, name) : scaledOf(value, this.places))
+      : new Decimal(Int.of(0), this.places).lift(value as DecimalLike))
     return {[name]: i.pos, [`${name}$neg`]: i.neg}
   }
   decode(name: string, vars: Record<string, number>) { return (vars[name]! - vars[`${name}$neg`]!) / 10 ** this.places }
   empty() { return 0 }
   encode(name: string, raw: Raw) {
     if (typeof raw !== 'number' && typeof raw !== 'string') throw new RangeError(`${name} must be a decimal, not ${shown(raw)}`)
-    const x = scaledOf(raw, this.places, `a decimal (${name})`)
+    const x = this.round === 'half-even' ? scaleDecimalHalfEven(raw, this.places, name) : scaledOf(raw, this.places, `a decimal (${name})`)
     return {[name]: Math.max(x, 0), [`${name}$neg`]: Math.max(-x, 0)}
   }
   random(name: string, rand: Rand, bound: number) { return new IntKind().random(name, rand, bound) }
   sample(rand: Rand, bound: number) { return (rand(2 * bound * 10 ** this.places + 1) - bound * 10 ** this.places) / 10 ** this.places }
 }
-export const decimal = (places: number): Kind<Decimal> => {
+export const decimal = (places: number, opts?: DecimalOptions): Kind<Decimal> => {
   if (!Number.isInteger(places) || places < 0 || places > 8) throw new RangeError('a decimal has 0 to 8 places')
-  return new DecimalKind(places)
+  if (opts?.round !== undefined && opts.round !== 'half-even') throw new RangeError(`unknown decimal rounding mode: ${String(opts.round)}`)
+  return new DecimalKind(places, opts?.round)
 }
 
 // --- maps, laws, relations ------------------------------------------------------------------------------------------
@@ -777,7 +818,7 @@ let boundCounter = 0
 // on its own, and compared with another only plainly (i < j, i <= j, i = j); the runtimes decide it on every tuple of
 // a few keys per breakpoint, so it costs the square of the cells (the cube, over three keys).
 export const everyKey = (f: (key: Term, key2: Term, key3: Term) => Cond): Cond => {
-  const names = Array.from({length: Math.max(1, f.length)}, () => `k$${++boundCounter}`), g = f as (...ks: Term[]) => Cond
+  const names = Array.from({length: Math.max(1, f.length)}, () => binder('k', ++boundCounter)), g = f as (...ks: Term[]) => Cond
   const ok = (picked: Term[]): boolean | undefined => (picked.length === names.length ? g(...picked).ok : everyOk(scope?.keys, k => ok([...picked, keyTerm(k)])))
   return new Cond({op: 'all', key: names[0]!, ...(names.length > 1 ? {keys: names.slice(1)} : {}), c: g(...names.map(v)).c}, ok([]))
 }
@@ -788,7 +829,7 @@ export const desc = (t: IntLike): {desc: IntLike} => ({desc: t})
 // Some key where f holds, in a law or a step law's conclusion (¬∀k. ¬f(k)): proven through a witness, a term naming the
 // key, given here or found by the prover among a few candidates (kernel/prove.ts).
 export const someKey = (f: (key: Term) => Cond, witness?: TermLike): Cond => {
-  const key = `s$${++boundCounter}`
+  const key = binder('s', ++boundCounter)
   const none = everyOk(scope?.keys, k => f(keyTerm(k)).not().ok)
   return new Cond({op: 'not', x: {op: 'all', key, c: f(v(key)).not().c, ...(witness === undefined ? {} : {witness: termOf(witness)})}}, none === undefined ? undefined : !none)
 }
@@ -807,7 +848,7 @@ export function exists(f: (x: Term) => Cond, witness?: ExistsWitness<Term>): Con
 export function exists<V>(kind: Kind<V>, f: (x: V) => Cond, witness?: ExistsWitness<V>): Cond
 export function exists(a: unknown, b?: unknown, c?: unknown): Cond {
   const [kind, f, w] = (a instanceof Kind ? [a, b, c] : [nat, a, b]) as [Kind<unknown>, (x: unknown) => Cond, unknown]
-  const name = `some$${++boundCounter}`, value = kind.value(name), body = all(...kind.assume(name), f(value))
+  const name = binder('some', ++boundCounter), value = kind.value(name), body = all(...kind.assume(name), f(value))
   const store = (x: unknown): Record<string, E> => Object.fromEntries(Object.entries(kind.store(name, x)).map(([n, t]) => [n, termOf(t)]))
   const ghost = typeof w === 'object' && w !== null && 'step' in w && 'start' in w && typeof (w as {step: unknown}).step === 'function'
   const given = w === undefined ? {} : ghost
@@ -824,7 +865,7 @@ function pulledOut(cs: Cond[], what: string, prefix?: string): {cs: C[], vars: s
   if (prefix !== undefined) bs.forEach((b, i) => b.vars.forEach(n => { ren[n] = {op: 'var', name: n.endsWith('$neg') ? `${prefix}${i}$neg` : `${prefix}${i}`} }))
   const r = (c: C) => (prefix === undefined ? c : substVars(c, ren))
   const vars = bs.flatMap(b => b.vars.map(n => (prefix === undefined ? n : (ren[n] as {name: string}).name)))
-  const out = cs.map(c => r(c.c)), stray = out.flatMap(c => namesIn(c)).filter(n => n.startsWith('some$') && !vars.includes(n) && !/^some\$[ap]\d/.test(n))
+  const out = cs.map(c => r(c.c)), stray = out.flatMap(c => namesIn(c)).filter(n => n.startsWith('?some') && !vars.includes(n) && !/^some\$[ap]\d/.test(n))
   if (stray.length) throw new Error(`${what}: ${stray[0]} is bound by an exists(...) whose condition was taken apart; keep it whole (and, or, not, implies)`)
   return {cs: out, vars, bodies: bs.map(b => ({vars: b.vars.map(n => (prefix === undefined ? n : (ren[n] as {name: string}).name)), body: r(b.body)}))}
 }
@@ -838,18 +879,33 @@ const sumDecls = new Map<string, Sum>()
 export const declaredSum = (name: string): Sum | undefined => sumDecls.get(name)
 const fnv = (text: string): string => { let h = 0x811c9dc5; for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0; return h.toString(36) }
 function sumOver(map: string, at: (key: Term) => TermLike, plain: boolean): Term {
-  const probe = termOf(at(v('k$sum$'))), id = plain ? `sum$${map}` : `sum$${map}$${fnv(JSON.stringify(probe))}`, key = `${id}$k`
-  const term = substVarsE(probe, {'k$sum$': {op: 'var', name: key}}), had = sumDecls.get(id)
+  const placeholder = internalName('?sumKey', 'k$sum$')
+  const probe = termOf(at(v(placeholder)))
+  // Hash the old spelling, never the private token; the actual substitution
+  // still distinguishes a same-spelled free user parameter.
+  const legacyProbe = substVarsE(probe, {[placeholder]: {op: 'var', name: 'k$sum$'}})
+  const id = plain ? `sum$${map}` : `sum$${map}$${fnv(JSON.stringify(legacyProbe))}`, key = `${id}$k`
+  const term = substVarsE(probe, {[placeholder]: generatedVariable(key)}), had = sumDecls.get(id)
   if (had && JSON.stringify(had.term) !== JSON.stringify(term)) throw new Error(`${id}: two sums by one name`)
   sumDecls.set(id, {key, term})
-  return v(id)
+  return new Term(generatedVariable(id), scope?.vars[id])
 }
+// A sum over every key of a term given at a key (core/covering.ts's candidates), under sumOver's names: its variable.
+const sumOfTerm = (map: string, at: (key: E) => E, plain: boolean): string => (sumOver(map, key => new Term(at(key.e)), plain).e as {name: string}).name
 // The sums a set of terms reads (by name), declared.
 export const sumsIn = (ts: unknown[], more: Iterable<string> = []): Record<string, Sum> | undefined => {
   if (!sumDecls.size) return undefined
   // (a sum read after the step, primed, is the sum's too)
   const names = new Set([...more, ...[...JSON.stringify(ts).matchAll(/"op":"var","name":"(sum\$[^"]+)"/g)].map(x2 => x2[1]!.replace(/'$/, ''))].filter(n => sumDecls.has(n)))
   return names.size ? Object.fromEntries([...names].sort().map(n => [n, sumDecls.get(n)!])) : undefined
+}
+function withSumResets(m: Machine, sums: Record<string, Sum> | undefined): Record<string, Sum> | undefined {
+  if (!sums) return undefined
+  return Object.fromEntries(Object.entries(sums).map(([name, sum]) => {
+    if (sum.reset !== undefined) return [name, sum]
+    const reset = extractSumReset(m, sum, name)
+    return [name, reset ? {...sum, reset} : sum]
+  }))
 }
 
 // A map from naturals to naturals, every cell starting at `init`. One write per map per step.
@@ -862,7 +918,7 @@ export class MapRef {
   // key's cell plus `by` where `c` holds (the counter every cap keeps).
   bump(key: TermLike, c: Cond = yes, by: TermLike = 1): MapWrite { return this.set(key, when(c, this.at(key).plus(by), this.at(key))) }
   // Every key at once: the value at each key, the key read only as a map's key (Other.at(k)).
-  each(f: (key: Term) => TermLike): MapWrite { const each = `k$${++boundCounter}`; return {map: this.name, each, value: termOf(f(v(each))), concrete: {at: f}} }
+  each(f: (key: Term) => TermLike): MapWrite { const each = binder('k', ++boundCounter); return {map: this.name, each, value: termOf(f(v(each))), concrete: {at: f}} }
   // As a set (cells 0 or 1): a member, and, as whole flags, every member of this one in another, none shared, the same.
   has(key: TermLike): Cond { return this.at(key).atLeast(1) }
   subsetOf(other: MapRef): Cond { return everyKey(k => this.at(k).atMost(other.at(k))) }
@@ -892,7 +948,7 @@ export class RelRef {
   has(...xs: TermLike[]): Cond { return this.at(...xs).atLeast(1) }
   // The relation after the step: each tuple in it where f holds (its parts as f reads them).
   each(f: (...xs: Term[]) => Cond): MapWrite {
-    const each = `k$${++boundCounter}`, n = this.sorts.length, k = v(each)
+    const each = binder('k', ++boundCounter), n = this.sorts.length, k = v(each)
     const parts = n === 1 ? [k] : Array.from({length: n}, (_, i) => new Term(part(k.e, i, n)))
     return {map: this.name, each, value: when(f(...parts), 1, 0).e}
   }
@@ -921,7 +977,7 @@ export class ListRef {
   removeAt(i: TermLike, when: Cond = yes): ListOp { return {when, at: k => when_(k.lt(i), this.at(k), this.at(k.plus(1))), len: this.len.minus(1)} }
   // The updates for the step: the first operation whose condition holds, else the list as it was.
   apply(...ops: ListOp[]): Record<string, TermLike | MapWrite> {
-    const each = `k$${++boundCounter}`
+    const each = binder('k', ++boundCounter)
     const at = (k: Term) => ops.reduceRight<Term>((acc, op) => when_(op.when, op.at(k), acc), this.at(k))
     const len = ops.reduceRight<Term>((acc, op) => when_(op.when, op.len, acc), this.len)
     return {[this.name]: {map: this.name, each, value: at(v(each)).e, concrete: {at}}, [`${this.name}_len`]: len}
@@ -955,6 +1011,33 @@ export class SeqTable {
 }
 // f at every key below n: what bookkeeping a request carries meets, row by row (where each grant went, say).
 export const everyBelow = (n: TermLike, f: (key: Term) => Cond): Cond => everyKey(k => k.lt(n).implies(f(k)))
+
+// Explicit finite-domain opt-in. The guard, not the label, carries its semantics.
+// A size is over immutable params; the kernel validates that when it scopes the rule.
+// Unlike everyBelow's legacy breakpoint route, every/some enumerate every element.
+export function sizedSort(name: string, size: TermLike) {
+  if (!name) throw new Error('a sized sort needs a name')
+  const below = termOf(size)
+  const every = (f: (key: Term) => Cond): Cond => {
+    const key = binder('k', ++boundCounter)
+    const body = f(v(key))
+    if (body.ex?.length || hasAll(body.c)) throw new Error('a finite sort body must be unquantified in this slice')
+    const c: C = {op: 'all', key, finite: name, c: {op: 'or', xs: [{op: 'not', x: {op: '<', a: v(key).e, b: below}}, body.c]}}
+    const n = valOf(size)
+    if (n !== undefined) naturalConst(n)
+    checkWall('finite sort enumeration')
+    let ok: boolean | undefined = n === undefined ? undefined : true
+    if (n !== undefined) for (let k = 0; k < n; k++) {
+      if ((k & 255) === 0) checkWall('finite sort enumeration')
+      const holds = f(keyTerm(k)).ok
+      if (holds === false) { ok = false; break }
+      if (holds === undefined) ok = undefined
+    }
+    return new Cond(c, ok)
+  }
+  return {name, size: new Term(below, valOf(size)), has: (key: TermLike) => new Term(termOf(key), valOf(key)).lt(size),
+    every, some: (f: (key: Term) => Cond) => every(k => f(k).not()).not()}
+}
 const when_ = (c: Cond, then: TermLike, otherwise: TermLike): Term => new Term({op: 'if', c: c.c, then: termOf(then), else: termOf(otherwise)}, c.ok === undefined ? undefined : valOf(c.ok ? then : otherwise))
 
 // Writes to the maps a map or a list of a kind is kept in (one per variable of the kind), as the step returns them under
@@ -1186,7 +1269,7 @@ export type Forall = {readonly forall: (key: Term, ...more: Term[]) => Cond}
 // With two parameters or more, about every two keys or more: forall((i, j) => i.lt(j).implies(...)).
 export function forall(f: (key: Term, key2: Term, key3: Term, key4: Term, key5: Term, key6: Term) => Cond): Forall { return {forall: f as Forall['forall']} }
 // The keys a law's callback names: one, or two when it takes two.
-const keysFor = (out: Forall): [string, string[]] => [`key$${++keyCounter}`, Array.from({length: Math.max(0, out.forall.length - 1)}, () => `key$${++keyCounter}`)]
+const keysFor = (out: Forall): [string, string[]] => [binder('key', ++keyCounter), Array.from({length: Math.max(0, out.forall.length - 1)}, () => binder('key', ++keyCounter))]
 export type Relation = {readonly when: Cond, readonly holds: Cond}
 // For histories: `holds` (a <= b, homogeneous over sums and queries) wherever `when` (params and plain inputs) holds.
 export const relation = (holds: Cond, whenever: Cond = yes): Relation => ({when: whenever, holds})
@@ -1267,7 +1350,7 @@ class Hoister {
   quantifier(q: Extract<C, {op: 'all'}>, bound: string[], name?: string): C {
     const outer = bound.filter(key => namesIn(q).includes(key))
     if (outer.length) throw new Error(`a condition at every key reads ${outer[0]}, a key bound outside it: two keys at once are named together (everyKey((i, j) => ...))`)
-    const inner = perStep(q.c), keys = q.keys?.length ? {keys: q.keys} : {}
+    const inner = perStep(q.c), keys = {...(q.keys?.length ? {keys: q.keys} : {}), ...(q.finite === undefined ? {} : {finite: q.finite})}
     if (!inner) { const f = name ?? `${this.prefix}${++this.n}`; this.flags[f] = {op: 'all', key: q.key, ...keys, c: q.c}; return {op: 'flag', name: f} }
     const truth = inner.op === 'flag' ? inner : this.quantifier(inner, [...bound, q.key, ...(q.keys ?? [])])
     const split = (by: C) => this.quantifier({op: 'all', key: q.key, ...keys, c: swapC(q.c, inner, by)}, bound)
@@ -1297,19 +1380,38 @@ export function nameQuantifiers(m: Machine): Machine {
 // is two keys at once. A quantifier under a not is some key (someKey), left for the prover's witness.
 const hasForall = (c: C, positive = true): boolean => c.op === 'all' ? positive || hasForall(c.c, positive) : c.op === 'not' ? hasForall(c.x, !positive) : c.op === 'and' || c.op === 'or' ? c.xs.some(y => hasForall(y, positive)) : false
 const hasAll = (c: C | E) => JSON.stringify(c).includes('"op":"all"')
-function prenex(c: C, what: string, key: string): C | undefined {
+export class QuantifierAdmissionError extends Error {
+  readonly kind = 'quantifier-admission' as const
+  constructor(readonly code: 'nested-universal' | 'binder-capture', reason: string) {
+    super(reason); this.name = 'QuantifierAdmissionError'
+  }
+}
+function freeKey(value: unknown, name: string): boolean {
+  if (!value || typeof value !== 'object') return false
+  if (Array.isArray(value)) return value.some(v => freeKey(v, name))
+  const node = value as Record<string, unknown>
+  if (node.op === 'var') return node.name === name
+  if (node.op === 'all' && [node.key, ...(Array.isArray(node.keys) ? node.keys : [])].includes(name)) return false
+  return Object.values(node).some(v => freeKey(v, name))
+}
+function prenex(c: C, what: string, key: string, alreadyBound = false): C | undefined {
+  if (hasFinite(c) && (what.startsWith('step law') || (c.op !== 'all' && hasForall(c))))
+    throw new Error(`${what}: a finite universal is one whole law in this slice (not nested or a step law)`)
+  if (!alreadyBound && hasForall(c) && freeKey(c, key))
+    throw new QuantifierAdmissionError('binder-capture', `${what}: generated law key ${key} would capture a free variable; rename it`)
   let found = false
-  const walk = (d: C, positive: boolean): C => {
+  const walk = (d: C, positive: boolean, insideUniversal: boolean): C => {
     switch (d.op) {
       case 'all':
         if (d.keys?.length) throw new Error(`${what}: a condition at every two keys in a law is the law's own keys (forall((i, j) => ...))`)
         if (!positive) return d
+        if (insideUniversal) throw new QuantifierAdmissionError('nested-universal', `${what}: nested universal keys are two keys at once; name them together with forall((i, j) => ...), not nested everyKey calls`)
         found = true
-        return walk(substKey(d.c, d.key, key), positive)
-      case 'not': return {op: 'not', x: walk(d.x, !positive)}
+        return walk(substKey(d.c, d.key, key), positive, true)
+      case 'not': return {op: 'not', x: walk(d.x, !positive, insideUniversal)}
       case 'and': case 'or': {
         if ((d.op === 'or') === positive && d.xs.some(y => hasForall(y, positive)) && d.xs.filter(y => hasForall(y, positive) || namesIn(y).includes(key)).length > 1) throw new Error(`${what}: a condition at every key in an or beside another part that reads a key is two keys at once`)
-        return {op: d.op, xs: d.xs.map(y => walk(y, positive))}
+        return {op: d.op, xs: d.xs.map(y => walk(y, positive, insideUniversal))}
       }
       case 'flag': return d
       case '<': case '<=': case '=':
@@ -1317,10 +1419,29 @@ function prenex(c: C, what: string, key: string): C | undefined {
         return d
     }
   }
-  const out = walk(c, true)
+  const out = walk(c, true, alreadyBound)
   return found ? out : undefined
 }
-const substKey = (c: C, from: string, to: string): C => JSON.parse(JSON.stringify(c).replaceAll(`"op":"var","name":"${from}"`, `"op":"var","name":"${to}"`)) as C
+const substKey = (c: C, from: string, to: string): C => {
+  const walk = (value: unknown): unknown => {
+    if (!value || typeof value !== 'object') return value
+    if (Array.isArray(value)) return value.map(walk)
+    const node = value as Record<string, unknown>
+    if (node.op === 'all') {
+      const bound = [node.key, ...(Array.isArray(node.keys) ? node.keys : [])]
+      if (bound.includes(from)) return value // An inner binder shadows this occurrence.
+      if (bound.includes(to) && freeKey(node.c, from))
+        throw new QuantifierAdmissionError('binder-capture', `renaming ${from} to ${to} would capture an inner binder; use forall((i, j) => ...)`)
+    }
+    if (node.op === 'var') {
+      if (node.name !== from) return node
+      guardReserved(node) // A user-written reserved name must not be laundered by substitution.
+      return variable(to)
+    }
+    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v)]))
+  }
+  return walk(c) as C
+}
 
 // --- functions from outside ------------------------------------------------------------------------------------------
 
@@ -1441,13 +1562,13 @@ export const recur = <const A extends string = never, U extends Record<string, F
       .step((env: Record<string, Term>) => ({x: env.x!.plus(1), fx: def.next(env.x!, env.fx!, envAt(args.map(a => env[a]!)))}) as never)
     const laws: Law[] = Object.entries(lemmas).map(([n, f]) => r.law(n, (env: Record<string, Term>) => f(env.x!, env.fx!, envAt(args.map(a => env[a]!)))))
     // (Its machine's proof timed alone: the recurrence is compared below as its own instance.)
-    const t0 = performance.now()
+    const t0 = countedSearchNow()
     usualProof.last = undefined
     verdict = quietly(() => proveRule(r as never, laws, {search: false}))
     lemmaProof = usualProof.last
-    if (cyclicOn()) crossCyclic('recurrence', name, verdict.proven && verdict.checked, () => { const {facts, specs} = recurNodes(recurCase([])); return proveCyclic(facts, specs) }, performance.now() - t0, translatedRecur({lemmas: lemmaProof}))
+    if (cyclicOn()) crossCyclic('recurrence', name, verdict.proven && verdict.checked, () => { const {facts, specs} = recurNodes(recurCase([])); return proveCyclic(facts, specs) }, countedSearchNow() - t0, translatedRecur({lemmas: lemmaProof}))
     // (the usual trees checked already, inside quietly: where no cyclic proof is made they are the certificate)
-    if (certOn() && verdict.proven && verdict.checked) { const c = certCyclic('recurrence', name, translatedRecur({lemmas: lemmaProof}), () => { const {facts, specs} = recurNodes(recurCase([])); return proveCyclic(facts, specs) }, performance.now() - t0); if (!c.checked) uncovered('recurrence', name, c.why) }
+    if (certOn() && verdict.proven && verdict.checked) { const c = certCyclic('recurrence', name, translatedRecur({lemmas: lemmaProof}), () => { const {facts, specs} = recurNodes(recurCase([])); return proveCyclic(facts, specs) }, countedSearchNow() - t0); if (!c.checked) uncovered('recurrence', name, c.why) }
     failed('lemmas', verdict)
     proofs.lemmas = {machine: (r as Rule).machine, laws}
   }
@@ -1484,7 +1605,7 @@ export const recur = <const A extends string = never, U extends Record<string, F
     const laws = [...Object.entries(lemmas).map(([n, l]) => r.law(`${n} at y`, (env: Record<string, Term>) => l(env.y!, env.fy!, envAt(at(env))))),
       ...Object.entries(between).map(([n, l]) => r.law(n, (env: Record<string, Term>) => l(env.x!, env.fx!, env.y!, env.fy!, envAt(at(env)))))]
     usualProof.last = undefined
-    const t0 = performance.now(), v = quietly(() => proveRule(r as never, laws, {search: false})), usualMs = performance.now() - t0, betweenProof = usualProof.last
+    const t0 = countedSearchNow(), v = quietly(() => proveRule(r as never, laws, {search: false})), usualMs = countedSearchNow() - t0, betweenProof = usualProof.last
     if (cyclicOn()) crossCyclic('recurrence, between', name, v.proven && v.checked, () => { const {facts, specs} = recurNodes(recurCase(pairs)); return proveCyclic(facts, specs) }, usualMs, betweenProof && translatedRecur({lemmas: lemmaProof, between: betweenProof}))
     if (certOn() && v.proven && v.checked) { const c = certCyclic('recurrence, between', name, betweenProof && translatedRecur({lemmas: lemmaProof, between: betweenProof}), () => { const {facts, specs} = recurNodes(recurCase(pairs)); return proveCyclic(facts, specs) }, usualMs); if (!c.checked) uncovered('recurrence, between', name, c.why) }
     failed('laws between two points', v)
@@ -1592,7 +1713,7 @@ type Kinds = Record<string, Kind<unknown>>
 type ValuesOf<K extends Kinds> = {[n in keyof K]: K[n] extends Kind<infer V> ? V : never}
 type Obj = object
 // What a step may write to a state variable of each kind.
-type Writes<V> = V extends Decimal ? DecimalLike | string : V extends Int ? IntLike : V extends Cond ? Cond | boolean : V extends Choice<infer K> ? Choice<K> | K : V extends Maybe<infer W> ? Maybe<W> | Writes<W> | null : V extends Str ? Str | string : V extends Variant<infer C, infer T> ? Variant<C, T> | VariantWrite<C, T> : V extends Term ? TermLike : V extends Record<string, unknown> ? {[k in keyof V]: Writes<V[k]>} : TermLike
+type Writes<V> = V extends FixedWord ? FixedWord : V extends Decimal ? DecimalLike | string : V extends Int ? IntLike : V extends Cond ? Cond | boolean : V extends Choice<infer K> ? Choice<K> | K : V extends Maybe<infer W> ? Maybe<W> | Writes<W> | null : V extends Str ? Str | string : V extends Variant<infer C, infer T> ? Variant<C, T> | VariantWrite<C, T> : V extends Term ? TermLike : V extends Record<string, unknown> ? {[k in keyof V]: Writes<V[k]>} : TermLike
 type Update<S extends Obj, M extends Obj> = Partial<{[k in keyof S]: Writes<S[k]>} & {[k in keyof M]: M[k] extends CellsRef<unknown> | ItemsRef<unknown> ? PartsWrite : MapWrite}>
 let keyCounter = 0
 // The callbacks each law, step law and decision was built from, for crossCheck to run again on concrete values.
@@ -1603,10 +1724,10 @@ const skolemsOf = new WeakMap<object, {params: {vars: string[], body: C}[], inpu
 const withSource = <T extends object>(x: T, src: Sources): T => (sources.set(x, src), x)
 // A k-step law's later requests are built over marked names (j:name, which no rule can declare: ':' is reserved); the
 // kernel reads them as name@j.
-const markedName = (name: string) => { const m = /^(\d+):(.*)$/.exec(name); return m ? `${m[2]}@${m[1]}` : name }
+const markedName = (name: string) => { const m = /^\?step(\d+):(.*)$/.exec(name); return m ? `${m[2]}@${m[1]}` : name }
 const markedE = (e: E): E => {
   switch (e.op) {
-    case 'var': return {op: 'var', name: markedName(e.name)}
+    case 'var': return copyVariable(e, {op: 'var', name: markedName(e.name)})
     case 'const': return e
     case 'mul': return {...e, a: markedE(e.a)}
     case 'if': return {op: 'if', c: marked(e.c), then: markedE(e.then), else: markedE(e.else)}
@@ -1615,7 +1736,7 @@ const markedE = (e: E): E => {
     case 'proj': return {...e, a: markedE(e.a)}
   }
 }
-const marked = (c: C): C => c.op === 'flag' ? c : c.op === 'all' ? {...c, c: marked(c.c)} : c.op === 'not' ? {op: 'not', x: marked(c.x)} : c.op === 'and' || c.op === 'or' ? {op: c.op, xs: c.xs.map(marked)} : {...c, a: markedE(c.a), b: markedE(c.b)}
+const marked = (c: C): C => c.op === 'flag' ? c : c.op === 'all' ? {...c, c: marked(c.c), ...(c.witness ? {witness: markedE(c.witness)} : {})} : c.op === 'not' ? {op: 'not', x: marked(c.x)} : c.op === 'and' || c.op === 'or' ? {op: c.op, xs: c.xs.map(marked)} : {...c, a: markedE(c.a), b: markedE(c.b)}
 
 type Spec = {
   name: string
@@ -1690,16 +1811,21 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
   // The same rule with the sum of every map its step writes (each a map of the state starting at 0 everywhere, whose sum
   // the kernel keeps exact: kernel.ts's sumMachine), beside the sums it reads: what the search proposes laws over where
   // a law is about the cells of a map against a total (a balance at most the supply). Undefined where there is none.
-  withMapSums(): this | undefined {
+  withMapSums(checkCovers = true): this | undefined {
     const m = this.machine
     if (m.history) return undefined
-    const have = new Set(Object.keys(m.sums ?? {})), more = new Set(this.spec.sumsRead ?? []), arity = mapArities(m)
+    const have = new Set(Object.keys(m.sums ?? {})), more = new Set(this.spec.sumsRead ?? []), arity = mapArities(m), kinds = checkCovers ? this.kindLaws() : []
     for (const [map, init] of Object.entries(m.maps ?? {})) {
       // (a map keyed by tuples has no sum read at one key: a sum's term reads its maps at the key alone)
       if (init !== 0 || !m.step.maps?.[map] || (m.inputMaps ?? []).includes(map) || (arity[map] ?? 1) > 1) continue
       const name = (new MapRef(map, 0).sum().e as {name: string}).name
       if (have.has(name)) continue
-      try { sumMachine({...m, sums: {...m.sums, ...sumsIn([], [name])}}); more.add(name) } catch { /* a sum the kernel takes no cover of */ }
+      try {
+        const cand: Machine = {...m, sums: {...m.sums, ...withSumResets(m, sumsIn([], [name]))}}
+        const {goals} = sumMachine(cand, undefined, kinds)
+        if (checkCovers && goals.length && refusedSumCover(cand, kinds)) continue
+        more.add(name)
+      } catch { /* a sum the kernel takes no cover of */ }
     }
     return more.size > (this.spec.sumsRead?.size ?? 0) ? this.with({sumsRead: more}) : undefined
   }
@@ -1714,7 +1840,7 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
       if (typeof x === 'number' || typeof x === 'function') { entries.push([n, x as number | ((p: never) => TermLike)]); continue }
       const {kind, init: start} = x as Init<unknown>
       kinded.push([n, kind])
-      if (typeof start === 'function') { const parts = (p: never) => kind.store(n, (start as (p: never) => unknown)(p)); for (const part of kind.vars(n)) entries.push([part, p => parts(p)[part]!]) }
+      if (typeof start === 'function') { const parts = (p: never) => { const value = (start as (p: never) => unknown)(p); const stored = kind.store(n, value); if (Object.values(stored).some(t => { const f = fixedFailure(t); return f && f.ok !== false })) throw new Error(`primitive traps in initializer ${n} are not supported`); return stored }; for (const part of kind.vars(n)) entries.push([part, p => parts(p)[part]!]) }
       else { const enc = kind.encode(n, start); for (const part of kind.vars(n)) entries.push([part, enc[part]!]) }
     }
     return this.with({state: [...this.spec.state, ...entries], kinded: [...(this.spec.kinded ?? []), ...kinded]})
@@ -1856,12 +1982,17 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
   prune(order: keyof R & string, after: (p: P) => TermLike): Rule<P, I, S, M, F, R, Su, Q> { return this.with({prune: {order, after: after as (p: never) => TermLike}}) }
 
   // A law about the params, the state, the maps and the sums (not a request): `forall` for every key of a map.
-  law(name: string, f: (env: P & S & M & Su) => Cond | Forall): Law { return withSource(this.lawOf(name, f(this.env({flags: false, inputs: false, queries: false}) as never)), {law: f as never}) }
+  law(name: string, f: (env: P & S & M & Su) => Cond | Forall): Law {
+    const out = withSource(this.lawOf(name, f(this.env({flags: false, inputs: false, queries: false}) as never)), {law: f as never})
+    if (!inKindLaws) { const list = ownedRuleLaws.get(this as never) ?? []; list.push(out); ownedRuleLaws.set(this as never, list) }
+    return out
+  }
   private lawOf(name: string, out: Cond | Forall): Law {
-    const key = `key$${++keyCounter}`
-    if (out instanceof Cond) { const p = prenex(out.c, `law ${name}`, key); return this.divides(this.someOf(name, out, p ? {name, forall: key, holds: p} : {name, holds: out.c})) }
+    const key = binder('key', ++keyCounter)
+    if (out instanceof Cond) { const p = prenex(out.c, `law ${name}`, key); return this.divides(this.someOf(name, out, p ? {name, forall: key, holds: p, ...(out.c.op === 'all' && out.c.finite !== undefined ? {finite: out.c.finite} : {})} : {name, holds: out.c})) }
     const [k1, more] = keysFor(out), inner = out.forall(v(k1), ...more.map(v)), holds = inner.c
-    return this.divides(this.someOf(name, inner, more.length ? {name, forall: k1, keys: more, holds} : {name, forall: k1, holds: prenex(holds, `law ${name}`, k1) ?? holds}))
+    if (hasFinite(holds)) throw new Error(`law ${name}: a finite universal is one whole law, not inside forall`)
+    return this.divides(this.someOf(name, inner, more.length ? {name, forall: k1, keys: more, holds} : {name, forall: k1, holds: prenex(holds, `law ${name}`, k1, true) ?? holds}))
   }
   // A law's existentials (exists), pulled out before it: `some` its naturals, `witness` the ones given (a ghost's step
   // read with the step's own values).
@@ -1871,14 +2002,15 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     const terms = Object.assign({}, ...bs.map(b => b.terms ?? {})) as Record<string, E>
     const ghost: Record<string, {start: E, step: E}> = {}
     const env = bs.some(b => b.step) ? this.env({}) : {}
-    for (const b of bs) if (b.start && b.step) { const st = b.step(env); for (const n of b.vars) ghost[n] = {start: b.start[n] ?? {op: 'const', value: 0}, step: st[n] ?? {op: 'var', name: n}} }
+    for (const b of bs) if (b.start && b.step) { const st = b.step(env); for (const n of b.vars) ghost[n] = {start: b.start[n] ?? {op: 'const', value: 0}, step: st[n] ?? variable(n)} }
     const witness = {...(Object.keys(terms).length ? {terms} : {}), ...(Object.keys(ghost).length ? {ghost} : {})}
     return {...law, some: vars, ...(Object.keys(witness).length ? {witness} : {})}
   }
   // What a law, a step law or a decision divides by, noted so the machine declares it (Spec.arith).
   private divides<T extends object>(x: T): T {
     if (this.spec.arith) divisorsIn([x as never], this.spec.arith)
-    return x
+    const names = this.names().map(([n]) => n)
+    return encodeBinders(x, names, 'then' in x ? names.map(n => `${n}'`) : [])
   }
   // The same rule declaring every sum over a map's keys these read (laws, step laws, a liveness, a decision's goal), as
   // each prover entry takes it; this rule itself unchanged. The rule where they read none it doesn't already declare.
@@ -1887,7 +2019,7 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     return names.length ? this.with({sumsRead: new Set([...had, ...names])}) : this
   }
   // Divide by these too (inferLaws' candidates): the machine declares div$k and mod$k for each.
-  dividesBy(...ks: number[]): this { for (const k of ks) (this.spec.arith ??= new Set()).add(divisor(k, 'dividesBy')); return this }
+  dividesBy(...ks: number[]): this { for (const k of ks) (this.spec.arith ??= new Set()).add(divisor(k, 'dividesBy')); this.carriedBounds = undefined; return this }
   // The same rule dividing by these too, its own divisors left as they are.
   withDivisors(...ks: number[]): this { return this.with({arith: new Set([...(this.spec.arith ?? []), ...ks.map(k => divisor(k, 'withDivisors'))])}) }
 
@@ -1900,17 +2032,21 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
   private kinds?: Law[]
   kindLaws(): Law[] { return [...(this.kinds ??= this.kindLawsOf())] }
   private kindLawsOf(): Law[] {
-    const out: Law[] = []
-    const of = (env: unknown, n: string) => (env as Record<string, unknown>)[n]
-    for (const [n, k] of this.spec.kinded ?? []) if (k.invariant(k.value(n)).length) out.push(this.law(`${n} is a value of its kind`, env => all(...k.invariant(of(env, n)))))
-    for (const [n, k] of [...this.spec.cells ?? [], ...this.spec.items ?? []]) if (k.invariant(k.value(n)).length) {
-      out.push(this.law(`every ${n} cell is a value of its kind`, env => forall(key => all(...k.invariant((of(env, n) as CellsRef<unknown>).at(key))))))
-    }
-    for (const [n, k] of this.spec.nodes ?? []) {
-      if (k.invariant(k.value(n)).length) out.push(this.law(`every ${n} node is a value of its kind`, env => forall(key => all(...k.invariant((of(env, n) as NodeTable<unknown>).at(key))))))
-      for (const [name] of (this.env({flags: false, inputs: false, queries: false})[n] as NodeTable<unknown>).laws()) out.push(this.law(name, env => (of(env, n) as NodeTable<unknown>).laws().find(([m]) => m === name)![1]))
-    }
-    return out
+    const prev = inKindLaws
+    inKindLaws = true
+    try {
+      const out: Law[] = []
+      const of = (env: unknown, n: string) => (env as Record<string, unknown>)[n]
+      for (const [n, k] of this.spec.kinded ?? []) if (k.invariant(k.value(n)).length) out.push(this.law(`${n} is a value of its kind`, env => all(...k.invariant(of(env, n)))))
+      for (const [n, k] of [...this.spec.cells ?? [], ...this.spec.items ?? []]) if (k.invariant(k.value(n)).length) {
+        out.push(this.law(`every ${n} cell is a value of its kind`, env => forall(key => all(...k.invariant((of(env, n) as CellsRef<unknown>).at(key))))))
+      }
+      for (const [n, k] of this.spec.nodes ?? []) {
+        if (k.invariant(k.value(n)).length) out.push(this.law(`every ${n} node is a value of its kind`, env => forall(key => all(...k.invariant((of(env, n) as NodeTable<unknown>).at(key))))))
+        for (const [name] of (this.env({flags: false, inputs: false, queries: false})[n] as NodeTable<unknown>).laws()) out.push(this.law(name, env => (of(env, n) as NodeTable<unknown>).laws().find(([m]) => m === name)![1]))
+      }
+      return out
+    } finally { inKindLaws = prev }
   }
 
   // A law about one step, for every request the rule allows: `then(before, after)` relates what the step reads (params,
@@ -1920,10 +2056,16 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     const env = this.env() as never
     const after = this.afterEnv()
     const out = then(env, after as never), w = when ? {when: when(env).c} : {}
-    const key = `key$${++keyCounter}`, src: Sources = {step: {then: then as never, ...(when ? {when: when as never} : {})}}
-    if (out instanceof Cond) { const p = prenex(out.c, `step law ${name}`, key); return withSource(this.divides(p ? {name, forall: key, then: p, ...w} : {name, then: out.c, ...w}), src) }
-    const [k1, more] = keysFor(out), c = out.forall(v(k1), ...more.map(v)).c
-    return withSource(this.divides(more.length ? {name, forall: k1, keys: more, then: c, ...w} : {name, forall: k1, then: prenex(c, `step law ${name}`, k1) ?? c, ...w}), src)
+    const key = binder('key', ++keyCounter), src: Sources = {step: {then: then as never, ...(when ? {when: when as never} : {})}}
+    const res = (() => {
+      if (out instanceof Cond) { const p = prenex(out.c, `step law ${name}`, key); return withSource(this.divides(p ? {name, forall: key, then: p, ...w} : {name, then: out.c, ...w}), src) }
+      const [k1, more] = keysFor(out), c = out.forall(v(k1), ...more.map(v)).c
+      return withSource(this.divides(more.length ? {name, forall: k1, keys: more, then: c, ...w} : {name, forall: k1, then: prenex(c, `step law ${name}`, k1, true) ?? c, ...w}), src)
+    })()
+    const list = ownedRuleStepLaws.get(this as never) ?? []
+    list.push(res)
+    ownedRuleStepLaws.set(this as never, list)
+    return res
   }
 
   // A law about k steps in a row (k from 2 to 64): `then(first, last, requests)` relates what the first step reads to the
@@ -1934,7 +2076,7 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     const env = this.env() as never
     const after = this.afterEnv()
     // The j-th request's values over marked names, renamed to the kernel's input@j once built.
-    const mark = (j: number) => `${j}:`
+    const mark = (j: number) => `?step${j}:`
     const requests = Array.from({length: k}, (_, j) => {
       if (j === 0) return Object.fromEntries([...this.spec.inputs.map(([n]) => n), ...this.spec.queries.map(([n]) => n)].map(n => [n, (env as Record<string, unknown>)[n]]))
       return Object.fromEntries([...this.spec.inputs.map(([n, kind]) => [n, kind.value(n, mark(j + 1))]), ...this.spec.queries.map(([n]) => [n, v(`${mark(j + 1)}${n}`)])])
@@ -1943,10 +2085,15 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     const whens = when ? Array.from({length: k}, (_, j) => when(env, j)) : []
     while (whens.length && whens.at(-1) === undefined) whens.pop()
     const w = whens.length ? {when: whens.map(c => (c ?? lit(0).atMost(0)).c)} : {}
-    const key = `key$${++keyCounter}`
-    if (out instanceof Cond) { const p = prenex(out.c, `step law ${name}`, key); return this.divides(p ? {name, steps: k, forall: key, then: marked(p), ...w} : {name, steps: k, then: marked(out.c), ...w}) }
+    const key = binder('key', ++keyCounter)
+    const allowedMarks = [...this.names().map(([n]) => `${n}'`), ...namesIn(requests as unknown as C)]
+    const markLaw = (c: C, keys: string[] = []) => {
+      guardReserved({...(keys.length ? {forall: keys[0], keys: keys.slice(1)} : {}), then: c}, allowedMarks)
+      return marked(c)
+    }
+    if (out instanceof Cond) { const p = prenex(out.c, `step law ${name}`, key); return this.divides(p ? {name, steps: k, forall: key, then: markLaw(p, [key]), ...w} : {name, steps: k, then: markLaw(out.c), ...w}) }
     const [k1, more] = keysFor(out), c = out.forall(v(k1), ...more.map(v)).c
-    return this.divides(more.length ? {name, steps: k, forall: k1, keys: more, then: marked(c), ...w} : {name, steps: k, forall: k1, then: marked(prenex(c, `step law ${name}`, k1) ?? c), ...w})
+    return this.divides(more.length ? {name, steps: k, forall: k1, keys: more, then: markLaw(c, [k1, ...more]), ...w} : {name, steps: k, forall: k1, then: markLaw(prenex(c, `step law ${name}`, k1, true) ?? c, [k1]), ...w})
   }
 
   // "Whenever `from` holds, `to` holds later", in every run that takes each helpful request infinitely often: proven by
@@ -1973,7 +2120,7 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     fairness?: 'weak' | 'strong', levels?: number[]}): KeyedLiveness {
     const env = this.env({flags: false, inputs: false, queries: false}) as never
     const fs = [spec.from, spec.to, spec.rank, ...(typeof spec.helpful === 'function' ? [spec.helpful] : spec.helpful.flatMap(h => [h.when, h.request]))]
-    const forall = fs.some(f => f && f.length > 1) ? `key$${++keyCounter}` : undefined, key = (forall ? v(forall) : undefined) as Term
+    const forall = fs.some(f => f && f.length > 1) ? binder('key', ++keyCounter) : undefined, key = (forall ? v(forall) : undefined) as Term
     const req = (f: (env: never, key: Term) => Record<string, TermLike>) => Object.fromEntries(Object.entries(f(env, key)).map(([n, t]) => [n, termOf(t)]))
     const r = spec.rank ? spec.rank(env, key) : [], rank = Array.isArray(r) ? r.map(termOf) : termOf(r)
     const base = {name, from: spec.from(env, key).c, to: spec.to(env, key).c, rank, ...(spec.fairness === 'strong' ? {fairness: 'strong' as const} : {}), ...(spec.levels ? {levels: spec.levels} : {}), ...(forall ? {forall} : {})}
@@ -2091,6 +2238,7 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
   private distinct(): void {
     const seen = new Map<string, string>()
     for (const [n, what] of this.names()) {
+      plainDeclaration(this.spec.name, n)
       const had = seen.get(n)
       if (had) throw new Error(`${this.spec.name}: ${n} is ${had} and ${had === what ? 'declared again' : what}; give each a name of its own`)
       seen.set(n, what)
@@ -2115,7 +2263,25 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
       placed()
       if (!(n in flags)) flags[n] = out
     }
-    const updates: Record<string, unknown> = {...s.step?.(env as never)}
+    const capturedFixed = captureFixed(() => s.step?.(env as never))
+    for (const [name, condition] of Object.entries(capturedFixed.flags)) {
+      if (name in env || Object.hasOwn(flags, name)) throw new Error(`${s.name}: fixed division flag collision ${name}`)
+      flags[name] = condition
+    }
+    const updates: Record<string, unknown> = {...capturedFixed.value}
+    // Preserve primitive effects before a kind flattens its value into natural limbs.
+    const primitiveFailures: C[] = [], seenPrimitive = new Set<object>(), seenFailure = new Set<C>()
+    const inspectPrimitive = (value: unknown): void => {
+      if (!value || typeof value !== 'object' || seenPrimitive.has(value)) return
+      seenPrimitive.add(value)
+      const failure = fixedFailure(value as FixedWord)
+      if (failure && !seenFailure.has(failure.c)) { seenFailure.add(failure.c); primitiveFailures.push(failure.c) }
+      if (Object.getPrototypeOf(value) === Object.prototype || Array.isArray(value)) Object.values(value).forEach(inspectPrimitive)
+    }
+    Object.values(updates).forEach(inspectPrimitive)
+    const primitiveFailure: C | undefined = primitiveFailures.length ? {op: 'or', xs: primitiveFailures} : undefined
+    if (primitiveFailure && (s.record || s.counts?.length || s.sums.length || s.ghost))
+      throw new Error(`${s.name}: primitive traps with history, counts, sums or ghosts are not yet supported`)
     // A kinded variable's update, as its variables' terms.
     for (const [n, k] of s.kinded ?? []) {
       const u = updates[n]
@@ -2132,6 +2298,15 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
         maps[n] = 'each' in u ? {each: u.each, value: hoist.term(u.value, [u.each])} : {key: hoist.term(u.key), value: hoist.term(u.value)}
       } else state[n] = hoist.term(termOf(u))
     }
+    // A failure is retained as a stuttering branch for kernel obligations, not
+    // assumed away. Runtime evaluation throws before any scalar/map/history write.
+    if (primitiveFailure) {
+      for (const [name, value] of Object.entries(state)) state[name] = {op: 'if', c: primitiveFailure, then: variable(name), else: value}
+      for (const [name, write] of Object.entries(maps)) {
+        if ('each' in write) throw new Error(`${s.name}: primitive traps in per-key writes are not yet supported`)
+        maps[name] = {...write, value: {op: 'if', c: primitiveFailure, then: {op: 'get', map: name, key: write.key}, else: write.value}}
+      }
+    }
     // An existential in a precondition or the assumption: a value the params or the request bring (a param or an input
     // the runtimes find, encodeParams and encodeInput), fresh for each existential and, for a request, each step.
     const pre0 = pulledOut(s.pre.map(f => f(pEnv as never)), `${s.name}: a precondition`, 'some$p'), as0 = pulledOut(s.assume.map(f => f(env as never)), `${s.name}: the assumption`, 'some$a')
@@ -2143,7 +2318,7 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     // The least keys: inputs the runtimes find, assumed least.
     const leasts: Record<string, Least> = {}, leastAssume: Cond[] = []
     for (const [n, f] of s.leasts ?? []) {
-      const d = (f as (env: never) => LeastDef)(env as never), key = `k$${++boundCounter}`, best = (env[n] as Maybe<Term>)
+      const d = (f as (env: never) => LeastDef)(env as never), key = binder('k', ++boundCounter), best = (env[n] as Maybe<Term>)
       const parts = (k: Term) => d.by(k).map(b => (typeof b === 'object' && !(b instanceof Term) && !(b instanceof Int) && 'desc' in b ? {t: Int.of(b.desc), desc: true} : {t: Int.of(b as IntLike), desc: false}))
       const zero = (e: E) => e.op === 'const' && e.value === 0
       leasts[n] = {some: `${n}$some`, key, where: d.where(v(key)).c, by: parts(v(key)).map(b => ({e: b.t.pos.e, ...(zero(b.t.neg.e) ? {} : {neg: b.t.neg.e}), ...(b.desc ? {desc: true} : {})}))}
@@ -2165,6 +2340,7 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     ]
     const m: Machine = {
       name: s.name, params, inputs,
+      ...(primitiveFailure ? {primitiveFailure} : {}),
       state: Object.fromEntries(s.state.map(([n, init]) => [n, typeof init === 'number' ? termOf(init) : termOf(init(pEnv as never))])),
       ...(s.maps.length ? {maps: Object.fromEntries(s.maps)} : {}),
       ...(s.carried?.length ? {inputMaps: s.carried} : {}),
@@ -2197,9 +2373,12 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
       }
     }
     // (each sum a state variable from 0 the step never sets: sumMachine sets it, exact)
-    const sums = sumsIn(machineTerms(m), s.sumsRead ?? [])
+    const sums = withSumResets(m, sumsIn(machineTerms(m), s.sumsRead ?? []))
     const out = withArithmetic(sums ? {...m, state: {...m.state, ...Object.fromEntries(Object.keys(sums).map(n => [n, {op: 'const', value: 0} as E]))}, sums} : m, [], s.arith ?? [])
-    return s.ghost ? s.ghost(out) : out
+    const encoded = encodeBinders(out, this.names().map(([n]) => n))
+    const machine = s.ghost ? s.ghost(encoded) : encoded
+    bindSourceMachine(this, machine)
+    return machine
   }
   // The same rule with ghosts its machine gains (the search's, over a law with "there exists" made plain: skolemOf).
   withGhosts(ghost: (m: Machine) => Machine): this { return this.with({ghost}) }
@@ -2281,8 +2460,13 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     const written: Record<string, unknown> = {...updates}
     inScope(sc, () => { for (const [n, k] of s.kinded ?? []) if (updates[n] !== undefined) { delete written[n]; Object.assign(written, k.store(n, updates[n])) } })
     for (const n of Object.keys(st.scalars)) {
-      // (a sum over a map's keys: no callback writes it; the runtimes keep it exact, kernel.ts's sumMachine)
-      if (m.sums && n in m.sums) continue
+      // (a sum over a map's keys: no callback writes it; verify the runtime kept it equal to the exact map sum)
+      if (m.sums && n in m.sums) {
+        count()
+        const want = exactMapSum(m, n, m.sums[n]!, next), got = next.scalars[n]!
+        if (want !== got) return `the step keeps sum ${n} = ${got}, but the exact map sum is ${want}`
+        continue
+      }
       const u = written[n], got = next.scalars[n]!, want = u === undefined ? st.scalars[n] : valOf(u as TermLike)
       if (want === undefined) continue
       count()
@@ -2448,10 +2632,54 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
   private paramValues(ps: Record<string, number>): Record<string, unknown> {
     return Object.fromEntries(this.spec.params.map(([n, k]) => [n, k.build(n, part => new Term({op: 'const', value: ps[part]!}, ps[part]!))]))
   }
+  private carriedBounds?: {machine: Machine, limits: Map<string, E[]>}
+  private carriedKeyLimit(name: string, bound: number, ps?: Record<string, number>): number {
+    if (!ps) return bound + 1
+    if (!this.carriedBounds) {
+      const m = this.machine, limits = new Map<string, E[]>()
+      const add = (mp: string, e: E) => { if (!limits.has(mp)) limits.set(mp, []); limits.get(mp)!.push(e) }
+      const namesInE = (e: E): string[] => { const out: string[] = []; walk(e, o => { if (o.op === 'var') out.push(o.name as string) }); return out }
+      const paramOnly = (e: E) => namesInE(e).every(v2 => m.params.includes(v2))
+      const checkAll = (c: C) => {
+        if (c.op !== 'all' || c.keys?.length) return
+        const k = c.key
+        for (const part of conjuncts(c.c)) {
+          const ds = part.op === 'or' ? part.xs : []
+          if (ds.length !== 2) continue
+          for (const mp of this.spec.carried ?? []) {
+            const hasGuard = ds.some(d => d.op === 'not' && ((d.x.op === '<=' && d.x.a.op === 'const' && d.x.a.value === 1 && d.x.b.op === 'get' && d.x.b.map === mp && d.x.b.key.op === 'var' && d.x.b.key.name === k)
+              || (d.x.op === '<' && d.x.a.op === 'const' && d.x.a.value === 0 && d.x.b.op === 'get' && d.x.b.map === mp && d.x.b.key.op === 'var' && d.x.b.key.name === k)
+              || (d.x.op === '=' && ((d.x.a.op === 'get' && d.x.a.map === mp && d.x.a.key.op === 'var' && d.x.a.key.name === k && d.x.b.op === 'const' && d.x.b.value === 1)
+                || (d.x.b.op === 'get' && d.x.b.map === mp && d.x.b.key.op === 'var' && d.x.b.key.name === k && d.x.a.op === 'const' && d.x.a.value === 1)))))
+            if (!hasGuard) continue
+            for (const d of ds) if ((d.op === '<' || d.op === '<=') && d.a.op === 'var' && d.a.name === k && paramOnly(d.b))
+              add(mp, d.op === '<' ? d.b : {op: 'add', a: d.b, b: {op: 'const', value: 1}})
+          }
+        }
+      }
+      for (const c of conjuncts(m.assume)) {
+        checkAll(c)
+        if (c.op === 'flag' && m.step.flags && Object.hasOwn(m.step.flags, c.name)) checkAll(m.step.flags[c.name]!)
+      }
+      this.carriedBounds = {machine: m, limits}
+    }
+    const bs = this.carriedBounds.limits.get(name)
+    if (!bs?.length) return bound + 1
+    let lim = bound + 1
+    // Reuse the cached machine rather than re-materializing the `machine` getter on every randomInput draw.
+    const m = this.carriedBounds.machine, emptyState: State = {scalars: {}, maps: {}}
+    for (const e of bs) {
+      try { const v2 = evalE(e, ps, emptyState, m); if (Number.isSafeInteger(v2) && v2 >= 0) lim = Math.min(lim, v2) } catch { /* ignore */ }
+    }
+    return lim
+  }
   // `ps`: the params (encoded), for folds that read them.
   randomInput(rand: Rand, bound: number, ps?: Record<string, number>): Request {
     const out: Request = Object.assign({}, ...this.spec.inputs.map(([n, k]) => k.random(n, rand, bound)))
-    for (const n of this.spec.carried ?? []) out[n] = new Map(Array.from({length: bound + 1}, (_, key) => [key, rand(2)] as const).filter(([, cell]) => cell === 1))
+    for (const n of this.spec.carried ?? []) {
+      const len = this.carriedKeyLimit(n, bound, ps)
+      out[n] = new Map(Array.from({length: len}, (_, key) => [key, rand(2)] as const).filter(([, cell]) => cell === 1))
+    }
     // A carried list: items drawn by their kind, its length and folds as the encoding computes them.
     for (const [n, k, fs] of this.spec.lists2 ?? []) {
       const l = new CarriedList(n, k, v(`${n}_len`), fs, part => new MapRef(part, 0), {}, ps && this.paramValues(ps)).encode(Array.from({length: rand(bound + 1)}, () => k.sample(rand, bound)))
@@ -2487,6 +2715,7 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
   compiled(): {init: (params: object) => State & {head?: number}, fork: (st: State) => State, step: (params: object, st: State, input: object) => State & {head?: number}} {
     return loadJs(this.machine)
   }
+  emit(opts?: EmitRuleOptions): EmitResult { return emitRule(this as never, opts) }
 }
 // A step's writes to maps and lists of a kind, as the writes to their parts' maps.
 const expandParts = <T extends Record<string, unknown>>(updates: T): T => {
@@ -2550,11 +2779,21 @@ export class Fun<P extends Obj = {}, I extends Obj = {}, O extends Obj = {}> {
   }
   // Whenever the arguments (and the result) meet `given`, the result meets `then`.
   law(name: string, given: (env: P & I, out: O) => Cond | Cond[], then: (out: O, env: P & I) => Cond): Decision {
-    return lawOfFun(this as never, this.r.decide(name, env => given(env, this.result(env) as never), env => then(this.result(env) as never, env)))
+    const d = lawOfFun(this as never, this.r.decide(name, env => given(env, this.result(env) as never), env => then(this.result(env) as never, env)))
+    funLawCallbacks.set(d, {kind: 'law', given: given as never, then: then as never})
+    const list = ownedFunLaws.get(this as never) ?? []
+    list.push(d)
+    ownedFunLaws.set(this as never, list)
+    return d
   }
   // A law about two calls under the same params: `then(outA, outB, a, b)` given `given(a, b)` (noninterference, say).
   relate(name: string, given: (a: P & I, b: P & I) => Cond | Cond[], then: (outA: O, outB: O, a: P & I, b: P & I) => Cond): Decision {
-    return lawOfFun(this as never, this.r.relate(name, given, (a, b) => then(this.result(a) as never, this.result(b) as never, a, b)))
+    const d = lawOfFun(this as never, this.r.relate(name, given, (a, b) => then(this.result(a) as never, this.result(b) as never, a, b)))
+    funLawCallbacks.set(d, {kind: 'relate'})
+    const list = ownedFunLaws.get(this as never) ?? []
+    list.push(d)
+    ownedFunLaws.set(this as never, list)
+    return d
   }
 
   // Against the code it describes: `reference` called with the same arguments (drawn by their kinds, or by `draw`, the
@@ -2620,8 +2859,211 @@ export class Fun<P extends Obj = {}, I extends Obj = {}, O extends Obj = {}> {
   run(values: {[k in keyof I]: Raw}, params: {[k in keyof P]?: Raw} = {}): Value<O> { return this.runner('interpreted')(values, params) }
   // Explicit dynamic-code opt-in. Cache this callable at startup; it has run()'s argument and result types.
   compiled(): FunRunner<P, I, O> { return this.runner('compiled') }
+  emit(opts?: EmitFunOptions): EmitResult { return emitFun(this as never, opts) }
 }
 export const fun = (name: string): Fun => new Fun(rule(name))
+// Owned laws & symbolic Fun law callbacks for core/emit.ts.
+let inKindLaws = false
+const ownedRuleLaws = new WeakMap<Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, Law[]>()
+const ownedRuleStepLaws = new WeakMap<Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, StepLaw[]>()
+const ownedFunLaws = new WeakMap<Fun<Obj, Obj, Obj>, Decision[]>()
+const ownedLoopLaws = new WeakMap<LoopRule<Obj, Obj, Obj>, Law[]>()
+const ownedFoldLaws = new WeakMap<FoldRule<Obj, Obj, Obj>, Law[]>()
+const ownedRoseLaws = new WeakMap<RoseFold<Obj, Obj, Obj, Obj>, Law[]>()
+const funLawCallbacks = new WeakMap<Decision, {kind: 'law', given: (env: never, out: never) => Cond | Cond[], then: (out: never, env: never) => Cond} | {kind: 'relate'}>()
+
+export type KindInfo =
+  | {kind: 'nat', max?: number}
+  | {kind: 'bool'}
+  | {kind: 'oneOf', values: readonly string[]}
+  | {kind: 'int'}
+  | {kind: 'decimal', places: number, round?: DecimalRound}
+  | {kind: 'maybe', of: KindInfo}
+  | {kind: 'record', fields: [string, KindInfo][]}
+  | {kind: 'variant', tagKey: string, cases: [string, [string, KindInfo][]][]}
+  | {kind: 'str', patterns: readonly string[], maxLength?: number}
+  | {kind: 'fixed', width: 8 | 16 | 32 | 64, signed: boolean}
+  | {kind: 'unknown', vars: string[]}
+
+export function inspectKind(k: Kind<unknown>): KindInfo {
+  if (k.inspect) return k.inspect()
+  if (k instanceof NatKind) return k.maxValue === undefined ? {kind: 'nat'} : {kind: 'nat', max: k.maxValue}
+  if (k instanceof BoolKind) return {kind: 'bool'}
+  if (k instanceof OneOfKind) return {kind: 'oneOf', values: [...k.values]}
+  if (k instanceof IntKind) return {kind: 'int'}
+  if (k instanceof DecimalKind) return k.round ? {kind: 'decimal', places: k.places, round: k.round} : {kind: 'decimal', places: k.places}
+  if (k instanceof MaybeKind) return {kind: 'maybe', of: inspectKind(k.of)}
+  if (k instanceof RecordKind) return {kind: 'record', fields: k.names.map(f => [f, inspectKind(k.fields[f]!)])}
+  if (k instanceof VariantKind) return {kind: 'variant', tagKey: k.tagKey, cases: k.names.map(c => [c, Object.entries(k.cases[c]!).map(([f, fk]) => [f, inspectKind(fk as Kind<unknown>)])])}
+  if (k instanceof StrKind) return {kind: 'str', patterns: [...k.patterns], ...(k.maxLength === undefined ? {} : {maxLength: k.maxLength})}
+  const sample = k.value('x')
+  if (sample instanceof FixedWord) return {kind: 'fixed', width: sample.width, signed: sample.signed}
+  return {kind: 'unknown', vars: k.vars('x')}
+}
+
+export type CarriedListMeta = {
+  readonly name: string
+  readonly kind: KindInfo
+  readonly rawKind: Kind<unknown>
+  readonly folds: readonly {readonly name: string, readonly fromE: E, readonly stepE: E}[]
+}
+
+export type NodeTableMeta = {
+  readonly name: string
+  readonly kind: KindInfo
+  readonly children: readonly string[]
+  readonly folds: readonly {readonly name: string, readonly empty: number}[]
+}
+
+export type RuleMeta = {
+  name: string
+  params: [string, Kind<unknown>, KindInfo][]
+  inputs: [string, Kind<unknown>, KindInfo][]
+  state: [string, KindInfo][]
+  maps: [string, number, KindInfo | undefined, Raw | undefined][]
+  lists: string[]
+  items: [string, KindInfo][]
+  nodes: NodeTableMeta[]
+  carried: string[]
+  seqs: string[]
+  seqTables: string[]
+  carriedLists: CarriedListMeta[]
+  rels: [string, readonly string[]][]
+  skolems: {readonly params: readonly {readonly vars: readonly string[], readonly body: C}[], readonly inputs: readonly {readonly vars: readonly string[], readonly body: C}[]}
+  hasCarried: boolean
+  hasCounts: boolean
+  hasLeasts: boolean
+  hasHistory: boolean
+  hasNodes: boolean
+  hasRels: boolean
+  hasSums: boolean
+  ownedLaws: Law[]
+  ownedStepLaws: StepLaw[]
+}
+
+export function inspectRuleMeta(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>): RuleMeta {
+  const s = r['spec']
+  // Ensure skolemsOf is populated for rules with exists(...) in pre/assume.
+  if (!skolemsOf.has(r)) void r.machine
+  const kindedVars = new Set((s.kinded ?? []).flatMap(([n, k]) => k.vars(n)))
+  const itemLens = new Set((s.items ?? []).map(([n]) => `${n}_len`))
+  const listNames = new Set(s.lists ?? [])
+  const listLens = new Set((s.lists ?? []).map(n => `${n}_len`))
+  const nodeSizes = new Set((s.nodes ?? []).map(([n]) => `${n}_size`))
+  const state: [string, KindInfo][] = []
+  const seenState = new Set<string>()
+  for (const [n] of s.state) {
+    if (kindedVars.has(n) || itemLens.has(n) || listLens.has(n) || nodeSizes.has(n)) continue
+    if (!seenState.has(n)) { seenState.add(n); state.push([n, {kind: 'nat'}]) }
+  }
+  for (const [n, k] of s.kinded ?? []) {
+    if (!seenState.has(n)) { seenState.add(n); state.push([n, inspectKind(k)]) }
+  }
+  const mapInit = new Map(s.maps)
+  const cellVars = new Set((s.cells ?? []).flatMap(([n, k]) => k.vars(n)))
+  const itemVars = new Set((s.items ?? []).flatMap(([n, k]) => k.vars(n)))
+  const nodeVars = new Set((s.nodes ?? []).flatMap(([n, k, cs, fs]) => [...k.vars(n), ...cs.map(c => `${n}^${c}`), ...Object.keys(fs).map(f => `${n}$${f}`)]))
+  const maps: [string, number, KindInfo | undefined, Raw | undefined][] = []
+  for (const [n, dflt] of s.maps) {
+    if (cellVars.has(n) || itemVars.has(n) || nodeVars.has(n) || listNames.has(n)) continue
+    maps.push([n, dflt, undefined, undefined])
+  }
+  for (const [n, k] of s.cells ?? []) {
+    const initParts = Object.fromEntries(k.vars(n).map(part => [part, mapInit.get(part) ?? 0]))
+    maps.push([n, 0, inspectKind(k), k.decode(n, initParts)])
+  }
+  const hiddenInputs = new Set<string>([
+    ...(s.seqs ?? []).map(n => `${n}_len`),
+    ...(s.seqTables ?? []).map(n => `${n}_rows`),
+    ...(s.lists2 ?? []).map(([n]) => `${n}_len`),
+  ])
+  const hiddenCarried = new Set<string>([
+    ...(s.seqs ?? []),
+    ...(s.seqTables ?? []).flatMap(n => [n, `${n}_base`, `${n}_len`]),
+    ...(s.lists2 ?? []).flatMap(([n, k, fs]) => [...k.vars(n), ...Object.keys(fs).map(f => `${n}$${f}`)]),
+  ])
+  const pEnv = Object.fromEntries(s.params.map(([n, k]) => [n, k.value(n)]))
+  const carriedLists: CarriedListMeta[] = (s.lists2 ?? []).map(([n, k, fs]) => {
+    const itemSym = k.build('$clitem', part => v(part))
+    const folds = Object.entries(fs).map(([fname, def]) => ({
+      name: fname,
+      fromE: termOf(typeof def.from === 'number' ? def.from : def.from(pEnv as never)),
+      stepE: termOf(def.step(v('$clacc'), itemSym, pEnv as never)),
+    }))
+    return {name: n, kind: inspectKind(k), rawKind: k, folds}
+  })
+  const nodes: NodeTableMeta[] = (s.nodes ?? []).map(([n, k, cs, fs]) => ({
+    name: n,
+    kind: inspectKind(k),
+    children: [...cs],
+    folds: Object.entries(fs).map(([fname, def]) => ({name: fname, empty: def.empty})),
+  }))
+  const sk = skolemsOf.get(r) ?? {params: [], inputs: []}
+  return {
+    name: s.name,
+    params: s.params.map(([n, k]) => [n, k, inspectKind(k)]),
+    inputs: s.inputs.filter(([n]) => !hiddenInputs.has(n)).map(([n, k]) => [n, k, inspectKind(k)]),
+    state,
+    maps,
+    lists: [...(s.lists ?? [])],
+    items: (s.items ?? []).map(([n, k]) => [n, inspectKind(k)]),
+    nodes,
+    carried: (s.carried ?? []).filter(n => !hiddenCarried.has(n)),
+    seqs: [...(s.seqs ?? [])],
+    seqTables: [...(s.seqTables ?? [])],
+    carriedLists,
+    rels: (s.rels ?? []).map(([n, so]) => [n, [...so]] as [string, readonly string[]]),
+    skolems: {params: sk.params, inputs: sk.inputs},
+    hasCarried: !!(s.carried?.length || s.seqs?.length || s.seqTables?.length || s.lists2?.length),
+    hasCounts: !!s.counts?.length,
+    hasLeasts: !!s.leasts?.length,
+    hasHistory: !!(s.record || s.queries.length || s.sums.length || s.keep || s.prune),
+    hasNodes: !!s.nodes?.length,
+    hasRels: !!s.rels?.length,
+    hasSums: !!(s.sumsRead?.size),
+    ownedLaws: [...(ownedRuleLaws.get(r) ?? [])],
+    ownedStepLaws: [...(ownedRuleStepLaws.get(r) ?? [])],
+  }
+}
+
+export type FunMeta = {
+  name: string
+  rule: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>
+  params: [string, Kind<unknown>, KindInfo][]
+  inputs: [string, Kind<unknown>, KindInfo][]
+  outputs: [string, Kind<unknown>, KindInfo][]
+  ownedLaws: Decision[]
+}
+
+export function inspectFunMeta(f: Fun<Obj, Obj, Obj>): FunMeta {
+  const r = f['r'], s = r['spec']
+  const rawFields = Object.entries(f['result'](r['env']({flags: false, state: false, queries: false})))
+  const outputs: [string, Kind<unknown>, KindInfo][] = rawFields.map(([k, t]) => {
+    const kd = kindOf(t)
+    return [k, kd, inspectKind(kd)]
+  })
+  return {
+    name: f.name,
+    rule: f.rule as never,
+    params: s.params.map(([n, k]) => [n, k, inspectKind(k)]),
+    inputs: s.inputs.map(([n, k]) => [n, k, inspectKind(k)]),
+    outputs,
+    ownedLaws: [...(ownedFunLaws.get(f) ?? [])],
+  }
+}
+
+export function funSymbolicLaw(f: Fun<Obj, Obj, Obj>, d: Decision): {kind: 'law', given: C[], then: C} | {kind: 'relate'} | undefined {
+  const cb = funLawCallbacks.get(d)
+  if (!cb) return undefined
+  if (cb.kind === 'relate') return {kind: 'relate'}
+  const r = f['r']
+  const inEnv = r['env']({flags: false, state: false, queries: false})
+  const rawFields = Object.entries(f['result'](inEnv))
+  const symOut = Object.fromEntries(rawFields.map(([k, t]) => [k, kindOf(t).value(`$out.${k}`)]))
+  const g = cb.given(inEnv as never, symOut as never)
+  const t = cb.then(symOut as never, inEnv as never)
+  return {kind: 'law', given: (Array.isArray(g) ? g : [g]).map(c => c.c), then: t.c}
+}
 // The function a law was stated about. Variants of one function share its arguments, so a law's terms alone don't say
 // which result it is about; a guard (gdp.ts) takes only laws stated about the function it runs.
 const lawsOfFuns = new WeakMap<Decision, Fun<Obj, Obj, Obj>>()
@@ -2700,7 +3142,14 @@ export class LoopRule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}
   pre(f: (p: P) => Cond): LoopRule<P, I, S> { return this.with({pre: [...this.spec.pre, f]}) }
   assume(f: (env: P & I & S) => Cond): LoopRule<P, I, S> { return this.with({assume: [...this.spec.assume, f]}) }
   rank(f: (env: P & S) => TermLike | TermLike[]): LoopRule<P, I, S> { return this.with({rank: f}) }
-  law(name: string, f: (env: P & S) => Cond): Law { return {name, holds: f(this.env(false) as never).c} }
+  law(name: string, f: (env: P & S) => Cond): Law {
+    const out: Law = {name, holds: f(this.env(false) as never).c}
+    const list = ownedLoopLaws.get(this as never) ?? []
+    list.push(out)
+    ownedLoopLaws.set(this as never, list)
+    return out
+  }
+  emit(opts?: import('./emit.ts').EmitLoopOptions): import('./emit.ts').EmitResult { return emitLoop(this as never, opts) }
   private env(inputs = true): Record<string, unknown> {
     const out: Record<string, unknown> = {}
     for (const [n, k] of this.spec.params) out[n] = k.value(n)
@@ -2748,7 +3197,8 @@ export const loop = (name: string): LoopRule => new LoopRule({name, params: [], 
 // that steps the rule from states it didn't reach so (a host's, a stored one it didn't check) has no proof for those.
 // Absent, every step law holds from every state where the laws (and the rule's kinds) hold, reachable or not, and the
 // laws together are kept by every step from such a state. `{from: 'any'}` proves only so.
-export type Verdict = TranslationFields & {proven: boolean, checked: boolean, stuck?: string, goal?: string, witness?: Record<string, number>, why?: string, trees?: Record<string, Tree>, run?: {params: Record<string, number>, trace: Record<string, unknown>[]}, found?: Found, witnesses?: Record<string, string>, k?: number, assumes?: Assumes, rank?: E | E[]}
+export type {SearchTermination, SearchContext, SearchTerminationFields} from './search-termination.ts'
+export type Verdict = TranslationFields & import('./search-termination.ts').SearchTerminationFields & {proven: boolean, checked: boolean, stuck?: string, goal?: string, witness?: Record<string, number>, why?: string, trees?: Record<string, Tree>, run?: {params: Record<string, number>, trace: Record<string, unknown>[]}, found?: Found, witnesses?: Record<string, string>, k?: number, assumes?: Assumes, rank?: E | E[], levels?: number[], fairRing?: Ring, acceleratedRun?: AcceleratedRun}
 export type Assumes = {states: 'reachable', laws: string[]}
 // `facts`: lemmas about the rule's functions (those known by their facts) proven from those facts by a cyclic proof
 // (core/cycles.ts), the laws proven with them; `rank`: a loop's rank, found from its runs (`proveLoop` with none).
@@ -2766,7 +3216,14 @@ export type Found = {laws?: {law: Law, text: string, source?: string}[], lemmas?
 // (`stuck: 'sat'`, `witness`), reachable or not.
 // `fast`: the laws proven as a set by kernel/prove.ts's proveSetFast (a search's set proof, asked again after a drop: what
 // was settled before kept where it stands), not proveLaws; no cyclic certificate.
-export type ProveOptions = {search?: boolean | {ms?: number, cycles?: boolean}, from?: 'reachable' | 'any', fast?: boolean, everystate?: EverystateHook}
+export type CandidateSeedAudit = {status:'checked'|'inconclusive',kind?:'usual'|'counted',kept:string[],dropped:{name:string,goal?:string,stuck?:'sat',reason?:string}[],reason?:string}
+export type ProveOptions = {watchdogMs?: number, search?: boolean | {ms?: number, work?: number | WorkAmount, cycles?: boolean}, from?: 'reachable' | 'any', fast?: boolean, everystate?: EverystateHook,
+  // Opt-in refinement policy; never renews the caller's work or wall budget.
+  modelRounds?: ModelRoundPolicy,
+  // Proposals only: every retained member and public goal is checked together.
+  // A failed seed attempt falls through with no additional assumptions.
+  candidateSeeds?: {kind?:'usual'|'counted',laws:Law[],counts?:NonNullable<Machine['counts']>,
+    witnesses?:Record<string,import('./machine.ts').SomeWitness>,ghosts?:Pick<Ghosted,'vars'|'maps'>,report?:(audit:CandidateSeedAudit)=>void}}
 // A verdict that isn't a checked proof, as the error a lemma, a guard or a gate is refused with (the verdict on `.verdict`).
 export class Unproven extends Error {
   constructor(what: string, readonly verdict: Verdict) {
@@ -2810,7 +3267,7 @@ const deeperBudget = {trials: 600, depth: 24, bound: 8, seed: 29}
 // one it bounds below moved from it by a small step (t <= x: a clock that only goes on); and near `near`, a
 // counterexample's values (the kernel's, at a step from a state no run reached), each param and input taken from it
 // half the time. `states: false`: the runs alone.
-// (`until`: a wall, performance.now()'s, past which no more trials or steps are taken: the work cap counts a law's tuples,
+// (`until`: a wall, countedSearchNow()'s, past which no more trials or steps are taken: the work cap counts a law's tuples,
 // not a request's assumption, which a rule carrying many maps decides at every try)
 // (`pool`: the counterexample's other values (a map's cell: the time a request was received), each input taken from
 // them a quarter of the time: a value the state holds is one an earlier request gave)
@@ -2826,20 +3283,136 @@ function guidesOf(m: Machine): ((env: Record<string, number>, st: State, rand: R
     return [(env, st, rand, bound) => { try { return [x.name, evalE(t, env, st, m) + (up ? (c.op === '<' ? 1 : 0) + rand(bound + 1) : 0)] } catch { return undefined } }]
   })
 }
-// Model-only negative evidence for inference: never a source-law verdict.
-export function refuteModelByRuns(r: Parameters<typeof refuteByRuns>[0], laws: Law[], stepLaws: StepLaw[] = []): ReturnType<typeof refuteByRuns> {
-  return refuteByRuns(r, laws, stepLaws)
+// Check every sum's `@cover` side goals (emitted for any summed map written at every key): if any cover goal fails to
+// prove and kernel-check, refuse sum maintenance for this rule (`stuck: 'unknown'`) rather than running on an uncovered
+// finite-cover approximation.
+export function refusedSumCover(m: Machine, laws: Law[] = []): {goal: string, why: string} | undefined {
+  if (!m.sums || !Object.keys(m.sums).length) return undefined
+  const covers = sideGoals(m, laws).filter(g => g.name.includes(' @cover ') || g.name.endsWith(' @reset'))
+  if (!covers.length) return undefined
+  for (const g of covers) {
+    const out = grow(g)
+    if (!('tree' in out) || !check(g, out.tree)) {
+      if (g.name.endsWith(' @reset')) {
+        const sumName = g.name.slice(0, -' @reset'.length)
+        return {
+          goal: g.name,
+          why: `sum ${sumName} cannot be reset to 0 across its reset guard`,
+        }
+      }
+      const [sumName, mapName] = g.name.split(' @cover ')
+      return {
+        goal: g.name,
+        why: `sum ${sumName ?? g.name} cannot be maintained across broadcast write to map ${mapName ?? 'unknown'} (outside its finite cover)`,
+      }
+    }
+  }
+  return undefined
 }
-function refuteByRuns(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], stepLaws: StepLaw[] = [], budget: RunBudget = refuteBudget): {goal: string, witness: Record<string, number>, run?: {params: Record<string, number>, trace: Record<string, unknown>[]}} | undefined {
+// Independently replay a candidate concrete refutation on the original rule (before `withSumsOf`), computing every map
+// sum directly from the state's maps and defaults rather than trusting `sumMachine`/`sumRuntime`. Returns true only when
+// the trace is legal on the original rule and actually violates the target law or step law.
+export function replayRefutation(
+  originalRule: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>,
+  laws: Law[],
+  stepLaws: StepLaw[],
+  params: Record<string, number>,
+  trace: Request[],
+  bound: number,
+  target?: Law | StepLaw,
+): boolean {
+  const ks = divisorsIn([...laws, ...stepLaws] as never)
+  const orig = ks.size ? originalRule.withDivisors(...ks) : originalRule
+  const origMachine = orig.machine
+  if (origMachine.pre && !evalC(origMachine.pre, params, {scalars: {}, maps: {}}, origMachine)) return false
+  const origRun = interpret(origMachine)
+  const origSums = origMachine.sums ?? {}
+  const lawSums = sumsIn([laws, stepLaws]) ?? {}
+  const extraSums = Object.entries(lawSums).filter(([name]) => !Object.hasOwn(origSums, name))
+  const viewOf = (st: State): State => {
+    for (const [name, sum] of Object.entries(origSums)) {
+      if (st.scalars[name] !== exactMapSum(origMachine, name, sum, st)) throw new RangeError(`stale sum ${name}`)
+    }
+    if (!extraSums.length) return st
+    const scalars = {...st.scalars}
+    for (const [name, sum] of extraSums) scalars[name] = exactMapSum(origMachine, name, sum, st)
+    return {...st, scalars}
+  }
+  const targets = target ? [target] : [...laws, ...stepLaws]
+  const watchers = targets.map(w => ({w, on: watch(origMachine, origRun, w, params, bound)}))
+  try {
+    let st = origRun.init(params)
+    let view = viewOf(st)
+    if (trace.length === 0) return watchers.some(({w, on}) => !('then' in w) && !on.start(view))
+    for (let i = 0; i < trace.length; i++) {
+      const input = trace[i]!
+      if (!allowed(origMachine, origRun, params, st, input)) return false
+      const next = origRun.step(params, st, input)
+      const nextView = viewOf(next)
+      let failed = false
+      for (const {on} of watchers) if (!on.step(view, input, nextView)) failed = true
+      if (i === trace.length - 1) return failed
+      st = next
+      view = nextView
+    }
+    return false
+  } catch (e) {
+    if (e instanceof WallExpired || e instanceof WatchdogExpired) throw e
+    if (e instanceof BudgetExpired) checkWorkEndpoint(e.phase)
+    return false
+  }
+}
+// Verify a candidate concrete refutation trace found during BFS/sampling against the original rule:
+// checks facts at `params` and replays every step via `replayRefutation`. Never trusts the search's own state.
+export function factsHoldAt(m: Machine, params: Record<string, number>, bound: number): boolean {
+  const facts = (m.facts ?? []).filter(f => !isArithmetic(f.name.slice(0, f.name.indexOf(':'))))
+  if (!facts.length) return true
+  const holds = (f: Law): boolean => {
+    const names = f.forall ? [f.forall, ...(f.keys ?? [])] : [], top = names.length > 1 ? bound : 2 * bound
+    const at = (env: Record<string, number>, i: number): boolean => {
+      checkWorkEndpoint('refutation fact bindings')
+      return i === names.length ? evalC(f.holds, env, {scalars: {}, maps: {}}, m)
+        : Array.from({length: top + 1}, (_, key) => key).every(key => at({...env, [names[i]!]: key}, i + 1))
+    }
+    try { return at(params, 0) } catch (e) { if (e instanceof WallExpired || e instanceof WatchdogExpired) throw e; if (e instanceof BudgetExpired) checkWorkEndpoint(e.phase); return false }
+  }
+  return facts.every(holds)
+}
+export function replayVerifiedRefutation(
+  originalRule: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>,
+  laws: Law[],
+  stepLaws: StepLaw[],
+  candidate: {law: Law, params: Record<string, number>, state: State, before?: State, trace: Request[]},
+): Verdict | undefined {
+  const bound = Math.max(4, ...Object.values(candidate.params))
+  if (!factsHoldAt(originalRule.machine, candidate.params, bound)) return undefined
+  if (!replayRefutation(originalRule, laws, stepLaws, candidate.params, candidate.trace, bound, candidate.law)) return undefined
+  const at = candidate.trace.length === 0 ? '@start' : '@step'
+  const before = candidate.before ?? candidate.state
+  const lastInput = candidate.trace.at(-1)
+  return refutedVerdict({
+    goal: `${candidate.law.name} ${at}`,
+    witness: {...candidate.params, ...before.scalars, ...(lastInput ? numbersOf(lastInput) : {})},
+    run: {params: candidate.params, trace: candidate.trace.map(shownRequest)},
+  })
+}
+// Model-only negative evidence for inference: never a source-law verdict.
+export function refuteModelByRuns(r: Parameters<typeof refuteByRuns>[0], laws: Law[], stepLaws: StepLaw[] = [], original: Parameters<typeof refuteByRuns>[0] = r): ReturnType<typeof refuteByRuns> {
+  return refuteByRuns(r, laws, stepLaws, refuteBudget, original)
+}
+function refuteByRuns(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], stepLaws: StepLaw[] = [], budget: RunBudget = refuteBudget, original: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj> = r): {goal: string, witness: Record<string, number>, run?: {params: Record<string, number>, trace: Record<string, unknown>[]}} | undefined {
   const m = r.machine
   const run = interpret(m), rand = seeded(budget.seed ?? 13), bound = budget.bound, shown = shownRequest, guides = budget.mixed ? guidesOf(m) : []
   // (Division by a constant is a function too, its facts Euclid's, which its JavaScript meets: not checked.)
   const facts = (m.facts ?? []).filter(f => !isArithmetic(f.name.slice(0, f.name.indexOf(':'))))
   const holds = (f: Law, params: Record<string, number>): boolean => {
     const names = f.forall ? [f.forall, ...(f.keys ?? [])] : [], top = names.length > 1 ? bound : 2 * bound
-    const at = (env: Record<string, number>, i: number): boolean => (i === names.length ? evalC(f.holds, env, {scalars: {}, maps: {}}, m)
-      : Array.from({length: top + 1}, (_, key) => key).every(key => at({...env, [names[i]!]: key}, i + 1)))
-    try { return at(params, 0) } catch { return false }
+    const at = (env: Record<string, number>, i: number): boolean => {
+      checkWorkEndpoint('refutation fact bindings')
+      return i === names.length ? evalC(f.holds, env, {scalars: {}, maps: {}}, m)
+        : Array.from({length: top + 1}, (_, key) => key).every(key => at({...env, [names[i]!]: key}, i + 1))
+    }
+    try { return at(params, 0) } catch (e) { if (e instanceof WallExpired || e instanceof WatchdogExpired) throw e; if (e instanceof BudgetExpired) checkWorkEndpoint(e.phase); return false }
   }
   // (those that read no param once)
   const readsParams = (f: Law) => m.params.some(p => JSON.stringify(f.holds).includes(`"name":${JSON.stringify(p)}`))
@@ -2848,7 +3421,7 @@ function refuteByRuns(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law
     && facts.filter(readsParams).every(f => holds(f, params))
   const cap = watchWork.n + perTrial * budget.trials
   try {
-    const late = () => pastWall() || budget.until !== undefined && performance.now() > budget.until
+    const late = () => { checkWorkEndpoint('refutation poll'); return pastWall() || budget.until !== undefined && countedSearchNow() > budget.until }
     for (let trial = 0; trial < budget.trials && watchWork.n <= cap && !late(); trial++) {
       // (`mixed`: the trials in turn at bounds 1 to 4, every fourth near)
       const bound = budget.mixed ? 1 + trial % 4 : budget.bound, guided = guides, near = budget.mixed && trial % 4 ? undefined : budget.near
@@ -2861,7 +3434,12 @@ function refuteByRuns(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law
       // The witness: the params, the state the breaking step starts from (or the start) and its request's own values.
       const broken = (w: Law | StepLaw, at: string, before: State, input?: Request) =>
         ({goal: `${w.name} ${at}`, witness: {...params, ...before.scalars, ...(input ? numbersOf(input) : {})}, run: {params, trace: trace.map(shown)}})
-      for (const {w, on} of watching) if (!('then' in w) && !on.start(st)) return broken(w, '@start', st)
+      for (const {w, on} of watching) {
+        if ('then' in w) continue
+        let ok: boolean
+        try { ok = on.start(st) } catch (e) { if (e instanceof WatchUndecided) continue; throw e }
+        if (!ok && replayRefutation(original, laws, stepLaws, params, [], bound, w)) return broken(w, '@start', st)
+      }
       for (let d = 0, tries = 0; d < budget.depth && tries < 40 && watchWork.n <= cap && !late(); tries++) {
         const input = r.randomInput(rand, bound, params)
         if (near) for (const x of m.inputs) if (near[x] !== undefined && typeof input[x] === 'number' && rand(2)) input[x] = near[x]!
@@ -2869,9 +3447,20 @@ function refuteByRuns(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law
         for (const g of guided) { const set = g({...params, ...st.scalars}, st, rand, bound); if (set && typeof input[set[0]] === 'number') input[set[0]] = set[1] }
         if (!allowed(m, run, params, st, input)) continue
         d++
-        const next = run.step(params, st, input)
+        let next: State
+        try { next = run.step(params, st, input) } catch (e) { if (e instanceof WallExpired || e instanceof WatchdogExpired) throw e; if (e instanceof BudgetExpired) checkWorkEndpoint(e.phase); break }
         trace.push(input)
-        for (const {w, on} of watching) if (!on.step(st, input, next)) return broken(w, !('then' in w) ? '@step' : (w.steps ?? 1) > 1 ? `@${w.steps} steps` : '@step law', st, input)
+        let unconfirmed = false
+        for (const {w, on} of watching) {
+          let ok: boolean
+          try { ok = on.step(st, input, next) } catch (e) { if (e instanceof WatchUndecided) continue; throw e }
+          if (!ok) {
+            if (replayRefutation(original, laws, stepLaws, params, trace, bound, w)) return broken(w, !('then' in w) ? '@step' : (w.steps ?? 1) > 1 ? `@${w.steps} steps` : '@step law', st, input)
+            unconfirmed = true
+            break
+          }
+        }
+        if (unconfirmed) break
         st = next
       }
     }
@@ -2888,52 +3477,253 @@ function refuteByRuns(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law
       const scalars: Record<string, number> = Object.fromEntries(Object.keys(m.state).map(n => [n, rand(8)]))
       for (const [n, k] of kinded) Object.assign(scalars, k.random(n, rand, bound))
       const st: State = {scalars, maps: Object.fromEntries(Object.keys(m.maps ?? {}).map(n => [n, new Map(Array.from({length: rand(3)}, () => [rand(bound + 1), rand(bound + 1)] as const))]))}
-      if (!given.every(l => watch(m, run, l, params, bound).start(st))) continue
+      if (m.sums) {
+        let sumOk = true
+        for (const [name, sum] of Object.entries(m.sums)) {
+          try { st.scalars[name] = exactMapSum(m, name, sum, st) } catch { sumOk = false; break }
+        }
+        if (!sumOk) continue
+      }
+      if (!given.every(l => { try { return watch(m, run, l, params, bound).start(st) } catch (e) { if (e instanceof WatchUndecided) return false; throw e } })) continue
       const input = r.randomInput(rand, bound, params)
       if (!allowed(m, run, params, st, input)) continue
-      const next = run.step(params, st, input), witness = () => ({...params, ...st.scalars, ...numbersOf(input)})
-      for (const sl of steps1) if (!watch(m, run, sl, params, bound).step(st, input, next)) return {goal: `${sl.name} @step law`, witness: witness()}
-      for (const l of lawsHere) if (!watch(m, run, l, params, bound).step(st, input, next)) return {goal: `${l.name} @step`, witness: witness()}
+      let next: State
+      try { next = run.step(params, st, input) } catch (e) { if (e instanceof WallExpired || e instanceof WatchdogExpired) throw e; if (e instanceof BudgetExpired) checkWorkEndpoint(e.phase); continue }
+      const witness = () => ({...params, ...st.scalars, ...numbersOf(input)})
+      for (const sl of steps1) { try { if (!watch(m, run, sl, params, bound).step(st, input, next)) return {goal: `${sl.name} @step law`, witness: witness()} } catch (e) { if (!(e instanceof WatchUndecided)) throw e } }
+      for (const l of lawsHere) { try { if (!watch(m, run, l, params, bound).step(st, input, next)) return {goal: `${l.name} @step`, witness: witness()} } catch (e) { if (!(e instanceof WatchUndecided)) throw e } }
     }
-  } catch (e) { if (e instanceof WallExpired) throw e; return undefined }
+  } catch (e) { if (e instanceof WallExpired || e instanceof WatchdogExpired) throw e; if (e instanceof BudgetExpired) checkWorkEndpoint(e.phase); return undefined }
   return undefined
 }
 // The kernel's report as a verdict: its first goal left unproven, with its counterexample and why.
-export const verdictOf = (out: Report): Verdict => ({proven: out.proven, checked: out.checked, ...(out.failed ? {goal: out.failed.goal, stuck: out.failed.stuck, ...(out.failed.witness ? {witness: out.failed.witness} : {}), ...(out.failed.why ? {why: out.failed.why} : {})} : {})})
+export const verdictOf = (out: Report): Verdict => retainFrom(({proven: out.proven && out.checked, checked: out.checked, ...(out.failed ? {goal: out.failed.goal, stuck: out.failed.stuck, ...(out.failed.witness ? {witness: out.failed.witness} : {}), ...(out.failed.why ? {why: out.failed.why} : {})} : {}), ...(out.proven && !out.checked ? {stuck: 'unknown', why: 'kernel rejected the candidate proof'} : {})}), [out])
 const refutedVerdict = (out: NonNullable<ReturnType<typeof refuteByRuns>>): Verdict => ({proven: false, checked: false, goal: out.goal, stuck: 'sat', witness: out.witness, ...(out.run ? {run: out.run} : {})})
 // The divisors some laws read (modBy, divBy), noted on the rule so its machine declares them: a law may come from
 // another instance of the same rule (a factory called twice).
 const noting = <R extends Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>>(r: R, ...xs: object[]): R => { const ks = divisorsIn(xs as never); if (ks.size) r.dividesBy(...ks); return r }
+function workPlan(opts: ProveOptions): {work: number | WorkAmount | undefined, opts: ProveOptions} {
+  const explicit = typeof opts.search === 'object' ? opts.search.work : undefined
+  const ms = typeof opts.search === 'object' ? opts.search.ms : undefined
+  if (explicit !== undefined && ms !== undefined) throw new RangeError('choose a work budget or a legacy ms budget, not both')
+  const work = explicit ?? (completeWorkProfile.enabled ? ms === undefined ? completeWorkProfile.defaultUnits : ms * fullRate : undefined)
+  if (work === undefined || opts.search === false) return {work, opts}
+  const search = typeof opts.search === 'object' ? {...opts.search} : {}
+  // An explicit public work grant remains a work grant through every plain
+  // search phase. It must not be re-expressed as a counted-millisecond
+  // deadline: the enclosing ledger endpoint is its sole semantic authority.
+  if (explicit !== undefined) { delete search.ms; return {work, opts: {...opts, search}} }
+  delete search.work
+  // Legacy ms compatibility keeps its historical counted-clock scheduling.
+  search.ms = typeof work === 'number' ? work / fullRate : workToNumber(workDivide(work, workFromNumber(fullRate)))
+  return {work, opts: {...opts, search}}
+}
+function workVerdict(opts: ProveOptions, run: (opts: ProveOptions) => Verdict): Verdict {
+  const plan = workPlan(opts)
+  // An implicit child inherits the owner's hard allowance, not a fresh default.
+  // Keep workPlan's validation and scheduling hint; let the owner's refusal
+  // propagate to its handler rather than becoming this child's unknown verdict.
+  const implicit = typeof opts.search !== 'object' || (opts.search.work === undefined && opts.search.ms === undefined)
+  if (completeWorkProfile.enabled && workLedger.inBudget() && implicit) return run(plan.opts)
+  if (plan.work === undefined) return run(plan.opts)
+  try { return withBudget(plan.work, () => run(plan.opts)) }
+  catch (error) {
+    if (!(error instanceof BudgetExpired)) throw error
+    // Once this child's scope has unwound, an exhausted ancestor still owns
+    // its refusal. Do not turn the parent's cancellation into a child result.
+    checkBudget(error.phase) // work-only: this call's own watchdog is still installed
+    return {proven: false, checked: false, stuck: 'unknown', why: workRefusalWhy(error), stopped: true, termination: {kind: 'work-exhausted', phase: error.phase, scope: 'search'}, ...(workContext(error) ? {context: workContext(error)} : {})}
+  }
+}
+function watchdogVerdict(ms: number | undefined, run: () => Verdict): Verdict {
+  let result: Verdict | undefined
+  try { return withSearchWatchdog(ms, () => result = run()) }
+  catch (e) {
+    if (!(e instanceof WatchdogExpired)) throw e
+    checkWatchdog(e.termination.phase) // an expired ancestor still owns cancellation
+    checkBudget(e.termination.phase) // an owned clock must not hide exhausted ancestor work
+    if (completedSearch(result) || result?.stopped && result.termination) return result!
+    return stoppedSearch({...result, proven: false, checked: false, stuck: 'unknown'}, e.termination)
+  }
+}
 export function proveRule(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], opts: ProveOptions = {}): Verdict {
+  return watchdogVerdict(opts.watchdogMs, () => withModelRounds(opts.modelRounds, () => withPublicRule(outermost => {
+    const captureMachine = r.machine, hasCounts = !!Object.keys(captureMachine.counts ?? {}).length
+    const result = workVerdict(opts, plan => withPublicSearchPolicy(hasCounts, () => proveRuleWall(r, laws, plan, captureMachine)))
+    return outermost ? publishProof(result, captureMachine, laws) : result
+  })))
+}
+function proveRuleWall(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], opts: ProveOptions, captureMachine: Machine): Verdict {
   const ms = typeof opts.search === 'object' ? opts.search.ms : undefined
   const run = (): Verdict => {
+    let result: Verdict | undefined
     try {
       checkWall('rule preflight')
-      const out = proveRuleIn(r, laws, opts)
-      checkWall('rule result')
+      const out = result = proveRuleIn(r, laws, opts, captureMachine)
+      if (!completedSearch(out) && !(out.stopped && out.termination)) checkWall('rule result')
       return out
     } catch (e) {
-      if (!(e instanceof WallExpired)) throw e
-      return {proven: false, checked: false, stuck: 'unknown', why: e.message}
+      if (!(e instanceof WallExpired) && !(e instanceof WatchdogExpired)) throw e
+      const out = {...result, proven: false, checked: false, stuck: 'unknown', why: result?.why ?? e.message}
+      return e.termination ? stoppedSearch(out, e.termination) : out
     }
   }
   // One absolute wall for setup, sampling, generation and proof, not a fresh
   // allowance for each phase. Nested callers can only shorten it.
-  return translationVerdict(r, laws, ms === undefined ? run() : withWall(searchWall(ms), run))
+  const result = ms === undefined ? run() : withWall(searchWall(ms), run)
+  return retainFrom(translationVerdict(r, laws, result), [result])
 }
-function proveRuleIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], opts: ProveOptions): Verdict {
-  r = r.withSumsOf(laws)
+// The covering candidates of a law (core/covering.ts), tried as candidate seeds: each a law over sums the rule gains
+// (withSumsOf), one a short run breaks left out, the rest dropped or kept by proveCandidateSeeds, whose kept family the
+// kernel checks with the law. Undefined unless that is a checked proof: the search then goes on as if never asked.
+function tryCovering(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, law: Law, ms: number, originalRule: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj> = r): Verdict | undefined {
+  return withStageWall(countedSearchNow() + ms, () => {
+    const base = r.machine
+    let kinds: Law[] | undefined
+    const declare: DeclareSum = (map, at, plain) => {
+      try {
+        const name = sumOfTerm(map, at, plain)
+        if (!Object.hasOwn(base.sums ?? {}, name)) {
+          const k = kinds ?? (kinds = r.kindLaws())
+          const cand: Machine = {...base, sums: {...base.sums, ...withSumResets(base, sumsIn([], [name]))}}
+          const {goals} = sumMachine(cand, undefined, k)
+          if (goals.length && refusedSumCover(cand, k)) return undefined
+        }
+        return name
+      } catch (e) { if (e instanceof WallExpired || e instanceof WatchdogExpired) throw e; return undefined }
+    }
+    const seeds = coveringSeeds(base, law, declare)
+    if (!seeds.length) return undefined
+    const summed = r.withSumsOf(seeds), machine = summed.machine
+    if (refusedSumCover(machine, withKinds(summed, [law]))) return undefined
+    const alive = seeds.filter(s => !refuteByRuns(summed, [s], [], refuteBudget, originalRule)?.run)
+    if (!alive.length) return undefined
+    let seeded = proveCandidateSeeds(machine, withKinds(summed, [law]), alive)
+    // (the sums alone first; then with the cell facts they lean on, each one a short run breaks left out)
+    if (seeded.status !== 'checked') seeded = proveCandidateSeeds(machine, withKinds(summed, [law]), [...cellSeeds(base, law).filter(s => !refuteByRuns(summed, [s], [], refuteBudget, originalRule)?.run), ...alive], undefined, undefined, {dropUndecided: true})
+    if (seeded.status !== 'checked') return undefined
+    const found = seeded.kept.map(l => ({text: l.name, law: l}))
+    return retainFrom({...verdictOf(seeded.closure), found: {laws: found}, ...withAssumes(found)}, [seeded.closure], {kind: 'inference', original: machine, laws: [law]})
+  }, () => undefined)
+}
+function proveRuleIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], opts: ProveOptions, captureMachine: Machine): Verdict {
+  const originalRule = r
+  r = r.withSumsOf(laws, opts.candidateSeeds?.laws ?? [])
   noting(r, laws)
-  const refuted = refuteByRuns(r, laws)
+  if(opts.candidateSeeds) {
+    if(opts.search === false || opts.from === 'any') throw Error('candidate seeds require reachable-state search')
+    const machine = r.machine, extraCounts = opts.candidateSeeds.counts ?? {}
+    const isCounted = opts.candidateSeeds.kind === 'counted' || Object.keys(machine.counts ?? {}).length > 0 || Object.keys(extraCounts).length > 0
+    const seedCover = refusedSumCover(machine, withKinds(r, [...laws, ...opts.candidateSeeds.laws]))
+    if (seedCover) {
+      opts.candidateSeeds.report?.({status: 'inconclusive', ...(isCounted ? {kind: 'counted' as const} : {}), kept: [], dropped: [], reason: seedCover.why})
+    } else if(isCounted) {
+      const reserved = new Set([...Object.keys(machine.maps ?? {}),...Object.keys(machine.counts ?? {}),...Object.keys(machine.state),...Object.keys(machine.fns ?? {}),...(machine.inputMaps ?? []),...machine.params,...machine.inputs])
+      if(Object.keys(extraCounts).some(n=>reserved.has(n))) throw Error('candidate count declaration must not override the source')
+      const producer = {...machine,counts:{...machine.counts,...extraCounts}}
+      const seeded = proveCountedCandidateSeeds(producer,withKinds(r,laws),opts.candidateSeeds.laws,typeof opts.search === 'object' ? opts.search.ms ?? 60_000 : 60_000)
+      opts.candidateSeeds.report?.({status:seeded.status,kind:'counted',kept:seeded.status === 'checked' ? seeded.kept.map(l=>l.name) : [],
+        dropped:seeded.status === 'checked' ? seeded.dropped.map(l=>({name:l.name,reason:'not retained by counted admission'})) : [],
+        ...(seeded.status === 'inconclusive' ? {reason:seeded.reason} : {})})
+      if(seeded.status === 'checked') return retainCounted({proven:true,checked:true,found:{laws:seeded.closure.laws.map(l=>({text:l.name}))}} as unknown as Verdict,seeded.closure)
+    } else {
+      const seeded = proveCandidateSeeds(machine,withKinds(r,laws),opts.candidateSeeds.laws,opts.candidateSeeds.witnesses,opts.candidateSeeds.ghosts)
+      opts.candidateSeeds.report?.({status:seeded.status,kept:seeded.kept.map(l=>l.name),dropped:seeded.dropped,
+        ...(seeded.status === 'inconclusive' ? {reason:seeded.reason} : {})})
+      if(seeded.status === 'checked') return retainFrom(verdictOf(seeded.closure),[seeded.closure],{kind:'inference',original:machine,laws})
+    }
+  }
+  const refuted = refuteByRuns(r, laws, [], refuteBudget, originalRule)
+  checkWorkEndpoint('refutation result')
   // A state the laws allow whose step breaks one, with no run to it (a wide rule's: what the kernel's step goal would end
   // at), is a counterexample to induction: the laws may still hold, so the search goes on from it, as from the kernel's.
   // (A step law broken so is refused, proveSteps below: it holds from every state the laws allow, reached or not.)
-  if (refuted) return refuted.run ? refutedVerdict(refuted) : searched(r, laws, [], refutedVerdict(refuted), opts)
+  if (refuted?.run) return refutedVerdict(refuted)
+  const coverRefusal = refusedSumCover(r.machine, withKinds(r, laws))
+  if (coverRefusal) return {proven: false, checked: false, goal: coverRefusal.goal, stuck: 'unknown', why: coverRefusal.why}
+  // A narrowly matched candidate gets a bounded attempt before unrestricted
+  // inference. A failed helper proof is not a verdict about the caller's law.
+  const search = typeof opts.search === 'object' ? opts.search : undefined
+  const seedMs = search?.ms ?? 10_000
+  if (opts.search !== false && opts.from !== 'any' && !opts.candidateSeeds && laws.length === 1 &&
+      !captureMachine.history && !Object.keys(captureMachine.sums ?? {}).length && !Object.keys(captureMachine.counts ?? {}).length &&
+      !Object.keys(r.machine.sums ?? {}).length) {
+    const law = laws[0]!
+    if (search?.work === undefined && !completeWorkProfile.enabled && seedMs > 0 && Number.isFinite(seedMs)) {
+      const lockstep = tryLockstepScalars(captureMachine, law, withKinds(r, [law]).slice(0, -1), Math.min(seedMs / 2, 26_000))
+      if (lockstep) return lockstep
+    }
+    if (!Object.keys(captureMachine.fns ?? {}).length && law.forall && law.keys?.length === 1 &&
+        (search?.work !== undefined || seedMs > 0 && Number.isFinite(seedMs))) {
+      const start = countedSearchNow(), prove = () => {
+        const seed = orderedPairSeed(captureMachine, law)
+        if (!seed) return undefined
+        const out = proveLaws(captureMachine, withKinds(r, [seed, law]))
+        if (!out.proven || !out.checked) return undefined
+        const found = [{text: seed.name, law: seed}]
+        return retainFrom({...verdictOf(out), found: {laws: found}, ...withAssumes(found)}, [out], {kind: 'inference', original: captureMachine, laws})
+      }
+      const out = search?.work === undefined
+        ? withStageWall(start + seedMs * (2 / 3), prove, () => undefined)
+        : withStageWork(remainingStageWork(search.work, 2), prove, () => undefined)
+      if (out) return out
+      if (search?.work === undefined && search?.ms === undefined && !completeWorkProfile.enabled)
+        opts = {...opts, search: {...search, ms: Math.max(0, seedMs - (countedSearchNow() - start))}}
+    }
+  }
+  // A law that an aggregate total covers every item (core/covering.ts): the sums that tie the total to the items, as
+  // candidates, within half of the search's time (25 s at most). Kept only as a checked proof of the law.
+  if (opts.search !== false && opts.from !== 'any' && !opts.candidateSeeds && laws.length === 1 && laws[0]!.forall &&
+      search?.work === undefined && !completeWorkProfile.enabled && seedMs > 0 && Number.isFinite(seedMs)) {
+    const covered = tryCovering(r, laws[0]!, Math.min(seedMs / 2, 25_000), originalRule)
+    if (covered) return covered
+  }
+  if (refuted) return searched(r, laws, [], refutedVerdict(refuted), opts, originalRule)
+  if (r === originalRule && !opts.candidateSeeds && opts.from !== 'any' && opts.search !== false &&
+      !completeWorkProfile.enabled && !(typeof opts.search === 'object' && opts.search.work !== undefined) && laws.length === 1) {
+    const ms = typeof opts.search === 'object' ? opts.search.ms ?? 60_000 : 60_000
+    // Rule.machine can allocate fresh write binders on each access. Check and
+    // retain the same public snapshot, not a later alpha-renamed copy.
+    const aggregate = searchAggregate(captureMachine, laws[0]!, () => withKinds(r, laws).slice(0, -1), ms)
+    if (aggregate) return retainAggregate({proven:true,checked:true}, captureMachine, laws[0]!, aggregate.certificate, aggregate.kinds)
+  }
   // A rule with counts: its goals are the counted ones (core/counts.ts searches them; the kernel checks the set).
   if (r.machine.counts && Object.keys(r.machine.counts).length) {
-    const c = searchCounted(r.machine, withKinds(r, laws), typeof opts.search === 'object' ? opts.search.ms ?? 60_000 : 60_000, opts.everystate ? {everystate: opts.everystate} : undefined)
+    let earlyVerdict: Verdict | undefined
+    const c = searchCounted(r.machine, withKinds(r, laws), typeof opts.search === 'object' ? opts.search.ms ?? 60_000 : 60_000, {
+      refuteLaws: laws,
+      acceptViolation: v => {
+        const verified = replayVerifiedRefutation(originalRule, laws, [], v)
+        if (verified) { earlyVerdict = verified; return true }
+        return false
+      },
+      ...(opts.everystate ? {everystate: opts.everystate} : {}),
+    })
+    if (earlyVerdict) return earlyVerdict
     if (c.run) return {proven: false, checked: false, stuck: 'sat', ...(c.goal ? {goal: c.goal} : {}), ...(c.witness ? {witness: c.witness} : {}), run: c.run, ...(c.why ? {why: c.why} : {})}
-    return {proven: c.proven, checked: c.proven, ...(c.why ? {why: c.why} : {}), found: {laws: c.laws.map(l => ({text: l.name}))}} as unknown as Verdict
+    if (c.violation) {
+      const verified = replayVerifiedRefutation(originalRule, laws, [], c.violation)
+      if (verified) return verified
+    }
+    return retainCounted({proven: c.proven, checked: c.proven, ...(c.why ? {why: c.why} : {}), found: {laws: c.laws.map(l => ({text: l.name}))}} as unknown as Verdict, c)
+  }
+  // A quantified existential law's witness search (proveSome/skolemOf) already explores smallOf(m); check the caller's
+  // laws at param size 2 during that same small-instance BFS/walks so broken ∀∃ rules stop early with a replay-verified
+  // trace while intact rules reuse the cached size-2 states in skolemOf at zero extra BFS cost (and multi-var tuple-each
+  // rules avoid paying size-3 interpreter walks before witness search). The machine captured on entry only while it is
+  // still the rule's: the divisors the laws read (mod 2's mod$2) are noted on the rule after that capture.
+  const sm = r === originalRule && declaresDivisors(captureMachine, laws) ? captureMachine : r.machine
+  if (opts.search !== false && opts.from !== 'any' && laws.some(l => l.some?.length && l.forall && !l.witness)) {
+    let earlyVerdict: Verdict | undefined
+    smallOfChecked(sm, {
+      laws,
+      accept: v => {
+        const verified = replayVerifiedRefutation(originalRule, laws, [], v)
+        if (verified) { earlyVerdict = verified; return true }
+        return false
+      },
+    }, undefined, [2])
+    if (earlyVerdict) return earlyVerdict
   }
   // Optional replay-verified finite falsification via everystate where core/bmc.ts refuses (maps, inputMaps, quantified
   // flags, products, or ∀/∃ laws): untrusted, confirms every violation on interpret(m) + watch before refuting.
@@ -2943,7 +3733,7 @@ function proveRuleIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[
   }
   // (with a search budget, the laws as given within it on the wall: a step goal of hundreds of hypotheses has a second
   // each by its own budget, so the search would never start)
-  const ms = typeof opts.search === 'object' ? opts.search.ms : undefined, given = () => (opts.fast ? proveSetFast : proveLaws)(r.machine, withKinds(r, laws)) as ReturnType<typeof proveLaws>
+  const ms = typeof opts.search === 'object' ? opts.search.ms : undefined, given = () => (opts.fast ? proveSetFast : proveLaws)(sm, withKinds(r, laws)) as ReturnType<typeof proveLaws>
   // (a law with "there exists" about every key: half of it, as the plain search over its ghosts takes the law too; one
   // step goal of no_lost_keys' laws as given took 57 s of 60 choosing a witness term)
   // (an eighth where such a law binds several names: proveSome gives a ghost map to one bound name alone)
@@ -2951,40 +3741,89 @@ function proveRuleIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[
   // Quantified witness preflight needs a counted allocation: a slow attempt must
   // not seed different memoized decisions. Other laws keep their existing budget;
   // inference's query rate is not calibrated for their whole-set preflight.
-  const out = ms === undefined ? given() : withWall(performance.now() + ms / share, () =>
-    share === 1 ? given() : counted(inferRates.work, () => withDeadline(clock() + ms / share, given)))
-  const v: Verdict = {...verdictOf(out), ...(out.witnesses && out.proven ? {witnesses: out.witnesses} : {})}
-  return searched(r, laws, [], v, opts)
+  const explicitWork = typeof opts.search === 'object' ? opts.search.work : undefined
+  // Whole-set preflight is only one search strategy. In work mode reserve a
+  // deterministic eighth for it, rather than starving inference at the root.
+  const preflight = explicitWork === undefined ? undefined : remainingStageWork(explicitWork, 8)
+  const out = preflight !== undefined ? withStageWork(preflight, given, () => undefined) : ms === undefined ? given() : withStageWall(countedSearchNow() + ms / share, () =>
+    share === 1 ? given() : counted(inferRates.work, () => withStageDeadline(clock() + ms / share, given, () => undefined)), () => undefined)
+  const v: Verdict = out ? {...verdictOf(out), ...(out.witnesses && out.proven ? {witnesses: out.witnesses} : {})}
+    : {proven: false, checked: false, stuck: 'unknown'}
+  if (out) retainFrom(v, [out])
+  return searched(r, laws, [], v, opts, originalRule, sm)
 }
 export function proveSteps(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], stepLaws: StepLaw[], opts: ProveOptions = {}): Verdict {
+  return watchdogVerdict(opts.watchdogMs, () => workVerdict(opts, plan => proveStepsWall(r, laws, stepLaws, plan)))
+}
+function proveStepsWall(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], stepLaws: StepLaw[], opts: ProveOptions): Verdict {
   const ms = typeof opts.search === 'object' ? opts.search.ms : undefined
   // From any state, the caller's budget includes preflight runs and all initial
   // goals, not a fresh budget per goal. Keep reachable-state search unchanged.
   const run = (): Verdict => {
     try { return proveStepsIn(r, laws, stepLaws, opts) }
     catch (e) {
-      if (!(e instanceof WallExpired)) throw e
-      return {proven: false, checked: false, stuck: 'unknown', why: e.message}
+      if (!(e instanceof WallExpired) && !(e instanceof WatchdogExpired)) throw e
+      const out = {proven: false, checked: false, stuck: 'unknown', why: e.message}
+      return e.termination ? stoppedSearch(out, e.termination) : out
     }
   }
   const verdict = opts.from !== 'any' || ms === undefined ? run()
-    : withWall(performance.now() + ms, run)
-  return translationVerdict(r, [...laws, ...stepLaws], verdict)
+    : withWall(countedSearchNow() + ms, run)
+  const translated = translationVerdict(r, [...laws, ...stepLaws], verdict)
+  return publishStepProof(translated, verdict)
 }
 function proveStepsIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], stepLaws: StepLaw[], opts: ProveOptions): Verdict {
+  const originalRule = r
   r = r.withSumsOf(laws, stepLaws)
   noting(r, laws, stepLaws)
-  const refuted = refuteByRuns(r, laws, stepLaws)
+  const refuted = refuteByRuns(r, laws, stepLaws, refuteBudget, originalRule)
+  checkWorkEndpoint('refutation result')
   // (a step law broken from a state the laws allow, with no run to it: the laws may need an invariant there, or the run
   // be further than these runs go; the search goes on from it, as from the kernel's)
-  if (refuted) return refuted.run ? refutedVerdict(refuted) : searched(r, laws, stepLaws, refutedVerdict(refuted), opts)
-  if (opts.everystate && opts.from !== 'any' && !bmcFits(r.machine, laws)) {
+  if (refuted?.run) return refutedVerdict(refuted)
+  if (!refuted && opts.everystate && opts.from !== 'any' && !bmcFits(r.machine, laws)) {
     const ev = falsifyMachineWithEverystate(r, laws, opts.everystate, {stepLaws})
     if (ev) return refutedVerdict({goal: `${ev.law} @step (a run of ${ev.depth} steps from the start)`, witness: ev.witness, run: {params: ev.params, trace: ev.trace.map(shownRequest)}})
   }
-  const out = proveStepLaws(r.machine, withKinds(r, laws), stepLaws)
-  const v = verdictOf(out)
-  return searched(r, laws, stepLaws, v, opts)
+  const m = r.machine
+  const coverRefusal = refusedSumCover(m, withKinds(r, laws))
+  if (coverRefusal) return {proven: false, checked: false, goal: coverRefusal.goal, stuck: 'unknown', why: coverRefusal.why}
+  // A bounded search for reachable-state supports. Keep from-any proofs,
+  // explicit work accounting and real counterexample preflight unchanged.
+  const sl = stepLaws.length === 1 ? stepLaws[0] : undefined
+  const search = typeof opts.search === 'object' ? opts.search : undefined
+  const ms = Math.min(55_000, (search?.ms ?? 10_000) * (11 / 12))
+  let fallback = opts
+  const enabled = sl && opts.search !== false && opts.from !== 'any' &&
+    search?.work === undefined && !inBudget() && !completeWorkProfile.enabled && ms > 0 && Number.isFinite(search?.ms ?? 10_000)
+  const trySeeds = (law: StepLaw): Verdict | undefined => {
+    const started = countedSearchNow()
+    const seeded = withStageDeadline(clock() + ms, () => {
+      for (const seeds of stepSeedFamilies(m, law).slice(0, law.forall ? 1 : 2)) {
+        const found = quietly(() => tryStepSeed(m, laws, r.kindLaws(), law, seeds))
+        if (found?.checked.proven && found.checked.checked && found.checked.proof) return {...found,seeds}
+      }
+      return undefined
+    }, () => undefined)
+    if (seeded) {
+      const found = seeded.seeds.map(law => ({law, text: law.name}))
+      return retainStepProof({...verdictOf(seeded.checked), found: {laws: found}, ...withAssumes(found)},
+        {machine: m, family: seeded.family, step: law, report: seeded.checked, ...(seeded.kindProof ? {kindProof: seeded.kindProof} : {})})
+    }
+    const elapsed = Math.max(0, countedSearchNow() - started)
+    if (elapsed >= 1) fallback = {...opts, search:{...search, ms:Math.max(0,(search?.ms ?? 10_000)-elapsed)}}
+    return undefined
+  }
+  // For a one-row law the sparse attempt avoids the large default instance
+  // set entirely. The other shapes only try seeding after a non-inductive step.
+  const sparse = enabled && sl?.forall && !laws.length ? trySeeds(sl) : undefined
+  if (sparse) return sparse
+  const v = refuted ? refutedVerdict(refuted) : verdictOf(proveStepLaws(m, withKinds(r, laws), stepLaws))
+  if (enabled && sl && !sl.forall && v.stuck === 'sat') {
+    const strengthened = trySeeds(sl)
+    if (strengthened) return strengthened
+  }
+  return searched(r, laws, stepLaws, v, fallback, originalRule)
 }
 // The one-step laws as laws the bounded runs read (core/bmc.ts takes laws alone): a ghost per step law, set once a step
 // it is about breaks it (`then` read with each primed name the step's update), and the law that it is never set. Only a
@@ -3007,9 +3846,31 @@ function stepGhosts(m: Machine, stepLaws: StepLaw[]): {machine: Machine, laws: L
 // The search, where the prover alone didn't prove the laws and nothing refuted them: the lemmas first where the rule has
 // recurrences or carried lists (the rule made again with them), then invariants over what it then is. The verdict is the
 // prover's on the laws with what was found; when nothing is found, the prover's own (with why).
-function searched(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], stepLaws: StepLaw[], v: Verdict, opts: ProveOptions): Verdict {
+// A machine captured earlier is still the rule's for these laws when it already declares every divisor they read (the
+// divisors noted on the rule after the capture are its only change here).
+const declaresDivisors = (m: Machine, laws: Law[]): boolean => [...divisorsIn(laws as never)].every(k => !!m.fns?.[modName(k)])
+let searchOriginalRule: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj> | undefined
+let searchCaptureMachine: Machine | undefined
+function searched(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], stepLaws: StepLaw[], v: Verdict, opts: ProveOptions, original: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj> = r, capture?: Machine): Verdict {
+  const prev = searchOriginalRule, prevCap = searchCaptureMachine
+  searchOriginalRule = original
+  searchCaptureMachine = capture
+  try { return searchedIn(r, laws, stepLaws, v, opts) }
+  catch (e) {
+    // Keep the initial SAT/goal/model before the outer catch can replace it.
+    // The exception carries provenance stamped before the clock scope unwinds.
+    if (e instanceof BudgetExpired) { captureWorkContext(e, searchContext(v)); throw e }
+    if ((!(e instanceof WallExpired) && !(e instanceof WatchdogExpired)) || !e.termination) throw e
+    return stoppedSearch(v, e.termination)
+  } finally {
+    searchOriginalRule = prev
+    searchCaptureMachine = prevCap
+  }
+}
+function searchedIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], stepLaws: StepLaw[], v: Verdict, opts: ProveOptions): Verdict {
+  const original = searchOriginalRule ?? r
   const any = opts.from === 'any'
-  if ((v.proven && v.checked) || v.run || v.stuck === 'sat' && (any || !/@step|@\d+ steps/.test(v.goal ?? ''))) return v
+  if ((v.proven && v.checked) || v.run || v.acceleratedRun?.checked || v.stuck === 'sat' && (any || !/@step|@\d+ steps/.test(v.goal ?? ''))) return v
   if (opts.search === false) {
     if (opts.everystate && !any) {
       const ev = falsifyMachineWithEverystate(r, laws, opts.everystate, {stepLaws})
@@ -3020,19 +3881,25 @@ function searched(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], 
   // The deeper runs; then runs over small values (keys that meet, small params), whose requests meet their
   // assumption's equalities and clocks, or near the counterexample the verdict ends at.
   // (the three within the search's budget again, on the wall: past it they stop, and the search starts as it would)
-  const ms = typeof opts.search === 'object' && opts.search.ms !== undefined ? opts.search.ms : 10_000, runsUntil = performance.now() + ms
+  const explicitWork = typeof opts.search === 'object' ? opts.search.work : undefined
+  const ms = explicitWork === undefined ? (typeof opts.search === 'object' && opts.search.ms !== undefined ? opts.search.ms : 10_000) : Infinity, runsUntil = explicitWork === undefined ? countedSearchNow() + ms : Infinity
   for (const b of [deeperBudget, {...deeperBudget, bound: 1, seed: 31, states: false}, {...deeperBudget, trials: 1200, seed: 41, states: false, mixed: true, ...(v.witness ? {near: v.witness} : {})}]) {
-    const deeper = refuteByRuns(r, laws, stepLaws, {...b, until: runsUntil})
+    const deeper = refuteByRuns(r, laws, stepLaws, {...b, until: runsUntil}, original)
     if (deeper?.run) return refutedVerdict(deeper)
   }
   // (then, for a law of steps or one that divides by an hour or more (a clock's days), near it with its other values,
   // where it holds some past the small ones: a time the state keeps is one an earlier request gave)
   const m0 = r.machine, clocked = stepLaws.length > 0 || [...divisorsIn(laws.map(l => l.holds))].some(k => k >= 3600)
   const pool = clocked ? [...new Set(Object.entries(v.witness ?? {}).filter(([k, x]) => !m0.inputs.includes(k) && !m0.params.includes(k) && x > deeperBudget.bound).map(([, x]) => x))] : []
-  if (pool.length) { const deeper = refuteByRuns(r, laws, stepLaws, {...deeperBudget, trials: 300, seed: 43, states: false, mixed: true, near: v.witness, pool, until: runsUntil}); if (deeper?.run) return refutedVerdict(deeper) }
-  const until = clock() + (typeof opts.search === 'object' && opts.search.ms !== undefined ? opts.search.ms : 10_000)
-  // (the search's end on the wall too: kernel/prove.ts's withWall, past which every goal is unknown)
-  return withWall(performance.now() + Math.max(0, until - clock()), () => searchedUntil(r, laws, stepLaws, v, opts, until))
+  if (pool.length) { const deeper = refuteByRuns(r, laws, stepLaws, {...deeperBudget, trials: 300, seed: 43, states: false, mixed: true, near: v.witness, pool, until: runsUntil}, original); if (deeper?.run) return refutedVerdict(deeper) }
+  const until = explicitWork === undefined ? clock() + (typeof opts.search === 'object' && opts.search.ms !== undefined ? opts.search.ms : 10_000) : Infinity
+  // Work uses only its ledger; legacy stages retain their captured real/count endpoint.
+  if (explicitWork !== undefined) return searchedUntil(r, laws, stepLaws, v, opts, until)
+  return withStageWall(countedSearchNow() + Math.max(0, until - clock()), () => {
+    const out = searchedUntil(r, laws, stepLaws, v, opts, until)
+    if (!completedSearch(out)) checkWall('search result')
+    return out
+  }, () => stoppedSearch(v, {kind: 'work-exhausted', phase: 'search stage', scope: 'stage'}))
 }
 // Two machines alike up to the names of the keys their quantified flags and writes at every key bind (the rule builds
 // fresh ones each time it is read): each bound name by its place of first binding.
@@ -3045,7 +3912,7 @@ const sameMachine = (a: Machine, b: Machine): boolean => {
   return canon(a) === canon(b)
 }
 function searchedUntil(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], stepLaws: StepLaw[], v: Verdict, opts: ProveOptions, until: number): Verdict {
-  const any = opts.from === 'any'
+  const any = opts.from === 'any', explicitWork = typeof opts.search === 'object' ? opts.search.work : undefined
   // Bounded runs (core/bmc.ts): a law broken k steps from the start, a model of the kernel's k-step goal, the run taken
   // by the interpreter. The shallow depths first, within a fortieth of the search's budget (at most 250 ms, counted in
   // the cost model's work: kernel/prove.ts's `counted` with `full`); the deeper ones only where the invariant search
@@ -3056,7 +3923,7 @@ function searchedUntil(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: La
   const ghosted = stepGhosts(r.machine, stepLaws)
   // (with the step laws' ghosts, a wall stop too, at the budget: their goals cost the cost model more than its clock
   // counts, a wide rule's past twice its wall time; and the last runs always, the search's tail on the wall too)
-  const bounded = (ms: number, from: number, wall = !!ghosted) => counted(fullRate, () => findBoundedRun(ghosted?.machine ?? r.machine, [...laws, ...(ghosted?.laws ?? [])], {ms, from, steps: true, ...(wall ? {wall: performance.now() + ms} : {}), progress: k => { reached = k }}), true)
+  const bounded = (ms: number, from: number, wall = !!ghosted) => counted(fullRate, () => withStageAllowance(ms, () => findBoundedRun(ghosted?.machine ?? r.machine, [...laws, ...(ghosted?.laws ?? [])], {ms, from, steps: true, ...(wall ? {wall: countedSearchNow() + ms} : {}), progress: k => { reached = k }}), () => undefined), true)
   const refutedBy = (b: NonNullable<ReturnType<typeof bounded>>): Verdict => refutedVerdict({goal: `${b.law} @step (a run of ${b.depth} steps from the start)`, witness: b.witness, run: {params: b.params, trace: b.trace.map(shownRequest)}})
   const shallow = bounded(Math.min(250, total / 40), 1)
   if (shallow) return refutedBy(shallow)
@@ -3068,34 +3935,74 @@ function searchedUntil(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: La
   // within a twentieth of the budget (at most 500 ms, counted so too).
   if (!any && !stepLaws.length && laws.every(l => !l.forall && !l.keys?.length && !l.some?.length)) {
     const ms = Math.min(500, total / 20), kinds = withKinds(r, []).filter(k => !laws.some(l => l.name === k.name))
-    const kd = counted(fullRate, () => proveKInduction(r.machine, kinds, conjunction(laws), {ms}), true)
-    if (kd.proven && kd.checked) return {proven: true, checked: true, k: kd.k!, assumes: {states: 'reachable', laws: []}}
+    const kd = counted(fullRate, () => withStageAllowance(ms, () => proveKInduction(r.machine, kinds, conjunction(laws), {ms}), () => undefined), true)
+    if (kd?.proven && kd.checked) return {proven: true, checked: true, k: kd.k!, assumes: {states: 'reachable', laws: []}}
+  }
+  // A compressed repeat is untrusted until the unchanged kernel proves its
+  // admitted affine steps and exact replay checks the original failed law.
+  // Translated source requires its own native replay; a model repeat is not it.
+  if (!any && !stepLaws.length && !isSourceBound(r, laws) && !stepWorkProfile.enabled && !inBudget() &&
+      laws.every(l => !l.forall && !l.keys?.length && !l.some?.length) && total > 1_000) {
+    const ms = Math.min(1_500, total / 12), machine = r.machine
+    const acc = counted(fullRate, () => withStageAllowance(ms, () => findAcceleratedRefutation(machine, laws, {
+      ms,
+      wall: performance.now() + ms,
+      shownRequest,
+      randomParams: (rand, bound) => r.randomParams(rand, bound),
+      randomInput: (rand, bound, ps) => r.randomInput(rand, bound, ps),
+    }), () => undefined), true)
+    if (acc?.checked && checkAcceleratedRun(machine, laws, acc))
+      return {proven: false, checked: false, goal: `${acc.law} @accelerated (${formatAcceleratedSummary(acc)})`, stuck: 'sat', witness: acc.witness, acceleratedRun: acc}
   }
   let rule = r, lemmas: Found['lemmas']
   const {fns, lists} = r.parts
   if (lists.length || fns.some(([, d]) => recurOf(d))) {
-    const d = withDeadline(until, () => discover(r, laws, stepLaws, v))
-    if (d.verdict.proven && d.verdict.checked) return {...d.verdict, found: {lemmas: d.found}}
-    if (Object.keys(d.found).length) (rule = d.rule, lemmas = d.found)
+    const d = withStageDeadline(until, () => discover(r, laws, stepLaws, v), () => undefined)
+    if (d?.verdict.proven && d.verdict.checked) return retainFrom({...d.verdict, found: {lemmas: d.found}}, [d.verdict])
+    if (d && Object.keys(d.found).length) (rule = d.rule, lemmas = d.found)
   }
   // Functions known by their facts alone (not a recurrence): lemmas about them, fitted to their values and proven from
   // the facts as cyclic claims, the laws proven with them as facts.
   if ((typeof opts.search !== 'object' || opts.search.cycles !== false) && fns.some(([, d]) => !recurOf(d)) && rule.machine.facts?.length && until - clock() > 500) {
-    const c = withDeadline(until, () => cycleLemmas(rule.machine, withKinds(rule, laws), stepLaws, {ms: (until - clock()) / 2}))
-    if (c.proven && c.checked) return {proven: true, checked: true, found: {...(lemmas ? {lemmas} : {}), facts: c.found.map(f => f.text)}}
+    const c = withStageDeadline(until, () => cycleLemmas(rule.machine, withKinds(rule, laws), stepLaws, {ms: (until - clock()) / 2}), () => undefined)
+    if (c?.proven && c.checked) return {proven: true, checked: true, found: {...(lemmas ? {lemmas} : {}), facts: c.found.map(f => f.text)}}
   }
   // Laws about the ids a counter hands out (core/fresh.ts), within a tenth of what is left: the laws with them, then
   // the invariant search with them given.
   // (each found invariant proven from init: none where the step laws hold from any state)
   if (any) return {...v, why: [v.why, 'no invariant searched for: {from: \'any\'}'].filter(Boolean).join('; ')}
+  // Unguarded per-key multi-map accounting seeds (core/unguard-seeds.ts): lift guard-decoupled
+  // conjuncts from latched ∀-laws, sample-filter, and check with the ordinary kernel.
+  if (!stepLaws.length && !laws.some(l => l.some?.length) && Object.keys(rule.machine.maps ?? {}).length && (explicitWork !== undefined || until - clock() - tail >= 500)) {
+    const fm = !lemmas && rule === r && searchCaptureMachine ? searchCaptureMachine : rule.machine
+    const raw = laws.flatMap(l => proposeUnguardedSeeds(fm, l))
+    if (raw.length) {
+      const draws = {params: (rand: Rand, bound: number) => rule.randomParams(rand, bound), input: (rand: Rand, bound: number, ps: Record<string, number>) => rule.randomInput(rand, bound, ps)}
+      const cands = filterUnguardedSeeds(fm, raw, draws)
+      const kinds = rule.kindLaws()
+      for (const h of cands) {
+        const rem = until - clock() - tail
+        if (explicitWork === undefined && rem < 500) break
+        const share = Math.min(12_000, rem / 3)
+        const allLaws = [...kinds, h, ...laws]
+        const out = explicitWork === undefined
+          ? counted(fullRate, () => withStageDeadline(clock() + share, () => proveLaws(fm, allLaws), () => undefined), true)
+          : withStageWork(remainingStageWork(explicitWork, 4), () => proveLaws(fm, allLaws), () => undefined)
+        if (out?.proven && out.checked) {
+          const found = [{law: h, text: h.name}]
+          return retainFrom({proven: true, checked: true, found: {laws: found, ...(lemmas ? {lemmas} : {})}, assumes: reachableBy(found)}, [out], {kind: 'inference', original: fm, laws})
+        }
+      }
+    }
+  }
   let fresh: FreshLaw[] = []
   if (Object.keys(rule.machine.maps ?? {}).length && until - clock() - tail > 1000) {
     const fm = rule.machine, share = (until - clock() - tail) / 10
-    fresh = withDeadline(clock() + share, () => freshLaws(fm, rule.kindLaws(), {params: (rand, bound) => rule.randomParams(rand, bound), input: (rand, bound, ps) => rule.randomInput(rand, bound, ps)}, {ms: share}))
+    fresh = withStageDeadline(clock() + share, () => freshLaws(fm, rule.kindLaws(), {params: (rand, bound) => rule.randomParams(rand, bound), input: (rand, bound, ps) => rule.randomInput(rand, bound, ps)}, {ms: share}), () => [])
     if (fresh.length) {
       // (counted, as the laws' own search: the same verdict on any machine)
-      const given = [...withKinds(rule, laws), ...fresh.map(f => f.law)], out = counted(fullRate, () => withDeadline(clock() + share, () => (stepLaws.length ? proveStepLaws(fm, given, stepLaws) : proveLaws(fm, given))), true)
-      if (out.proven && out.checked) return {proven: true, checked: true, found: {laws: fresh, ...(lemmas ? {lemmas} : {})}, assumes: reachableBy(fresh)}
+      const given = [...withKinds(rule, laws), ...fresh.map(f => f.law)], out = counted(fullRate, () => withStageDeadline(clock() + share, () => (stepLaws.length ? proveStepLaws(fm, given, stepLaws) : proveLaws(fm, given)), () => undefined), true)
+      if (out?.proven && out.checked) return retainFrom({proven: true, checked: true, found: {laws: fresh, ...(lemmas ? {lemmas} : {})}, assumes: reachableBy(fresh)}, [out])
     }
   }
   let ms = until - clock() - tail
@@ -3103,17 +4010,32 @@ function searchedUntil(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: La
   // (a law with "there exists" about no key: its ghost chosen with the engine's cubes kept, within half of it)
   if (!stepLaws.length && laws.some(l => l.some?.length) && laws.every(l => !l.some?.length || !l.forall)) {
     let c: Verdict | undefined
-    try { c = withWall(performance.now() + ms / 2, () => withDeadline(clock() + ms / 2, () => someCone(rule, laws, ms / 2))) } catch (e) { if (knobs.GDP_EXISTS_LOG === '1') console.error(`exists: cone failed: ${String((e as Error).stack ?? e).slice(0, 600)}`) }
-    if (c) return {...c, found: {...c.found, ...(lemmas ? {lemmas} : {})}}
+    try { c = withStageWall(countedSearchNow() + ms / 2, () => withStageDeadline(clock() + ms / 2, () => someCone(rule, laws, ms / 2), () => undefined), () => undefined) } catch (e) { if (e instanceof BudgetExpired) throw e; if (knobs.GDP_EXISTS_LOG === '1') console.error(`exists: cone failed: ${String((e as Error).stack ?? e).slice(0, 600)}`) }
+    if (c) return retainFrom({...c, found: {...c.found, ...(lemmas ? {lemmas} : {})}}, [c])
     if ((ms = until - clock() - tail) < 500) return v
   }
   // (the search's own wall ends where the tail begins: the last bounded runs keep it)
-  const tailAt = () => performance.now() + Math.max(0, until - tail - clock())
+  const tailAt = () => countedSearchNow() + Math.max(0, until - tail - clock())
   // (a law about every key with "there exists": the search over its plain form, the value at its ghost map's cell, the
   // ghosts' own laws beside it, on the rule with the ghosts (exists.ts's skolemOf), its verdict `back`'s; no join, whose
   // convex forms can't state a cell read at a key a ghost holds: the engine alone (the join's first whole-set query on
   // db_ae's plain laws took 234 counted s, past the budget, before the engine)
-  const sk = !stepLaws.length && laws.some(l => l.some?.length && l.forall) ? skolemOf(rule.machine, laws) : undefined
+  const skM = !lemmas && rule === r && searchCaptureMachine && declaresDivisors(searchCaptureMachine, laws) ? searchCaptureMachine : rule.machine
+  if (!stepLaws.length && laws.some(l => l.some?.length && l.forall && !l.witness)) {
+    let earlyVerdict: Verdict | undefined
+    if (laws.some(l => l.some?.length === 1 && l.forall && !l.witness)) {
+      smallOfChecked(skM, {
+        laws,
+        accept: cand => {
+          const verified = replayVerifiedRefutation(searchOriginalRule ?? r, laws, [], cand)
+          if (verified) { earlyVerdict = verified; return true }
+          return false
+        },
+      })
+      if (earlyVerdict) return earlyVerdict
+    }
+  }
+  const sk = !stepLaws.length && laws.some(l => l.some?.length && l.forall) ? skolemOf(skM, laws) : undefined
   const target = sk ? rule.withGhosts(sk.ghost) : rule, sought = sk?.laws ?? laws
   // (the set the search proved, as it proved it, over the rule with the ghosts (its goals settled again where they stand),
   // the ghosts checked to be the original's (kernel.ts's ghostedOk): each law with "there exists" holds, its value at its
@@ -3131,11 +4053,11 @@ function searchedUntil(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: La
     if (knobs.GDP_EXISTS_LOG === '1') console.error(`exists: back: plain ${plain ? `${plain.proven} ${plain.checked}` : 'none'}, machine ${sameMachine(over.machine, ghostedMachine(G))}`)
     if (plain?.proven && plain.checked && sameMachine(over.machine, ghostedMachine(G))
       && laws.filter(l => l.some?.length).every(l => { const q = sk.plains[l.name]; return !!q && ls.includes(q.plain) && someOfGhostsOk(G, l, q.plain, q.sub) }))
-      return {proven: true, checked: true, witnesses: sk.witnesses}
+      return retainFrom({proven: true, checked: true, witnesses: sk.witnesses}, [plain], {kind: 'skolem', original: G.orig, laws, G, plains: sk.plains, family: ls})
     // (proveSome over the original: the found laws that read no ghost map)
     const own = found.filter(f => Object.keys(sk.maps).every(mp => !JSON.stringify(f.law.holds).includes(`"map":${JSON.stringify(mp)}`)))
     const out = proveSome(rule.machine, [...withKinds(rule, laws), ...fresh.map(f => f.law), ...own.map(f => f.law)], {mapMs: Math.max(5_000, (until - clock()) / 2)})
-    return {...verdictOf(out), ...(out.witnesses && out.proven ? {witnesses: out.witnesses} : {})}
+    return retainFrom({...verdictOf(out), ...(out.witnesses && out.proven ? {witnesses: out.witnesses} : {})}, [out])
   }
   // (the plain law's candidate supports, exists.ts's ghostSupports: Houdini within half of what is left, each with the
   // rest assumed, the failing dropped, until none fails; then the set through `back`, the ∃ verdict as the search's)
@@ -3153,13 +4075,13 @@ function searchedUntil(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: La
         // tuple supports. Nested counted searches retain their existing clock.
         return counted(fullRate, () => {
           const end = clock() + budget
-          if (!native) return !withDeadline(end, () => proveLaw(tm, ls, ls.indexOf(c))).proven
+          if (!native) return !withStageDeadline(end, () => proveLaw(tm, ls, ls.indexOf(c)), () => undefined)?.proven
           // Try local provenance before instantiating every witness. All three
           // attempts share the same existing support-query allocation.
-          if (round === 0 && withDeadline(Math.min(end, clock() + 500), () => proveSetFast(tm, [c])).proven) return false
+          if (round === 0 && withStageDeadline(Math.min(end, clock() + 500), () => proveSetFast(tm, [c]), () => undefined)?.proven) return false
           const local = witnessSupport(tm, helpers, c, Object.keys(sk.maps))
-          if (withDeadline(Math.min(end, clock() + 1_000), () => proveLaw(tm, local, local.indexOf(c))).proven) return false
-          return !withDeadline(end, () => proveLaw(tm, ls, ls.indexOf(c))).proven
+          if (withStageDeadline(Math.min(end, clock() + 1_000), () => proveLaw(tm, local, local.indexOf(c)), () => undefined)?.proven) return false
+          return !withStageDeadline(end, () => proveLaw(tm, ls, ls.indexOf(c)), () => undefined)?.proven
         }, true)
       })
       if (clock() >= hUntil) break
@@ -3167,35 +4089,46 @@ function searchedUntil(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: La
       if (!drop.length) {
         for (const l of native ? sought : []) {
           const local = witnessSupport(tm, ls, l)
-          if (local.length < ls.length) withDeadline(Math.min(hUntil, clock() + 3_000), () => proveLaw(tm, local, local.indexOf(l)))
+          if (local.length < ls.length) withStageDeadline(Math.min(hUntil, clock() + 3_000), () => proveLaw(tm, local, local.indexOf(l)), () => undefined)
         }
         const b = back(target, keep.map(law => ({law})), native)
         if (knobs.GDP_EXISTS_LOG === '1') console.error(`exists: ghost supports set: ${b.proven ? 'proven' : `${b.goal} ${b.stuck} ${b.why ?? ''}`}`)
-        if (b.proven && b.checked) { const found = keep.map(law => ({law, text: law.name})); return {...b, proven: true, checked: true, found: {laws: [...fresh, ...found], ...(lemmas ? {lemmas} : {})}, ...withAssumes([...fresh, ...found])} }
+        if (b.proven && b.checked) { const found = keep.map(law => ({law, text: law.name})); return retainFrom({...b, proven: true, checked: true, found: {laws: [...fresh, ...found], ...(lemmas ? {lemmas} : {})}, ...withAssumes([...fresh, ...found])}, [b]) }
         break
       }
       keep = keep.filter(c => !drop.includes(c))
     }
   }
-  const inf = withWall(tailAt(), () => inferLaws(target, [...fresh.map(f => f.law), ...sought], stepLaws, {ms, ...((rule === r && !fresh.length) || sk ? {first: v} : {}), ...(sk ? {join: 0} : {}), ...(opts.everystate ? {everystate: opts.everystate} : {})}))
-  if (!(inf.proven && inf.checked)) {
+  let searchStop: SearchTermination | undefined
+  const stageStopped = (): undefined => { searchStop = {kind: 'work-exhausted', phase: 'invariant search', scope: 'stage'}; return undefined }
+  const original = searchOriginalRule ?? r
+  const inferenceBudget = explicitWork === undefined ? {ms} : {work: explicitWork}
+  const refuteOpts = !sk ? {refuteLaws: laws, refute: (cand: {law: Law, params: Record<string, number>, state: State, before?: State, trace: Request[]}) => replayVerifiedRefutation(original, laws, stepLaws, cand)} : {}
+  const infer = () => inferLaws(target, [...fresh.map(f => f.law), ...sought], stepLaws, {...inferenceBudget, ...refuteOpts, ...((rule === r && !fresh.length) || sk ? {first: v} : {}), ...(sk ? {join: 0} : {}), ...(opts.everystate ? {everystate: opts.everystate} : {})})
+  const inf = explicitWork === undefined ? withStageWall(tailAt(), infer, stageStopped) : infer()
+  if (inf?.run) return inf
+  if (!(inf?.proven && inf.checked)) {
     // The sum of each map the step writes (withMapSums): the search again over the rule with them, within half of what
     // is left (at most 20 s), where a law of cells against a total needs one (no ERC20 balance past the supply).
     const summed = target.withMapSums()
     if (summed && until - clock() - tail > 1000) {
-      const inf2 = withWall(tailAt(), () => inferLaws(summed, [...fresh.map(f => f.law), ...sought], stepLaws, {ms: Math.min(20_000, (until - clock() - tail) / 2), ...(opts.everystate ? {everystate: opts.everystate} : {})}))
-      if (inf2.proven && inf2.checked) { const {found, stats: _s2, ...verdict} = inf2; void _s2; const b = back(summed, found); if (!sk || (b.proven && b.checked)) return {...(sk ? {} : verdict), ...b, proven: true, checked: true, found: {laws: [...fresh, ...found], ...(lemmas ? {lemmas} : {})}, ...withAssumes([...fresh, ...found])} }
+      const infer2 = () => inferLaws(summed, [...fresh.map(f => f.law), ...sought], stepLaws, {...(explicitWork === undefined ? {ms: Math.min(20_000, (until - clock() - tail) / 2)} : {work: explicitWork}), ...refuteOpts, ...(opts.everystate ? {everystate: opts.everystate} : {})})
+      const inf2 = explicitWork === undefined ? withStageWall(tailAt(), infer2, stageStopped) : infer2()
+      if (inf2?.run) return inf2
+      searchStop = inf2?.termination ?? searchStop
+      if (inf2?.proven && inf2.checked) { const {found, stats: _s2, ...verdict} = inf2; void _s2; const b = back(summed, found); if (!sk || (b.proven && b.checked)) return retainFrom({...(sk ? {} : verdict), ...b, proven: true, checked: true, found: {laws: [...fresh, ...found], ...(lemmas ? {lemmas} : {})}, ...withAssumes([...fresh, ...found])}, sk ? [inf2, b] : [inf2]) }
     }
     // (a step law's ghost: at most 10 s of it, as its goals cost more than the laws')
     const deep = bounded(Math.max(0, Math.min(until - clock(), ghosted && !laws.length ? 10_000 : Infinity)), Math.max(1, reached), true)
     if (deep) return refutedBy(deep)
-    return {...v, why: [v.why, `the search found nothing that proves it in ${Math.round(inf.stats.ms)} ms`].filter(Boolean).join('; ')}
+    const termination = inf?.termination ?? searchStop
+    return termination ? stoppedSearch(v, termination) : {...v, why: [v.why, inf ? `the search found nothing that proves it in ${Math.round(inf.stats.ms)} ms` : 'the search reached its stage deadline'].filter(Boolean).join('; ')}
   }
   const {found, stats: _stats, ...verdict} = inf
   void _stats
   const b = back(target, found)
   if (sk && !(b.proven && b.checked)) return {...v, ...b, why: [v.why, 'the set found over the ghost maps is not proven with the laws as stated'].filter(Boolean).join('; ')}
-  return {...(sk ? {proven: true, checked: true} : verdict), ...b, found: {laws: [...fresh, ...found], ...(lemmas ? {lemmas} : {})}, ...withAssumes([...fresh, ...found])}
+  return retainFrom({...(sk ? {proven: true, checked: true} : verdict), ...b, found: {laws: [...fresh, ...found], ...(lemmas ? {lemmas} : {})}, ...withAssumes([...fresh, ...found])}, sk ? [inf, b] : [inf])
 }
 // A law with "there exists" about no key, which the join can't take as its goal: its witness core/exists.ts's ghostOf;
 // then core/counts.ts's pipeline: the candidates, the engine's template two keys at the bound value's places, framed by
@@ -3217,13 +4150,13 @@ function someCone(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws0: Law[],
   const set = [...withKinds(r, []), ...candidates(r, m, shapes, shapes, [], ms, until)]
   // (a cube the kernel refuses to state, one past its key rules, is never kept)
   const plain = (law: Law, ls: Law[], ms2: number): Tried<true> => {
-    try { const o = withDeadline(Math.min(until, clock() + ms2), () => proveLaw(m, ls, ls.indexOf(law))); return o.proven ? {proof: true} : {stuck: o.stuck} } catch { return {stuck: ''} }
+    try { const o = withStageDeadline(Math.min(until, clock() + ms2), () => proveLaw(m, ls, ls.indexOf(law)), () => undefined); return o ? o.proven ? {proof: true} : {stuck: o.stuck} : {stuck: 'unknown'} } catch (e) { if (e instanceof BudgetExpired) throw e; return {stuck: ''} }
   }
   const proven = cone(m, set, plain, until), kept = set.filter(c => proven.has(c.name))
   if (knobs.GDP_EXISTS_LOG === '1') console.error(`exists: cone ${kept.length} of ${set.length} kept: ${kept.map(l => l.name).join('; ').slice(0, 2000)}`)
   if (clock() > until) return undefined
   const v = verdictOf(proveSome(m, [...laws, ...kept.filter(c => !laws.some(l => l.name === c.name))]))
-  return v.proven && v.checked ? {...v, found: {laws: kept.map(l => ({law: l, text: l.name}))}, ...withAssumes(kept.map(l => ({text: l.name})))} : undefined
+  return v.proven && v.checked ? retainFrom({...v, found: {laws: kept.map(l => ({law: l, text: l.name}))}, ...withAssumes(kept.map(l => ({text: l.name})))}, [v]) : undefined
 }
 // What a verdict proven with these found laws rests on: the states reachable from init (each found law is proven so).
 const reachableBy = (found: {text: string}[]): Assumes => ({states: 'reachable', laws: found.map(f => f.text)})
@@ -3235,37 +4168,59 @@ export type KeyedLiveness = Liveness & {forall?: string}
 // The rule a keyed liveness is proven on: the rule with its key as one more param (a natural), any other rule as it is.
 export const keyed = <R extends Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>>(r: R, l: KeyedLiveness): R => (l.forall ? r.params({[l.forall]: nat}) as unknown as R : r)
 export function proveLeadsTo(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], l: KeyedLiveness, opts: {ms?: number, everystate?: EverystateHook} = {}): Verdict {
-  return translationVerdict(r, [...laws, l], proveLeadsToIn(r, laws, l, opts))
+  const out = proveLeadsToIn(r, laws, l, opts, !isSourceBound(r, [...laws, l]))
+  return publishLiveProof(translationVerdict(r, [...laws, l], out), out)
 }
-function proveLeadsToIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], l: KeyedLiveness, opts: {ms?: number, everystate?: EverystateHook}): Verdict {
+function proveLeadsToIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], l: KeyedLiveness, opts: {ms?: number, everystate?: EverystateHook}, allowRing: boolean): Verdict {
   r = keyed(r, l).withSumsOf(laws, l)
   noting(r, laws, l)
   if (laws.some(law => law.some?.length)) throw new Error(`${r.machine.name}: a law with "there exists" goes to proveRule or proveSteps; a liveness takes plain laws (the ones its proof printed, Verdict.witnesses)`)
+  const coverRefusal = refusedSumCover(r.machine, withKinds(r, laws))
+  if (coverRefusal) return {proven: false, checked: false, goal: coverRefusal.goal, stuck: 'unknown', why: coverRefusal.why}
   if (Array.isArray(l.rank) && !l.rank.length) {
-    const until = clock() + (opts.ms ?? 10_000), draws = {params: (rand: Rand, bound: number) => r.randomParams(rand, bound), input: (rand: Rand, bound: number, ps: Record<string, number>) => r.randomInput(rand, bound, ps)}
+    const ms = opts.ms ?? 10_000, until = clock() + ms
+    const draws = {params: (rand: Rand, bound: number) => r.randomParams(rand, bound), input: (rand: Rand, bound: number, ps: Record<string, number>) => r.randomInput(rand, bound, ps)}
+    const m = r.machine, ringMs = Math.min(15_000, ms / 4)
     // Fast finite liveness/fairness refutation via everystate-seeded fair ring before rank synthesis:
-    // only refutes when the kernel (`refutedBy`) certifies the ring.
-    if (opts.everystate) {
-      const ring = findRing(r.machine, withKinds(r, laws), l, {...draws, rule: r}, {ms: Math.min(2000, Math.max(200, (until - clock()) / 4)), everystate: opts.everystate})
+    // only refutes when the kernel (`refutedBy`) certifies the ring (and never on source-bound extracted rules).
+    if (opts.everystate && allowRing && !completeWorkProfile.enabled) {
+      const ring = findRing(m, withKinds(r, laws), l, {...draws, rule: r}, {ms: Math.min(2000, Math.max(200, (until - clock()) / 4)), everystate: opts.everystate})
       if (ring?.verdict.refuted) {
         return {
           proven: false,
           checked: false,
           goal: `${l.name} @liveness (refuted by fair lasso)`,
           stuck: 'sat',
+          fairRing: ring.ring,
           run: {params: ring.ring.params, trace: ring.ring.stem.map(shownRequest)},
           why: `refuted by kernel-checked fair ring (${ring.verdict.fair?.join(', ') ?? 'fair'}) seeded by everystate`,
         }
       }
     }
+    // History queries can keep a helpful request disabled indefinitely. Search
+    // for a checked ring within the normal grant; never use a model ring as a
+    // counterexample for extracted source or with unverified function facts.
+    if (m.history && allowRing && !completeWorkProfile.enabled && ringMs > 1000 && Number.isFinite(ms)) {
+      const found = withStageDeadline(clock() + ringMs, () => findRing(m, withKinds(r, laws), l, draws, {ms: ringMs}), () => undefined)
+      if (found?.verdict.refuted) return {proven: false, checked: false, goal: l.name, stuck: 'sat', fairRing: found.ring}
+    }
     // (the laws about the keys a counter hands out or a high-water mark bounds, core/fresh.ts, within a twentieth: given
     // to both searches, each proven again with the rank)
-    const share = (until - clock()) / 20, fresh = Object.keys(r.machine.maps ?? {}).length ? withDeadline(clock() + share, () => freshLaws(r.machine, r.kindLaws(), draws, {ms: share})) : []
+    const share = (until - clock()) / 20, fresh = Object.keys(r.machine.maps ?? {}).length ? withStageDeadline(clock() + share, () => freshLaws(r.machine, r.kindLaws(), draws, {ms: share}), () => []) : []
     laws = [...laws, ...fresh.map(x => x.law)]
-    let f = findLeadsTo(r.machine, withKinds(r, laws), l, {...draws, rule: r}, {ms: until - clock()})
+    const ds = {...draws, rule: r, state: (rand: Rand, bound: number) => Object.assign({}, ...r.kindsOfState().map(([n, kd]) => kd.random(n, rand, bound)))}
+    // Strong fairness admits upward helpful handoffs at a fixed rank. Give guard-distance ranks a bounded first
+    // look: the affine fit can spend the entire grant without finding a truncated distance to a guard bound.
+    const firstMs = Math.min(15_000, (until - clock()) / 4), base = withKinds(r, laws)
+    const early = completeWorkProfile.enabled ? undefined : withStageDeadline(Math.min(until, clock() + firstMs), () => l.fairness === 'strong' ?
+      (firstMs > 1000 ? leadsByTerms(r.machine, base, l, ds, {ms: firstMs, ...(opts.everystate ? {everystate: opts.everystate} : {})}) : undefined) :
+      leadsByWriteSupports(r.machine, base, l, firstMs), () => undefined)
+    let f = early?.proven && early.checked ? early : until > clock() ?
+      findLeadsTo(r.machine, base, l, {...draws, rule: r}, {ms: until - clock()}) :
+      {proven: false, checked: false, why: 'liveness search reached its deadline'}
     // Where the rank fitted to the runs isn't the one: a rank of the rule's own terms (core/live.ts), in the time left.
     if (!(f.proven && f.checked) && until - clock() > 500) {
-      const g = leadsByTerms(r.machine, withKinds(r, laws), l, {...draws, rule: r, state: (rand, bound) => Object.assign({}, ...r.kindsOfState().map(([n, kd]) => kd.random(n, rand, bound)))}, {ms: until - clock(), ...(opts.everystate ? {everystate: opts.everystate} : {})})
+      const g = leadsByTerms(r.machine, withKinds(r, laws), l, ds, {ms: until - clock(), ...(opts.everystate ? {everystate: opts.everystate} : {})})
       if (g.proven && g.checked) f = g
     }
     // The sum of each map the step writes (withMapSums), where neither found a rank: both again over the rule with them,
@@ -3281,24 +4236,28 @@ function proveLeadsToIn(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: L
       }
     }
     const helpers = [...fresh, ...(f.laws ?? []).map((law, i) => ({law, text: f.found?.laws[i] ?? law.name}))]
-    return {proven: f.proven, checked: f.checked, ...(f.proven && f.rank ? {rank: f.rank} : {}), ...(f.goal ? {goal: f.goal, stuck: f.stuck} : {}), ...(f.witness ? {witness: f.witness} : {}), ...(f.why ? {why: f.why} : {}),
-      ...(f.found ? {found: {rank: f.found.rank, ...(helpers.length ? {laws: helpers} : {})}} : {}), ...(f.proven ? withAssumes(helpers) : {})}
+    return retainLiveProof({proven: f.proven, checked: f.checked, ...(f.proven && f.rank ? {rank: f.rank} : {}), ...(f.proven && f.levels ? {levels: f.levels} : {}), ...(f.goal ? {goal: f.goal, stuck: f.stuck} : {}), ...(f.witness ? {witness: f.witness} : {}), ...(f.why ? {why: f.why} : {}),
+      ...(f.found ? {found: {rank: f.found.rank, ...(helpers.length ? {laws: helpers} : {})}} : {}), ...(f.proven ? withAssumes(helpers) : {})}, 'evidence' in f ? f.evidence : undefined)
   }
-  const out = proveLiveness(r.machine, withKinds(r, laws), l)
-  return verdictOf(out)
+  const machine = r.machine, family = withKinds(r, laws), out = proveLiveness(machine, family, l)
+  const liveness = out.levels ? {...l, levels: out.levels} : l
+  return retainLiveProof({...verdictOf(out), ...(out.proven && out.checked && out.levels ? {levels: out.levels} : {})}, {machine, laws: family, liveness, report: out})
 }
 // A leads-to refuted by a fair run that never gets there (core/live.ts's findRing, checked by refutedBy): a stem from
 // the start, then round a ring of sets each request of which the kernel proves allowed and into the next set, fair to
 // each helpful request (taken in the ring, or never allowed in a set). Undefined where none is found within `ms`.
 export function refuteLeadsTo(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, laws: Law[], l: KeyedLiveness, opts: {ms?: number, everystate?: EverystateHook} = {}): ReturnType<typeof findRing> {
-  const k = keyed(r, l)
+  if (isSourceBound(r, [...laws, l]) || completeWorkProfile.enabled) return undefined
+  const k = keyed(r, l).withSumsOf(laws, l)
+  noting(k, laws, l)
+  if (refusedSumCover(k.machine, withKinds(k, laws))) return undefined
   return findRing(k.machine, withKinds(k, laws), l, {params: (rand, bound) => k.randomParams(rand, bound), input: (rand, bound, ps) => k.randomInput(rand, bound, ps), rule: k}, opts)
 }
 // `ms`: the budget (the prover's own per goal, 20 s or a second a hypothesis, where none is given), on the clock the
 // prover reads (the counted one inside a counted search): past it the verdict is unknown.
 export const proveDecision = (d: Decision, opts: {ms?: number} = {}): Verdict => {
   const go = () => (d.steps ? proveSteps(d.steps.rule as never, [], [d.steps.law], {search: false}) : goalsVerdict([d.goal]))
-  return translationVerdict(d.rule, [d.goal], opts.ms === undefined ? go() : withDeadline(clock() + opts.ms, go))
+  return translationVerdict(d.rule, [d.goal], opts.ms === undefined ? go() : withStageDeadline(clock() + opts.ms, go, () => ({proven: false, checked: false, stuck: 'unknown'})))
 }
 // A decision's callbacks against its condition, on random params and requests: `given` and `then` each run with every
 // value known, against what the interpreter evaluates of the decision built from them.
@@ -3330,13 +4289,13 @@ export function crossCheckDecision(d: Decision, opts: {trials?: number, bound?: 
 // usual trees, which are then its input and not checked again); where none is made, the usual trees, checked.
 export const proveLoop = (l: LoopRule<Obj, Obj, Obj>, laws: Law[], opts: {ms?: number} = {}): Verdict => {
   if (l.hasRank) {
-    const t0 = performance.now(), goals = loopObligations(l.loop, laws, l.rankTerms), v = goalsVerdict(goals, !certOn())
+    const t0 = countedSearchNow(), goals = loopObligations(l.loop, laws, l.rankTerms), v = goalsVerdict(goals, !certOn())
     if (!v.proven) return v
-    const c = certLoop(l.loop, laws, l.rankTerms, v.trees!, performance.now() - t0)
+    const c = certLoop(l.loop, laws, l.rankTerms, v.trees!, countedSearchNow() - t0)
     return c && !c.checked && certOn() ? {...v, checked: goals.every(g => check(g, v.trees![g.name]!))} : v
   }
-  const t0 = performance.now(), out = findRank(l.loop, laws, opts)
-  if (out.proven && out.checked && out.rank && out.trees) certLoop(l.loop, [...laws, ...(out.laws ?? [])], out.rank, out.trees, performance.now() - t0)
+  const t0 = countedSearchNow(), out = findRank(l.loop, laws, opts)
+  if (out.proven && out.checked && out.rank && out.trees) certLoop(l.loop, [...laws, ...(out.laws ?? [])], out.rank, out.trees, countedSearchNow() - t0)
   return {proven: out.proven, checked: out.checked, ...(out.trees ? {trees: out.trees} : {}), ...(out.goal ? {goal: out.goal, stuck: out.stuck} : {}), ...(out.witness ? {witness: out.witness} : {}), ...(out.why ? {why: out.why} : {}),
     ...(out.found ? {found: {rank: out.found.rank, ...(out.laws?.length ? {laws: out.laws.map((law, i) => ({law, text: out.found!.laws[i] ?? law.name}))} : {})}} : {})}
 }
@@ -3398,7 +4357,14 @@ export class FoldRule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}
   }
   private side(prefix: string): Record<string, Term> { return Object.fromEntries(this.names().map(n => [n, v(`${prefix}${n}`)])) }
   // A law about the values (and the params): it reads no input.
-  law(name: string, f: (env: P & S) => Cond): Law { return {name, holds: f({...this.env(false), ...this.side('')} as never).c} }
+  law(name: string, f: (env: P & S) => Cond): Law {
+    const out: Law = {name, holds: f({...this.env(false), ...this.side('')} as never).c}
+    const list = ownedFoldLaws.get(this as never) ?? []
+    list.push(out)
+    ownedFoldLaws.set(this as never, list)
+    return out
+  }
+  emit(opts?: import('./emit.ts').EmitFoldOptions): import('./emit.ts').EmitResult { return emitFold(this as never, opts) }
   get fold(): Fold {
     const s = this.spec
     if (!s.leaf || !s.node) throw new Error(`${s.name}: a fold needs a leaf and a node`)
@@ -3464,7 +4430,7 @@ export const fold = (name: string): FoldRule => new FoldRule({name, params: [], 
 export const proveFold = (f: {fold: Fold, lemmas?: Law[]}, laws: Law[]): Verdict => {
   // (by default the certificate a cyclic proof, core/cyclic.ts's certCyclic, the usual trees its input; where none is
   // made, the usual trees checked)
-  const all = [...(f.lemmas ?? []), ...laws], t0 = performance.now(), v = goalsVerdict(foldObligations(f.fold, all), !certOn()), usualMs = performance.now() - t0
+  const all = [...(f.lemmas ?? []), ...laws], t0 = countedSearchNow(), v = goalsVerdict(foldObligations(f.fold, all), !certOn()), usualMs = countedSearchNow() - t0
   if (cyclicOn()) crossCyclic('fold', f.fold.name, v.proven && v.checked, () => { const {facts, specs} = foldNodes(f.fold, all); return proveCyclic(facts, specs) }, usualMs,
     v.trees && (st => translatedProof(() => JSON.stringify(['fold', f.fold, all]), () => foldNodes(f.fold, all, v.trees, st), st)))
   if (certOn() && v.proven) {
@@ -3507,7 +4473,14 @@ export class RoseFold<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}
   private accs(prefix: string): Record<string, Term> { return Object.fromEntries(Object.keys(this.kids.from).map(a => [a, v(`${prefix}kids$${a}`)])) }
   private start(p: Record<string, unknown>): Record<string, Term> { return Object.fromEntries(Object.entries(this.kids.from).map(([a, x]) => [a, typeof x === 'number' ? lit(x) : asTerm(x(p as never))])) }
   // A law about the values and the params, claimed of every node and leaf of the tree.
-  law(name: string, f: (env: P & S) => Cond): Law { return {name, holds: v('kind$').atLeast(1).or(f({...this.env(false), ...this.side('')} as never)).c} }
+  law(name: string, f: (env: P & S) => Cond): Law {
+    const out: Law = {name, holds: v('kind$').atLeast(1).or(f({...this.env(false), ...this.side('')} as never)).c}
+    const list = ownedRoseLaws.get(this as never) ?? []
+    list.push(out)
+    ownedRoseLaws.set(this as never, list)
+    return out
+  }
+  emit(opts?: import('./emit.ts').EmitFoldOptions): import('./emit.ts').EmitResult { return emitFold(this as never, opts) }
   // The children's lemmas (claimed of every glue node), and that kind$ is 0 or 1: proveFold adds them.
   get lemmas(): Law[] {
     const p = this.env(false)
@@ -3593,5 +4566,86 @@ export class RoseFold<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}
   }
 }
 
+export type LoopMeta = {
+  readonly name: string
+  readonly params: readonly [string, Kind<unknown>, KindInfo][]
+  readonly inputs: readonly [string, Kind<unknown>, KindInfo][]
+  readonly state: readonly string[]
+  readonly loop: Loop
+  readonly ownedLaws: readonly Law[]
+}
+
+export function inspectLoopMeta(l: LoopRule<Obj, Obj, Obj>): LoopMeta {
+  const s = l['spec']
+  return {
+    name: s.name,
+    params: s.params.map(([n, k]) => [n, k, inspectKind(k)]),
+    inputs: s.inputs.map(([n, k]) => [n, k, inspectKind(k)]),
+    state: s.state.map(([n]) => n),
+    loop: l.loop,
+    ownedLaws: [...(ownedLoopLaws.get(l) ?? [])],
+  }
+}
+
+export type FoldMeta = {
+  readonly name: string
+  readonly rose: boolean
+  readonly params: readonly [string, Kind<unknown>, KindInfo][]
+  readonly inputs: readonly [string, Kind<unknown>, KindInfo][]
+  readonly outputs: readonly string[]
+  readonly fold: Fold
+  readonly roseStart?: Readonly<Record<string, E>>
+  readonly roseStep?: Readonly<Record<string, E>>
+  readonly roseNode?: Readonly<Record<string, E>>
+  readonly roseLeaf?: Readonly<Record<string, E>>
+  readonly ownedLaws: readonly Law[]
+}
+
+export function inspectFoldMeta(f: FoldRule<Obj, Obj, Obj> | RoseFold<Obj, Obj, Obj, Obj>): FoldMeta {
+  if (f instanceof RoseFold) {
+    const s = f['spec']
+    const params = s.params.map(([n, k]) => [n, k, inspectKind(k)] as [string, Kind<unknown>, KindInfo])
+    const inputs = s.inputs.map(([n, k]) => [n, k, inspectKind(k)] as [string, Kind<unknown>, KindInfo])
+    const pEnv = f['env'](false), env = f['env'](true), names = f['names']()
+    const startMap = f['start'](pEnv)
+    const accNames = Object.keys(f['kids'].from)
+    const accVars = Object.fromEntries(accNames.map(a => [a, v(`$acc_${a}`)]))
+    const kidVars = Object.fromEntries(names.map(n => [n, v(`$kid_${n}`)]))
+    const stepRaw = f['kids'].step(accVars as never, kidVars as never, pEnv as never) as Record<string, TermLike>
+    const nodeRaw = f['nodeOf']!(env as never, accVars as never) as Record<string, TermLike>
+    const leafRaw = s.leaf!(env as never) as Record<string, TermLike>
+    return {
+      name: s.name,
+      rose: true,
+      params,
+      inputs,
+      outputs: names,
+      fold: f.fold,
+      roseStart: Object.fromEntries(Object.entries(startMap).map(([a, t]) => [a, t.e])),
+      roseStep: Object.fromEntries(Object.entries(stepRaw).map(([a, t]) => [a, termOf(t)])),
+      roseNode: Object.fromEntries(Object.entries(nodeRaw).map(([n, t]) => [n, termOf(t)])),
+      roseLeaf: Object.fromEntries(Object.entries(leafRaw).map(([n, t]) => [n, termOf(t)])),
+      ownedLaws: [...(ownedRoseLaws.get(f) ?? [])],
+    }
+  }
+  const s = f['spec']
+  const params = s.params.map(([n, k]) => [n, k, inspectKind(k)] as [string, Kind<unknown>, KindInfo])
+  const inputs = s.inputs.map(([n, k]) => [n, k, inspectKind(k)] as [string, Kind<unknown>, KindInfo])
+  const names = f['names']()
+  return {
+    name: s.name,
+    rose: false,
+    params,
+    inputs,
+    outputs: names,
+    fold: f.fold,
+    ownedLaws: [...(ownedFoldLaws.get(f) ?? [])],
+  }
+}
+
 // Statecharts (core/chart.ts): states nested and in parallel regions, compiled to a rule.
 export {Chart, chart, type StateNode, type Transition} from './chart.ts'
+// Minimal refuting runs (core/minimize.ts): a run that breaks a law, cut down until no single request can go.
+export {minimizeRun, minimizeRunDetailed, type MinimizeOptions, type Minimized, type RunRequest, type RunTrace} from './minimize.ts'
+// Emit standalone zero-dependency TypeScript source from proven rules, functions, rational rules, statecharts, folds and loops.
+export {emitRule, emitFun, emitRatRule, emitChart, emitFold, emitLoop, machineDigest, qMachineDigest, GDP_WIRED_VERSION, type EmitResult, type EmitLawReport, type EmitRuleOptions, type EmitFunOptions, type EmitRatOptions, type EmitChartOptions, type EmitFoldOptions, type EmitLoopOptions, type EmitBundle} from './emit.ts'

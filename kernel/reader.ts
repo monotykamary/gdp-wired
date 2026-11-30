@@ -12,8 +12,13 @@
 // Nothing here is trusted: the rows it gives are the kernel's (the search's tree is checked by kernel.ts at the end,
 // and each leaf's derivation is found again among kernel.ts's rows when the search's refutation is unfolded).
 import type {C, E} from '../core/machine.ts'
+import {completeWorkProfile} from '../core/work-profile.ts'
+import {checkWorkEndpoint} from './prove.ts'
+import {startWork} from '../core/work-admission.ts'
 import {shareTerms} from './share.ts'
-import {type Lin, add, costs, env, k, scale, sub, v} from '../core/solver.ts'
+import {type Lin, costs, env} from '../core/solver.ts'
+import {fundedAdd as add,fundedConstant as k,fundedScale as scale,fundedSub as sub,fundedVariable as v,admittedLinearProduct,everyLinearCell} from '../core/linear-admission.ts'
+import {workConcat,workStrings,workJoin} from '../core/work-collections.ts'
 import {type Goal, atomOf, canon, canonFlip, cellParts, plainMap, columnTerm, factorsOf, isCell, termColumn, tupleAnd} from './kernel.ts'
 
 export type W = ReadonlySet<string>
@@ -40,13 +45,18 @@ const R0: R = {w: none, pos: -1, fin: true}, R1: R = {w: none, pos: -1, fin: fal
 const unfin = (r: R): R => (r.fin ? {w: r.w, pos: r.pos, fin: false} : r)
 const both = (a: R, b: R): R => ({w: join(a.w, b.w), pos: Math.max(a.pos, b.pos), fin: a.fin && b.fin})
 type Kept = {pos: number, stamp: number, node: number}
-type TV = R & Kept & {t: boolean | undefined}
-type LV = R & Kept & {lin: Lin | undefined}
+type TV = R & Kept & {t: boolean | undefined, kid: number}
+type LV = R & Kept & {lin: Lin | undefined, kid: number}
 type FV = Kept & {rows: Row[], fin: boolean}
 export type Row = {lin: Lin, w: W, label: ''}
 
 // The kernel's product of two linear forms (kernel.ts's `times`): each monomial its factors sorted, joined by '*'.
 export function times(a: Lin, b: Lin): Lin | undefined {
+  if(completeWorkProfile.enabled)return admittedLinearProduct(a,b,(p,q)=>{
+    if(p.includes('⟦')||q.includes('⟦'))return undefined
+    const fs=workStrings(workConcat(p==='1'?[]:factorsOf(p),q==='1'?[]:factorsOf(q),'reader product:factors'),'reader product:sort')
+    return fs.length?workJoin(fs,'*','reader product:join'):'1'
+  },'reader product',false)
   const out: Lin[] = []
   for (const [p, cp] of Object.entries(a)) for (const [q, cq] of Object.entries(b)) {
     if (p.includes('⟦') || q.includes('⟦')) return undefined
@@ -57,7 +67,7 @@ export function times(a: Lin, b: Lin): Lin | undefined {
 }
 const one = k(1)
 const namePair = new WeakMap<Lin, [string, string]>()
-const constantLin = (l: Lin) => Object.entries(l).every(([key, c]) => key === '1' || c === 0)
+const constantLin = (l: Lin) => everyLinearCell(l,(key,c)=>key==='1'||c===0,'reader constant branch')
 
 // The last value made from some parts, made again only when a part is a different object: a node's linear forms are
 // then the same objects as the node's before wherever they are equal, so what is remembered per form (canonical texts,
@@ -76,9 +86,10 @@ function same<T>(site: number, owner: object, a: unknown, b: unknown, c: unknown
 export const keepClean = env.GDP_READER_CLEAN !== '0'
 // The key of a part of the live rows (`sync`): a hypothesis' facts (0, its index), a term column's rows (1, the column's
 // name id), a pair of cells' (2, their name ids), a hypothesis' part's facts (3, its index and the part's).
-class Seg { constructor(readonly kind: number, readonly i: number, readonly j = -1) {} }
-type Finding = {key: object}
+class Seg { cached?: Row[]; constructor(readonly kind: number, readonly i: number, readonly j = -1, readonly kid = 0) {} }
+type EdgeSet = number[] | Map<number, number>
 export class Reader {
+  private static readonly emptyLins: Lin[] = []
   private node = 0
   private share = shareTerms()
   private natRows = new Map<string, Row>()
@@ -91,66 +102,119 @@ export class Reader {
   constructor(readonly goal: Goal, readonly trail: Trail) {}
   // A new node: values with an open read are found again, unless nothing they read has changed.
   begin() { this.node++ }
-  // The reads: a value's key (its term, condition, or a hypothesis' facts or open atoms) → the keys of the values that
-  // read it; an atom's name → the keys of the values that read it. A clean key's value stands.
-  private up = new Map<object, Map<object, Finding>>()
-  private byAtom = new Map<string, Map<object, Finding>>()
-  // (each key's latest finding: a read is an edge to a finding, and one to a finding not its key's latest is no read
-  // any more, dropped when a change walks past it)
-  private found = new Map<object, Finding>()
-  private lastUp = new WeakMap<object, Finding>()
-  private clean = new Set<object>()
+  // The reads: each tracked value (term, condition, facts, seg, or open list) gets a dense integer key id (`kid`);
+  // `up[kid]` and `byAtom.get(name)` hold its readers as flat `[readerKid, findingGen, ...]` pairs up to 16 entries
+  // and promote to Map<number, number> past 16. Insertion order and live-edge counts match Map verbatim so touch()
+  // visits the same keys and charges the exact same costs.edges; `clean`, `foundGen`, `lastUpGen`, `keySeg`, and
+  // stamped `touchSeen` replace per-key Sets/Maps without changing which values stay clean.
+  private up: (EdgeSet | undefined)[] = []
+  private byAtom = new Map<string, EdgeSet>()
+  // (each key's latest finding generation: a read is an edge to a generation, and one not matching foundGen[k] is stale)
+  private foundGen: number[] = []
+  private lastUpGen: number[] = []
+  private clean: number[] = []
+  private keySeg: (Seg | undefined)[] = []
+  private touchSeen: number[] = []
+  private touchTodo: number[] = []
+  private touchStamp = 0
   private factKeys: Seg[] = []
-  private openKeys: object[] = []
-  private finding: Finding | undefined
-  private read(key: object) {
-    const f = this.finding
-    if (!f || this.lastUp.get(key) === f) return
-    this.lastUp.set(key, f)
-    let s = this.up.get(key)
-    if (!s) this.up.set(key, (s = new Map()))
-    s.set(f.key, f)
+  private openIds: number[] = []
+  private findingKid = -1
+  private findingGen = 0
+  private findingCur = 0
+  private allocKey(seg?: Seg): number {
+    const kid = this.clean.length
+    this.clean.push(0); this.foundGen.push(0); this.lastUpGen.push(0)
+    this.up.push(undefined); this.keySeg.push(seg); this.touchSeen.push(0)
+    return kid
+  }
+  private newSeg(kind: number, i: number, j = -1): Seg {
+    const kid = this.allocKey()
+    const seg = new Seg(kind, i, j, kid)
+    this.keySeg[kid] = seg
+    return seg
+  }
+  private addEdge(u: EdgeSet | undefined, fk: number, fg: number): EdgeSet {
+    if (!u) return [fk, fg]
+    if (Array.isArray(u)) {
+      const len = u.length
+      for (let i = 0; i < len; i += 2) if (u[i] === fk) { u[i + 1] = fg; return u }
+      if (len < 32) { u.push(fk, fg); return u }
+      const m = new Map<number, number>()
+      for (let i = 0; i < len; i += 2) m.set(u[i]!, u[i + 1]!)
+      m.set(fk, fg)
+      return m
+    }
+    u.set(fk, fg)
+    return u
+  }
+  private readId(kid: number) {
+    const fg = this.findingCur
+    if (!fg || this.lastUpGen[kid] === fg) return
+    this.lastUpGen[kid] = fg
+    const u = this.up[kid], next = this.addEdge(u, this.findingKid, fg)
+    if (next !== u) this.up[kid] = next
   }
   private readAtom(name: string) {
-    const f = this.finding
-    if (!f) return
-    let s = this.byAtom.get(name)
-    if (!s) this.byAtom.set(name, (s = new Map()))
-    s.set(f.key, f)
+    const fg = this.findingCur
+    if (!fg) return
+    const u = this.byAtom.get(name), next = this.addEdge(u, this.findingKid, fg)
+    if (next !== u) this.byAtom.set(name, next)
   }
-  private within<T>(key: object, f: () => T): T {
-    const was = this.finding, now = {key}
-    costs.values++
-    this.found.set(key, now)
-    this.finding = now
-    try { return f() } finally { this.finding = was }
+  private withinId<T>(kid: number, f: () => T): T {
+    if (completeWorkProfile.enabled) startWork('values', 1, 'reader value')
+    const wasKid = this.findingKid, wasCur = this.findingCur, now = ++this.findingGen
+    if (!completeWorkProfile.enabled) costs.values++
+    this.foundGen[kid] = now
+    this.findingKid = kid; this.findingCur = now
+    try { return f() } finally { this.findingKid = wasKid; this.findingCur = wasCur }
   }
   // The trail changed at this atom (decided, or taken back): every value that read it, and every reader of those, all
   // the way up (a value kept as final reads below it values that are not clean).
   touch(name: string) {
-    const todo: object[] = [], seen = new Set<object>(), found = this.found
-    const walk = (edges: Map<object, Finding> | undefined) => {
-      if (edges) { costs.edges += edges.size; for (const [k, f] of edges) { if (found.get(k) === f) todo.push(k); else edges.delete(k) } }
+    const todo = this.touchTodo, seen = this.touchSeen, foundGen = this.foundGen, stamp = ++this.touchStamp
+    todo.length = 0
+    const walk = (edges: EdgeSet | undefined) => {
+      if (!edges) return
+      if (Array.isArray(edges)) {
+        const len = edges.length
+        if (!completeWorkProfile.enabled) costs.edges += len >> 1
+        let w = 0
+        for (let i = 0; i < len; i += 2) {
+          if (completeWorkProfile.enabled) startWork('edges', 1, 'reader dependency')
+          const k = edges[i]!, fg = edges[i + 1]!
+          if (foundGen[k] === fg) { todo.push(k); edges[w++] = k; edges[w++] = fg }
+        }
+        edges.length = w
+      } else {
+        if (!completeWorkProfile.enabled) costs.edges += edges.size
+        for (const [k, fg] of edges) {
+          if (completeWorkProfile.enabled) startWork('edges', 1, 'reader dependency')
+          if (foundGen[k] === fg) todo.push(k); else edges.delete(k)
+        }
+      }
     }
     walk(this.byAtom.get(name))
     while (todo.length) {
-      const key = todo.pop()!
-      if (seen.has(key)) continue
-      seen.add(key)
-      this.clean.delete(key)
-      if (key instanceof Seg && this.syncing) this.dirty.add(key)
-      walk(this.up.get(key))
+      const kid = todo.pop()!
+      if (seen[kid] === stamp) continue
+      seen[kid] = stamp
+      this.clean[kid] = 0
+      const seg = this.keySeg[kid]
+      if (seg && this.syncing) this.dirty.add(seg)
+      walk(this.up[kid])
     }
   }
-  private ok(x: Kept & {fin: boolean}, key: object): boolean {
-    if ((keepClean && this.clean.has(key)) || x.node === this.node) return true
-    if (x.fin && (x.pos < 0 || (x.pos < this.trail.size() && this.trail.stamp(x.pos) === x.stamp))) { this.clean.add(key); return true }
+  private okId(x: Kept & {fin: boolean}, kid: number): boolean {
+    if ((keepClean && this.clean[kid] === 1) || x.node === this.node) return true
+    if (x.fin && (x.pos < 0 || (x.pos < this.trail.size() && this.trail.stamp(x.pos) === x.stamp))) { this.clean[kid] = 1; return true }
     return false
   }
   private units = new Map<string, W>()
   private unit(name: string): W { let w = this.units.get(name); if (!w) this.units.set(name, (w = new Set([name]))); return w }
   // Whether lin <= 0 is decided, and by what.
   dec(lin: Lin): R & {t: boolean | undefined} {
+    if (completeWorkProfile.enabled) checkWorkEndpoint('reader decision')
     let constant = true
     for (const key in lin) if (key !== '1') { constant = false; break }
     if (constant) return {w: none, pos: -1, fin: true, t: (lin['1'] ?? 0) <= 0}
@@ -165,18 +229,24 @@ export class Reader {
     return {t: undefined, w: none, pos: -1, fin: false}
   }
   linear(e: E): LV {
-    e = this.share(e)
-    this.read(e)
-    const had = this.ls.get(e)
-    if (had && this.ok(had, e)) return had
-    return this.within(e, () => this.linear0(e))
+    if (completeWorkProfile.enabled) checkWorkEndpoint('reader expression')
+    let had = this.ls.get(e)
+    if (!had) { e = this.share(e); had = this.ls.get(e) }
+    if (had) {
+      this.readId(had.kid)
+      if (this.okId(had, had.kid)) return had
+      return this.withinId(had.kid, () => this.linear0(e, had.kid))
+    }
+    const kid = this.allocKey()
+    this.readId(kid)
+    return this.withinId(kid, () => this.linear0(e, kid))
   }
-  private linear0(e: E): LV {
+  private linear0(e: E, kid: number): LV {
     let lin: Lin | undefined, r: R = R0
     switch (e.op) {
       case 'var': lin = e.name === '1' || /[*[\],:⟦⟨⟩|]/.test(e.name) ? undefined : same(0, e, 0, 0, 0, () => v(e.name)); break
       case 'const': lin = same(0, e, 0, 0, 0, () => k(e.value)); break
-      case 'mul': { const a = this.linear(e.a); lin = a.lin && same(0, e, a.lin, 0, 0, () => scale(a.lin!, e.k)); r = a; break }
+      case 'mul': { const a = this.linear(e.a); lin = a.lin && Number.isSafeInteger(e.k) ? same(0, e, a.lin, 0, 0, () => scale(a.lin!, e.k)) : undefined; r = a; break }
       case 'prod': { const a = this.linear(e.a), b = this.linear(e.b); lin = a.lin && b.lin && same(0, e, a.lin, b.lin, 0, () => times(a.lin!, b.lin!)); r = both(a, b); break }
       case 'add': { const a = this.linear(e.a), b = this.linear(e.b); lin = a.lin && b.lin && same(0, e, a.lin, b.lin, 0, () => add(a.lin!, b.lin!)); r = both(a, b); break }
       case 'sub': case 'min': case 'max': {
@@ -210,10 +280,13 @@ export class Reader {
       case 'tup': lin = undefined; break
       case 'proj': { const ps = this.tparts(e.a); r = ps.r; lin = !ps.lins ? undefined : e.k === 0 ? ps.lins[0] : ps.lins.length === 2 ? ps.lins[1] : undefined; break }
     }
+    // Match kernel.ts's linearOf: an unsafe intermediate form is no form,
+    // even if later arithmetic would cancel it back into the safe range.
+    if (lin && !everyLinearCell(lin, (_key, coefficient) => Number.isSafeInteger(coefficient), 'reader linear safety')) lin = undefined
     // (an open value's reason is what its decided parts need: only the column's own value is open)
-    const out: LV = {lin, w: r.w, fin: r.fin, pos: r.pos, stamp: r.pos < 0 ? 0 : this.trail.stamp(r.pos), node: this.node}
+    const out: LV = {lin, w: r.w, fin: r.fin, pos: r.pos, stamp: r.pos < 0 ? 0 : this.trail.stamp(r.pos), node: this.node, kid}
     this.ls.set(e, out)
-    this.clean.add(e)
+    this.clean[kid] = 1
     return out
   }
   // kernel.ts's keyParts: a tuple's parts' forms (proj 1 of one its rest, two or more), with their reason.
@@ -240,13 +313,19 @@ export class Reader {
     return {when: atoms.when, unless: atoms.unless, r}
   }
   truth(c: C): TV {
-    c = this.share(c)
-    this.read(c)
-    const had = this.ts.get(c)
-    if (had && this.ok(had, c)) return had
-    return this.within(c, () => this.truth0(c))
+    if (completeWorkProfile.enabled) checkWorkEndpoint('reader condition')
+    let had = this.ts.get(c)
+    if (!had) { c = this.share(c); had = this.ts.get(c) }
+    if (had) {
+      this.readId(had.kid)
+      if (this.okId(had, had.kid)) return had
+      return this.withinId(had.kid, () => this.truth0(c, had.kid))
+    }
+    const kid = this.allocKey()
+    this.readId(kid)
+    return this.withinId(kid, () => this.truth0(c, kid))
   }
-  private truth0(c: C): TV {
+  private truth0(c: C, kid: number): TV {
     let t: boolean | undefined, r: R
     switch (c.op) {
       case 'flag': throw new Error('flags are inlined before the kernel sees them')
@@ -278,13 +357,14 @@ export class Reader {
     }
     // Final: decided, and every term its reason reads final too (a term column's atom on the trail reads differently
     // once the column's choice is decided, so a value through an open term is found again at each node).
-    const out: TV = {t, w: r.w, fin: t !== undefined && r.fin, pos: r.pos, stamp: r.pos < 0 ? 0 : this.trail.stamp(r.pos), node: this.node}
+    const out: TV = {t, w: r.w, fin: t !== undefined && r.fin, pos: r.pos, stamp: r.pos < 0 ? 0 : this.trail.stamp(r.pos), node: this.node, kid}
     this.ts.set(c, out)
-    this.clean.add(c)
+    this.clean[kid] = 1
     return out
   }
   // kernel.ts's facts, each row with its reason; final when nothing it read is open.
   private factsOf(c: C, positive: boolean, out: Row[]): R {
+    if (completeWorkProfile.enabled) checkWorkEndpoint('reader fact')
     switch (c.op) {
       case 'flag': throw new Error('flags are inlined before the kernel sees them')
       case 'all': return R0
@@ -328,47 +408,47 @@ export class Reader {
   // (a hypothesis' facts are its parts': each conjunct's, kept as a value is, so a change finds again only the parts
   // that read it)
   facts(i: number): FV {
-    const key = (this.factKeys[i] ??= new Seg(0, i))
-    this.read(key)
+    const key = (this.factKeys[i] ??= this.newSeg(0, i))
+    this.readId(key.kid)
     const had = this.fs[i]
-    if (had && this.ok(had, key)) return had
-    return this.within(key, () => {
+    if (had && this.okId(had, key.kid)) return had
+    return this.withinId(key.kid, () => {
       const parts = this.parts(i)
       let rows: Row[] = [], pos = -1, fin = true
       if (parts.length === 1) { const f = this.part(parts[0]!); rows = f.rows; pos = f.pos; fin = f.fin }
       else for (const p of parts) { const f = this.part(p); for (const r of f.rows) rows.push(r); if (f.pos > pos) pos = f.pos; fin &&= f.fin }
       const out: FV = {rows, fin, pos, stamp: pos < 0 ? 0 : this.trail.stamp(pos), node: this.node}
       this.fs[i] = out
-      this.clean.add(key)
+      this.clean[key.kid] = 1
       return out
     })
   }
   // Whether a hypothesis' facts are final (each part's).
   private factsFin(i: number): boolean { for (const p of this.parts(i)) if (!this.part(p).fin) return false; return true }
   // A hypothesis' conjuncts (a conjunction's parts, a negated disjunction's, flattened), each with its sign.
-  private partsOf: {c: C, positive: boolean, key: Seg}[][] = []
-  private ps = new Map<Seg, FV>()
-  private parts(i: number): {c: C, positive: boolean, key: Seg}[] {
+  private partsOf: {c: C, positive: boolean, key: Seg, fv?: FV}[][] = []
+  private parts(i: number): {c: C, positive: boolean, key: Seg, fv?: FV}[] {
     let out = this.partsOf[i]
     if (out) return out
-    const mine: {c: C, positive: boolean, key: Seg}[] = []
+    const mine: {c: C, positive: boolean, key: Seg, fv?: FV}[] = []
     const flat = (c: C, positive: boolean): void => {
       if (c.op === 'not') return flat(c.x, !positive)
       if ((c.op === 'and' && positive) || (c.op === 'or' && !positive)) { for (const y of c.xs) flat(y, positive); return }
-      mine.push({c, positive, key: new Seg(3, i, mine.length)})
+      mine.push({c, positive, key: this.newSeg(3, i, mine.length)})
     }
     flat(this.goal.hyps[i]!, true)
     return (this.partsOf[i] = out = mine)
   }
-  private part(p: {c: C, positive: boolean, key: Seg}): FV {
-    this.read(p.key)
-    const had = this.ps.get(p.key)
-    if (had && this.ok(had, p.key)) return had
-    return this.within(p.key, () => {
+  private part(p: {c: C, positive: boolean, key: Seg, fv?: FV}): FV {
+    const kid = p.key.kid
+    this.readId(kid)
+    const had = p.fv
+    if (had && this.okId(had, kid)) return had
+    return this.withinId(kid, () => {
       const rows: Row[] = [], r = this.factsOf(p.c, p.positive, rows)
       const out: FV = {rows, fin: r.fin, pos: r.pos, stamp: r.pos < 0 ? 0 : this.trail.stamp(r.pos), node: this.node}
-      this.ps.set(p.key, out)
-      this.clean.add(p.key)
+      p.fv = out
+      this.clean[kid] = 1
       return out
     })
   }
@@ -423,6 +503,7 @@ export class Reader {
   private termSeen: number[] = []
   private gen = 0
   form(lin: Lin): {id: number, names: number[]} {
+    if (completeWorkProfile.enabled) checkWorkEndpoint('reader form')
     let f = this.forms.get(lin)
     if (f) return f
     const text = canon(lin)
@@ -444,10 +525,11 @@ export class Reader {
   private pairs = new Map<string, {parts?: [Lin, Lin][], pq: Lin, qp: Lin}>()
   // The rows in kernel.ts's order, copies kept (a leaf's derivation indexes these).
   // With `src`, each row's source beside it: the hypothesis whose facts it is, the pair of cells it equates, else -1.
-  leafRows(src?: (number | [string, string])[]): Row[] {
+  leafRows(src?: (number | [string, string])[], beforeRow?: (count: number) => void): Row[] {
     const rows: Row[] = []
     for (let i = 0; i < this.trail.size(); i++) {
       if (this.trail.quiet?.(i)) continue
+      beforeRow?.(1)
       const s = this.trail.stamp(i)
       let r = this.trailStamps[i] === s ? this.trailRows[i] : undefined
       if (!r) {
@@ -460,7 +542,7 @@ export class Reader {
       rows.push(r)
       src?.push(-1)
     }
-    for (let i = 0; i < this.goal.hyps.length; i++) for (const r of this.facts(i).rows) { rows.push(r); src?.push(i) }
+    for (let i = 0; i < this.goal.hyps.length; i++) for (const r of this.facts(i).rows) { beforeRow?.(1); rows.push(r); src?.push(i) }
     // (each name once, in the order first read, as a set of texts would keep them)
     const g = ++this.gen, names: number[] = [], seen = this.nameSeen, kind = this.nameKind
     for (const r of rows) for (const j of this.form(r.lin).names) if (seen[j] !== g) { seen[j] = g; names.push(j) }
@@ -468,7 +550,7 @@ export class Reader {
     for (const [i, p] of cells.entries()) for (const q of cells.slice(i + 1)) {
       if (p.map !== q.map) continue
       const f = this.pair(p, q), w = this.equal(f)
-      if (w) { rows.push({lin: f.pq, w, label: ''}, {lin: f.qp, w, label: ''}); src?.push([p.name, q.name], [p.name, q.name]) }
+      if (w) { beforeRow?.(1); rows.push({lin: f.pq, w, label: ''}); src?.push([p.name, q.name]); beforeRow?.(1); rows.push({lin: f.qp, w, label: ''}); src?.push([p.name, q.name]) }
     }
     const done = this.termSeen, todo = names.filter(j => kind[j] === 1)
     while (todo.length) {
@@ -476,11 +558,11 @@ export class Reader {
       if (done[j] === g) continue
       done[j] = g
       for (const r of this.termRows(this.nameText[j]!)) {
-        rows.push(r); src?.push(-1)
+        beforeRow?.(1); rows.push(r); src?.push(-1)
         for (const n of this.form(r.lin).names) { if (seen[n] !== g) { seen[n] = g; names.push(n) } if (kind[n] === 1 && done[n] !== g) todo.push(n) }
       }
     }
-    for (const j of names) { const name = this.nameText[j]!; let r = this.natRows.get(name); if (!r) this.natRows.set(name, (r = {lin: {[name]: -1}, w: none, label: ''})); rows.push(r); src?.push(-1) }
+    for (const j of names) { beforeRow?.(1); const name = this.nameText[j]!; let r = this.natRows.get(name); if (!r) this.natRows.set(name, (r = {lin: completeWorkProfile.enabled?scale(v(name),-1):{[name]:-1}, w: none, label: ''})); rows.push(r); src?.push(-1) }
     return rows
   }
   // --- The live rows: kept from one node to the next (kernel/cdcl.ts's search) ---------------------------------------
@@ -509,7 +591,6 @@ export class Reader {
   // The hypothesis a live row came from (undefined for the trail's atoms, the naturals and the term columns' rows).
   srcOf(r: Row): number | undefined { return this.src.get(r) }
   private inSeg = new Map<Seg, Row[]>()
-  private cached = new Map<Seg, Row[]>()
   private termKeys: Seg[] = []
   private pairKeys = new Map<number, Map<number, Seg>>()
   private liveCells = new Map<string, Set<number>>()
@@ -525,8 +606,16 @@ export class Reader {
   // The live cells' names by map (every cell a live row reads), and a count of their changes.
   readonly cells = new Map<string, Set<string>>()
   cellsChanged = 0
+  // Per-cell enter/leave delta log for kernel/cdcl.ts's incremental openCellsLive (opt-in via `trackCells`):
+  // parallel arrays record each Set.add (`1`) in nameOn and Set.delete (`0`) in nameOff in exact mutation order, so
+  // replaying them reproduces `this.cells`'s exact map membership and Set insertion order without rescanning.
+  trackCells = false
+  readonly cellOpMap: string[] = []
+  readonly cellOpName: string[] = []
+  readonly cellOpOn: number[] = []
   // (`from`: the trail's first position that may have changed since the last sync, where the caller knows it)
   sync(from = 0): void {
+    if (completeWorkProfile.enabled) checkWorkEndpoint('reader sync')
     this.syncing = true
     this.syncN++
     this.changed = []
@@ -577,16 +666,16 @@ export class Reader {
   }
   // A part's rows: kept while its key is clean, else found again (its reads noted, as a value's).
   private segRows(key: Seg): Row[] {
-    const had = this.cached.get(key)
-    if (had && this.clean.has(key)) return had
-    const rows = this.within(key, (): Row[] => {
+    const had = key.cached
+    if (had && this.clean[key.kid] === 1) return had
+    const rows = this.withinId(key.kid, (): Row[] => {
       if (key.kind === 1) return this.termRows(this.nameText[key.i]!)
       const p = cellOf(this.nameText[key.i]!), q = cellOf(this.nameText[key.j]!), f = this.pair(p, q), w = this.equal(f)
       if (!w) return []
       return [{lin: f.pq, w, label: ''}, {lin: f.qp, w, label: ''}]
     })
-    this.cached.set(key, rows)
-    this.clean.add(key)
+    key.cached = rows
+    this.clean[key.kid] = 1
     return rows
   }
   // (each pair's forms made once: the same objects at every node, so what is kept per form is found again)
@@ -615,15 +704,17 @@ export class Reader {
   // A copy of a row in (kind 1: from the trail or the facts, 2: a column's term rows, its own name not counted; 0: a
   // natural's or a pair of cells', whose names it doesn't count).
   private addCopy(r: Row, kind: number, self = -1) {
-    const f = this.form(r.lin), id = f.id, cs = (this.copies[id] ??= [])
-    costs.copies++
+    const f = this.form(r.lin), id = f.id
+    if (completeWorkProfile.enabled) startWork('copies', 1, 'reader add copy')
+    const cs = (this.copies[id] ??= [])
+    if (!completeWorkProfile.enabled) costs.copies++
     if (!cs.length) { this.mark(id, false); this.slot[id] = this.live.length; this.live.push(r) } else { const at = this.slot[id]!; if (r.w.size < this.live[at]!.w.size) this.live[at] = r }
     cs.push(r)
     if (kind) for (const j of f.names) if (j !== self) this.countUp(j, kind)
   }
   private removeCopy(r: Row, kind: number, self = -1) {
     const f = this.form(r.lin), id = f.id, cs = this.copies[id]!
-    costs.copies++
+    if (completeWorkProfile.enabled) startWork('copies', 1, 'reader remove copy'); else costs.copies++
     cs.splice(cs.indexOf(r), 1)
     const at = this.slot[id]!
     if (!cs.length) {
@@ -648,7 +739,7 @@ export class Reader {
   private nameOn(j: number) {
     const name = this.nameText[j]!
     let r = this.natRows.get(name)
-    if (!r) this.natRows.set(name, (r = {lin: {[name]: -1}, w: none, label: ''}))
+    if (!r) this.natRows.set(name, (r = {lin: completeWorkProfile.enabled?scale(v(name),-1):{[name]:-1}, w: none, label: ''}))
     this.inNat[j] = r
     this.addCopy(r, 0)
     if (this.nameKind[j] === 2) {
@@ -657,13 +748,19 @@ export class Reader {
       let same = this.cells.get(c.map)
       if (!same) this.cells.set(c.map, (same = new Set()))
       same.add(name)
+      if (this.trackCells) { this.cellOpMap.push(c.map); this.cellOpName.push(name); this.cellOpOn.push(1) }
     }
-    if (this.nameKind[j] === 1) this.segOn((this.termKeys[j] ??= new Seg(1, j)))
+    if (this.nameKind[j] === 1) this.segOn((this.termKeys[j] ??= this.newSeg(1, j)))
   }
   private nameOff(j: number) {
     this.removeCopy(this.inNat[j]!, 0)
     this.inNat[j] = undefined
-    if (this.nameKind[j] === 2) { this.cellsOn--; this.cellsChanged++; this.cells.get(cellOf(this.nameText[j]!).map)!.delete(this.nameText[j]!) }
+    if (this.nameKind[j] === 2) {
+      this.cellsOn--; this.cellsChanged++
+      const name = this.nameText[j]!, map = cellOf(name).map
+      this.cells.get(map)!.delete(name)
+      if (this.trackCells) { this.cellOpMap.push(map); this.cellOpName.push(name); this.cellOpOn.push(0) }
+    }
     if (this.nameKind[j] === 1) this.segOff(this.termKeys[j]!)
   }
   private segOn(key: Seg) {
@@ -681,7 +778,7 @@ export class Reader {
     let m = this.pairKeys.get(p)
     if (!m) this.pairKeys.set(p, (m = new Map()))
     let key = m.get(q)
-    if (!key) m.set(q, (key = new Seg(2, p, q)))
+    if (!key) m.set(q, (key = this.newSeg(2, p, q)))
     return key
   }
   private cellOn(j: number) {
@@ -698,66 +795,236 @@ export class Reader {
   }
   // prove.ts's open atoms of a hypothesis (openH), in its order; none for a hypothesis whose facts are final.
   // (the same array while it stands)
+  private openShared: (boolean | undefined)[] = []
+  private openStamp = 0
+  private openP?: Map<object, number>
+  private openN?: Map<object, number>
+  private openT?: Map<object, number>
   openList(i: number): Lin[] {
-    const key = (this.openKeys[i] ??= {}), had = this.os[i]
-    if (had && ((keepClean && this.clean.has(key)) || had.node === this.node)) return had.lins
-    const lins = this.within(key, () => {
+    let kid = this.openIds[i]
+    if (kid === undefined) this.openIds[i] = kid = this.allocKey()
+    const had = this.os[i]
+    if (had && ((keepClean && this.clean[kid] === 1) || had.node === this.node)) return had.lins
+    const lins = this.withinId(kid, () => {
+      if (this.factsFin(i)) return Reader.emptyLins
       const mine: Lin[] = []
-      if (!this.factsFin(i)) this.openH(this.goal.hyps[i]!, mine, true)
-      return mine
+      const h = this.goal.hyps[i]!
+      let dag = this.openShared[i]
+      if (dag === undefined) this.openShared[i] = dag = hasDagBlowup(h)
+      if (dag) {
+        const p = (this.openP ??= new Map()), n = (this.openN ??= new Map()), t = (this.openT ??= new Map())
+        this.openHDag(h, mine, true, ++this.openStamp, p, n, t)
+      } else {
+        this.openHPlain(h, mine, true)
+      }
+      return mine.length ? mine : Reader.emptyLins
     })
-    this.os[i] = {lins, node: this.node}
-    this.clean.add(key)
+    if (had) { had.lins = lins; had.node = this.node } else this.os[i] = {lins, node: this.node}
+    this.clean[kid] = 1
     return lins
   }
-  private openE(e: E, out: Lin[]): void {
+  private openEPlain(e: E, out: Lin[]): void {
     switch (e.op) {
       case 'var': case 'const': return
-      case 'mul': return this.openE(e.a, out)
-      case 'prod': return (this.openE(e.a, out), this.openE(e.b, out))
-      case 'get': return this.openE(e.key, out)
-      case 'tup': return (this.openE(e.a, out), this.openE(e.b, out))
-      case 'proj': return this.openE(e.a.op === 'tup' ? (e.k === 0 ? e.a.a : e.a.b) : e.a, out)
-      case 'if': { const t = this.truth(e.c); if (t.t === undefined) this.openC(e.c, out); else this.openE(t.t ? e.then : e.else, out); return }
+      case 'mul': return this.openEPlain(e.a, out)
+      case 'prod': return (this.openEPlain(e.a, out), this.openEPlain(e.b, out))
+      case 'get': return this.openEPlain(e.key, out)
+      case 'tup': return (this.openEPlain(e.a, out), this.openEPlain(e.b, out))
+      case 'proj': return this.openEPlain(e.a.op === 'tup' ? (e.k === 0 ? e.a.a : e.a.b) : e.a, out)
+      case 'if': { const t = this.truth(e.c); if (t.t === undefined) this.openCPlain(e.c, out); else this.openEPlain(t.t ? e.then : e.else, out); return }
       case 'add': case 'sub': case 'min': case 'max': {
         if (this.linear(e).fin) return
-        this.openE(e.a, out), this.openE(e.b, out)
+        this.openEPlain(e.a, out), this.openEPlain(e.b, out)
         const a = this.linear(e.a).lin, b = this.linear(e.b).lin
         if (a && b && !this.decided(e)) out.push(same(1, e, a, b, 0, () => (e.op === 'sub' ? sub(b, a) : sub(a, b))))
         return
       }
     }
   }
-  private openC(c: C, out: Lin[]): void {
+  private openCPlain(c: C, out: Lin[]): void {
     if (this.truth(c).t !== undefined) return
     if (c.op === 'flag' || c.op === 'all') return
-    if (c.op === 'not') return this.openC(c.x, out)
-    if (c.op === 'and' || c.op === 'or') return c.xs.forEach(y => this.openC(y, out))
+    if (c.op === 'not') return this.openCPlain(c.x, out)
+    if (c.op === 'and' || c.op === 'or') return c.xs.forEach(y => this.openCPlain(y, out))
     const and = tupleAnd(c)
-    if (and) return this.openC(and, out)
+    if (and) return this.openCPlain(and, out)
     const a = this.linear(c.a).lin, b = this.linear(c.b).lin
     const own: Lin[] = a && b ? same(7, c, a, b, 0, () => { const d = sub(a, b); return c.op === '<=' ? [d] : c.op === '<' ? [add(d, k(1))] : [d, scale(d, -1)] }) : []
-    this.openE(c.a, out), this.openE(c.b, out)
+    this.openEPlain(c.a, out), this.openEPlain(c.b, out)
     for (const x of own) out.push(x)
   }
-  private openH(c: C, out: Lin[], positive: boolean): void {
-    if (c.op === 'not') return this.openH(c.x, out, !positive)
-    if ((c.op === 'and' && positive) || (c.op === 'or' && !positive)) return c.xs.forEach(y => this.openH(y, out, positive))
+  private openHPlain(c: C, out: Lin[], positive: boolean): void {
+    if (c.op === 'not') return this.openHPlain(c.x, out, !positive)
+    if ((c.op === 'and' && positive) || (c.op === 'or' && !positive)) return c.xs.forEach(y => this.openHPlain(y, out, positive))
     if (c.op === 'and' || c.op === 'or') {
       if (this.truth(c).t !== undefined) return
       const open = c.xs.filter(y => this.truth(y).t !== !positive)
-      if (open.length === 1) this.openH(open[0]!, out, positive)
-      else this.openC(c, out)
+      if (open.length === 1) this.openHPlain(open[0]!, out, positive)
+      else this.openCPlain(c, out)
       return
     }
     if (c.op === 'flag' || c.op === 'all') return
     const and = tupleAnd(c)
-    if (and) return this.openH(and, out, positive)
+    if (and) return this.openHPlain(and, out, positive)
     const before = out.length
-    this.openE(c.a, out), this.openE(c.b, out)
-    if (out.length === before && !positive && c.op === '=' && this.truth(c).t === undefined) this.openC(c, out)
+    this.openEPlain(c.a, out), this.openEPlain(c.b, out)
+    if (out.length === before && !positive && c.op === '=' && this.truth(c).t === undefined) this.openCPlain(c, out)
+  }
+  private openEDag(e: E, out: Lin[], stamp: number, tMap: Map<object, number>): boolean {
+    if (e.op === 'var' || e.op === 'const') return false
+    const tag = stamp * 2
+    const hit = tMap.get(e)
+    if (hit !== undefined && (hit === tag || hit === tag + 1)) return hit === tag + 1
+    tMap.set(e, tag)
+    const before = out.length
+    let had = false
+    switch (e.op) {
+      case 'mul': had = this.openEDag(e.a, out, stamp, tMap); break
+      case 'prod': case 'tup': { const a = this.openEDag(e.a, out, stamp, tMap), b = this.openEDag(e.b, out, stamp, tMap); had = a || b; break }
+      case 'get': had = this.openEDag(e.key, out, stamp, tMap); break
+      case 'proj': had = this.openEDag(e.a.op === 'tup' ? (e.k === 0 ? e.a.a : e.a.b) : e.a, out, stamp, tMap); break
+      case 'if': { const t = this.truth(e.c); had = t.t === undefined ? this.openCDag(e.c, out, stamp, tMap) : this.openEDag(t.t ? e.then : e.else, out, stamp, tMap); break }
+      case 'add': case 'sub': case 'min': case 'max': {
+        if (this.linear(e).fin) return false
+        const ea = this.openEDag(e.a, out, stamp, tMap), eb = this.openEDag(e.b, out, stamp, tMap)
+        const a = this.linear(e.a).lin, b = this.linear(e.b).lin
+        if (a && b && !this.decided(e)) out.push(same(1, e, a, b, 0, () => (e.op === 'sub' ? sub(b, a) : sub(a, b))))
+        had = ea || eb || out.length > before
+        break
+      }
+    }
+    had = had || out.length > before
+    if (had) tMap.set(e, tag + 1)
+    return had
+  }
+  private openCDag(c: C, out: Lin[], stamp: number, tMap: Map<object, number>): boolean {
+    if (c.op === 'flag' || c.op === 'all') return false
+    const tag = stamp * 2
+    const hit = tMap.get(c)
+    if (hit !== undefined && (hit === tag || hit === tag + 1)) return hit === tag + 1
+    tMap.set(c, tag)
+    if (this.truth(c).t !== undefined) return false
+    const before = out.length
+    let had = false
+    if (c.op === 'not') had = this.openCDag(c.x, out, stamp, tMap)
+    else if (c.op === 'and' || c.op === 'or') { for (const y of c.xs) if (this.openCDag(y, out, stamp, tMap)) had = true }
+    else {
+      const and = tupleAnd(c)
+      if (and) had = this.openCDag(and, out, stamp, tMap)
+      else {
+        const a = this.linear(c.a).lin, b = this.linear(c.b).lin
+        const own: Lin[] = a && b ? same(7, c, a, b, 0, () => { const d = sub(a, b); return c.op === '<=' ? [d] : c.op === '<' ? [add(d, k(1))] : [d, scale(d, -1)] }) : []
+        const ea = this.openEDag(c.a, out, stamp, tMap), eb = this.openEDag(c.b, out, stamp, tMap)
+        for (const x of own) out.push(x)
+        had = ea || eb || out.length > before
+      }
+    }
+    had = had || out.length > before
+    if (had) tMap.set(c, tag + 1)
+    return had
+  }
+  private openHDag(c: C, out: Lin[], positive: boolean, stamp: number, pMap: Map<object, number>, nMap: Map<object, number>, tMap: Map<object, number>): void {
+    const bag = positive ? pMap : nMap
+    if (bag.get(c) === stamp) return
+    bag.set(c, stamp)
+    if (c.op === 'not') return this.openHDag(c.x, out, !positive, stamp, pMap, nMap, tMap)
+    if ((c.op === 'and' && positive) || (c.op === 'or' && !positive)) return c.xs.forEach(y => this.openHDag(y, out, positive, stamp, pMap, nMap, tMap))
+    if (c.op === 'and' || c.op === 'or') {
+      if (this.truth(c).t !== undefined) return
+      const open = c.xs.filter(y => this.truth(y).t !== !positive)
+      if (open.length === 1) this.openHDag(open[0]!, out, positive, stamp, pMap, nMap, tMap)
+      else this.openCDag(c, out, stamp, tMap)
+      return
+    }
+    if (c.op === 'flag' || c.op === 'all') return
+    const and = tupleAnd(c)
+    if (and) return this.openHDag(and, out, positive, stamp, pMap, nMap, tMap)
+    const ea = this.openEDag(c.a, out, stamp, tMap), eb = this.openEDag(c.b, out, stamp, tMap)
+    if (!ea && !eb && !positive && c.op === '=' && this.truth(c).t === undefined) this.openCDag(c, out, stamp, tMap)
   }
 }
+
+export type HypAstInfo = {nodes: number, dag: boolean}
+const hypAstMemo = new WeakMap<C, HypAstInfo>()
+const UNFOLD_CAP = 1_000_000
+
+// Counts distinct AST nodes in `root` and checks whether unrolling shared
+// subtrees exceeds max(16384, 2 * nodes). Cached per `C` so repeated goals in
+// invariant search pay O(1) WeakMap hits and linear-size trees keep zero-Map
+// traversal in Reader.openList, prove.ts openH, and treeKey.
+export function hypAstInfo(root: C): HypAstInfo {
+  const hit = hypAstMemo.get(root)
+  if (hit !== undefined) return hit
+  const seen = new Set<object>()
+  const stack: (C | E)[] = [root]
+  let shared = false
+  while (stack.length) {
+    const n = stack.pop()!
+    if (seen.has(n)) {
+      if (n.op !== 'var' && n.op !== 'const' && n.op !== 'flag') shared = true
+      continue
+    }
+    seen.add(n)
+    switch (n.op) {
+      case 'var': case 'const': case 'flag': break
+      case 'all': stack.push(n.c); break
+      case 'not': stack.push(n.x); break
+      case 'and': case 'or': for (let i = 0; i < n.xs.length; i++) stack.push(n.xs[i]!); break
+      case 'mul': case 'proj': stack.push(n.a); break
+      case 'get': stack.push(n.key); break
+      case 'if': stack.push(n.c, n.then, n.else); break
+      case 'add': case 'sub': case 'min': case 'max': case 'prod': case 'tup':
+      case '<': case '<=': case '=': stack.push(n.a, n.b); break
+    }
+  }
+  const nodes = seen.size
+  let dag = false
+  if (shared) {
+    const sizes = new Map<object, number>()
+    const post: (C | E)[] = [root]
+    const expanded = new Set<object>()
+    while (post.length) {
+      const n = post[post.length - 1]!
+      if (sizes.has(n)) { post.pop(); continue }
+      if (!expanded.has(n)) {
+        expanded.add(n)
+        switch (n.op) {
+          case 'var': case 'const': case 'flag': sizes.set(n, 1); post.pop(); break
+          case 'all': post.push(n.c); break
+          case 'not': post.push(n.x); break
+          case 'and': case 'or': for (let i = 0; i < n.xs.length; i++) post.push(n.xs[i]!); break
+          case 'mul': case 'proj': post.push(n.a); break
+          case 'get': post.push(n.key); break
+          case 'if': post.push(n.c, n.then, n.else); break
+          case 'add': case 'sub': case 'min': case 'max': case 'prod': case 'tup':
+          case '<': case '<=': case '=': post.push(n.a, n.b); break
+        }
+      } else {
+        post.pop()
+        let s = 1
+        switch (n.op) {
+          case 'var': case 'const': case 'flag': break
+          case 'all': s += sizes.get(n.c) ?? 1; break
+          case 'not': s += sizes.get(n.x) ?? 1; break
+          case 'and': case 'or': for (let i = 0; i < n.xs.length; i++) { s += sizes.get(n.xs[i]!) ?? 1; if (s >= UNFOLD_CAP) { s = UNFOLD_CAP; break } } break
+          case 'mul': case 'proj': s += sizes.get(n.a) ?? 1; break
+          case 'get': s += sizes.get(n.key) ?? 1; break
+          case 'if': s += (sizes.get(n.c) ?? 1) + (sizes.get(n.then) ?? 1) + (sizes.get(n.else) ?? 1); break
+          case 'add': case 'sub': case 'min': case 'max': case 'prod': case 'tup':
+          case '<': case '<=': case '=': s += (sizes.get(n.a) ?? 1) + (sizes.get(n.b) ?? 1); break
+        }
+        sizes.set(n, s > UNFOLD_CAP ? UNFOLD_CAP : s)
+      }
+    }
+    // Below 16384, the plain walk is cheap and keeps the exact open list (repeats included) that the search's counted budget reads.
+    const unrolled = sizes.get(root) ?? nodes
+    dag = unrolled >= UNFOLD_CAP || unrolled > Math.max(16_384, nodes * 2)
+  }
+  const info: HypAstInfo = {nodes, dag}
+  hypAstMemo.set(root, info)
+  return info
+}
+export const hasDagBlowup = (root: C): boolean => hypAstInfo(root).dag
 
 // A form's variables, and a cell's map and key, remembered (read at every node).
 const nameMemo = new WeakMap<Lin, string[]>()

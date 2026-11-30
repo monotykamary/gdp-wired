@@ -44,14 +44,14 @@ import type {Rule} from './dsl.ts'
 import type {Law} from './machine.ts'
 import * as I from './extract-ir.ts'
 import {type B, type K, type N, PASS} from './extract-ir.ts'
-import {type Arg, type Layout, type MapDecl, type MapWrite, type Model, Refusal, type Source, type Term, type Var, placed, sourceOf, syntaxError, tooDeep} from './extract-read.ts'
+import {type Arg, type DeclSpan, type Layout, type MapDecl, type MapWrite, type Model, Refusal, type Source, type Term, type Var, assertNoReservedHarness, placed, sourceOf, syntaxError, tooDeep} from './extract-read.ts'
 import {type ReadOptions, isFactory, isSlice, readClass, readFactory, readFunctions, readSlice, readStandalone} from './extract-shapes.ts'
-import {type Ctx, type Printer, type Sorts, kindOf, mapEmpty, mapKind, natOK, pb, pidx, pk, pnum, pterm, sortsOf} from './extract-print.ts'
+import {type Ctx, type Printer, type Sorts, kindOf, mapEmpty, mapKind, natOK, nonneg, pb, pidx, pk, pnum, pterm, sortsOf} from './extract-print.ts'
 import {type CheckOptions, type Evidence, check} from './extract-check.ts'
 import {extractOrm, type OrmOptions} from './extract-orm.ts'
 export type {OrmOptions} from './extract-orm.ts'
 // (a rule read is proven from the same import: proveRule(x.rule!, [x.rule!.law(...)]))
-export {proveRule, proveSteps} from './dsl.ts'
+export {minimizeRun, minimizeRunDetailed, proveRule, proveSteps} from './dsl.ts'
 
 export type ExtractOptions = Omit<ReadOptions, 'entry' | 'functions'> & {
   // The class, reducer, slice or factory read (by default the one the file's exports have that reads), or several
@@ -106,13 +106,15 @@ export type Extraction = {
   schedule?: unknown, schedules?: unknown[], fibers?: {name: string, steps: number, base: number}[],
   // The module's constants bound to literals (a law reads them as the code does: `n <= LIMIT`).
   consts?: Record<string, number | string | boolean>,
+  // Exact AST declaration span(s) in the source file that this rule was read from.
+  declSpans?: DeclSpan[],
 }
 // A variable of the rule by the code's own path to it: a field (`cfg.limit`), a constructor's or a request's argument
 // (`team_object.max_budget`, an object's field the caller gives), a call of other code answered by the request (its
 // qualified name), a method's result, whether the step failed. `none`: the rule's flag for the code's value being
 // None, nil or null; `map`: a map's cell fields (`value` for a map of scalars) and, for a store, its key's template.
 export type Name = {code: string, rule: string, role: 'state' | 'param' | 'input' | 'answer' | 'result' | 'failed' | 'method' | 'clock' | 'const',
-  method?: string, none?: string, value?: number, map?: {fields: string[], store?: string, tpl?: string, ordered?: boolean}}
+  method?: string, none?: string, value?: number, list?: {scalar: true, length?: number}, native?: {kind: 'answer' | 'raises' | 'clock', key: string}, map?: {fields: string[], store?: string, tpl?: string, ordered?: boolean, scalar?: boolean}}
 // The names of a model read from TypeScript (the state's layout, each request's arguments, each method's result).
 export function namesOf(m: Model): Name[] {
   const out: Name[] = [], fields = (n: string) => m.maps.find(d => d.name === n)?.fields.map(f => f.name) ?? []
@@ -160,7 +162,11 @@ export function extract(at: Source, opts: ExtractOptions = {}): Extraction {
     if (opts.mode === 'standalone') {
       if (!o.entry || Array.isArray(opts.entry) || opts.functions || opts.shape || opts.orm) throw new Refusal(file, 'standalone mode needs exactly one named function and no other shape')
       model = readStandalone(code, placed(file), o)
-    } else model = o.entry ? readModel(code, file, o, opts.shape) : inferred(code, file, o, opts.shape)
+      assertNoReservedHarness(code, file, opts.files)
+    } else {
+      assertNoReservedHarness(code, file, opts.files)
+      model = o.entry ? readModel(code, file, o, opts.shape) : inferred(code, file, o, opts.shape)
+    }
     model.file = file
   } catch (e) {
     if (e instanceof Refusal) return {ok: false, refusals: [{where: e.where, what: e.what}], notes}
@@ -208,7 +214,28 @@ export function fromModel(model: Model, file: string, domains: Record<string, 'n
   if (evidence.harness) return {ok: false, source, model, sorts, evidence, refusals: [{where: file, what: `${HARNESS_FAILED}${evidence.harness}`}], notes}
   if (evidence.mismatch) return {ok: false, source, model, sorts, evidence, refusals: [{where: file, what: `the rule and the code differ: ${evidence.mismatch}`}], notes}
   attachSource(rule, evidence, invariants)
-  return {ok: true, rule, ...(invariants.length ? {invariants} : {}), source, model, sorts, evidence, refusals: [], notes}
+  return {ok: true, rule, ...(invariants.length ? {invariants} : {}), source, model, sorts, evidence, refusals: [], notes, ...(model.declSpans ? {declSpans: model.declSpans} : {})}
+}
+// Internal builder for the C safety first-fault monitor machine: evaluates the
+// monitored model and its invariants without marking the monitor rule as an
+// unchecked normal source extraction (C safety uses its own strict AST subset
+// gate, independent checkLaws/checkKInduction, and ASan/UBSan replay, and never
+// exposes this rule via Extraction.rule).
+export function fromSafetyModel(model: Model, file: string, domains?: Record<string, 'nat' | 'int'>): {ok: boolean, rule?: Rule, invariants?: Law[], source?: string, refusals: {where: string, what: string}[]} {
+  let sorts: Sorts, body: string, source: string
+  try {
+    const s = sortsOf(model, domains)
+    sorts = s.sorts
+    datesInRange(model, sorts)
+    body = builderOf(model, sorts)
+    source = moduleOf(model, body, file)
+  } catch (e) {
+    if (e instanceof Refusal) return {ok: false, refusals: [{where: e.where, what: e.what}]}
+    throw e
+  }
+  let rule: Rule, invariants: Law[]
+  try { rule = evaluate(body); invariants = evaluateLaws(rule, invariantsOf(model, sorts)) } catch (e) { return {ok: false, source, refusals: [{where: file, what: `the rule printed doesn't build: ${(e as Error).message}`}]} }
+  return {ok: true, rule, invariants, source, refusals: []}
 }
 // The check's own failure (twice): no verdict on the code, neither a difference nor a pass.
 export const HARNESS_FAILED = 'the check\'s harness failed, twice (a request past its time or its transport, not the code): '
@@ -477,7 +504,11 @@ function hoist(m: Model, P: Printer, roots: object[]) {
     // (a product of integers kept at 0 or above only by the conditions the path is under: printed where it is read,
     // under them, never hoisted out of them)
     let guarded = false
-    walk(node, o => { if (o.op === 'mul' && !(natOK(o.a as N, {m, sorts: P.sorts, atoms: []}) && natOK(o.b as N, {m, sorts: P.sorts, atoms: []}))) guarded = true })
+    walk(node, o => {
+      const ctx0 = {m, sorts: P.sorts, atoms: []}
+      if (o.op === 'mul' && !(natOK(o.a as N, ctx0) && natOK(o.b as N, ctx0))) guarded = true
+      if (o.op === 'modk' && !natOK(o.a as N, ctx0) && !nonneg(o.a as N, ctx0)) guarded = true
+    })
     if (guarded) continue
     if (!isBool(node, m)) {
       const ctx: Ctx = {m, sorts: P.sorts, atoms: []}, free = natOK(node as N, ctx)

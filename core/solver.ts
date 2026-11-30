@@ -13,6 +13,8 @@
 
 import {type Rat, Q0, Q1, q, qadd, qcmp, qdiv, qneg, qnum, qrow, qsub} from './q.ts'
 import type {E} from './machine.ts'
+import {startWork, workCounterView} from './work-admission.ts'
+import {completeWorkProfile} from './work-profile.ts'
 
 export type Lin = Record<string, number> // variable -> coefficient, '1' -> constant
 // The process's environment (the switches and traces the searches read), empty where there is none.
@@ -92,11 +94,16 @@ export const canon = (l: Lin) => JSON.stringify(Object.keys(l).sort().map(x => [
 // The rows the solver has read and made, which a counted search reads as its clock (kernel/prove.ts's `counted`).
 export const work = {n: 0}
 // What the searches did, by kind, beside work.n (research/query reads them: the cost of each query's parts).
-export const costs = {solves: 0, solveRows: 0, fm: 0, fpivots: 0, fcells: 0, cdclNodes: 0, cdclRows: 0, scan: 0, pivots: 0, pivotRows: 0, plainNodes: 0, plainRows: 0,
-  values: 0, copies: 0, edges: 0, unitRows: 0, unfoldRows: 0, goalNodes: 0, translateRows: 0}
-export function solve(constraints: Constraint[], maxRows = 20_000, integral = true): Verdict {
+export const costs = workCounterView({solves: 0, solveRows: 0, fm: 0, fpivots: 0, fcells: 0, cdclNodes: 0, cdclRows: 0, scan: 0, pivots: 0, pivotRows: 0, plainNodes: 0, plainRows: 0,
+  values: 0, copies: 0, edges: 0, unitRows: 0, unfoldRows: 0, goalNodes: 0, translateRows: 0}, {fm: 'fm', fcells: 'fcells', cdclNodes: 'cdclNodes', scan: 'scan', pivotRows: 'pivotRows', plainRows: 'plainRows',
+  values: 'values', copies: 'copies', edges: 'edges', unitRows: 'unitRows', unfoldRows: 'unfoldRows', goalNodes: 'goalNodes', translateRows: 'translateRows'})
+// `more` is opt-in. Normal callers retain the exact charge/order path; bounded
+// callers may stop before an elimination round or between generated rows.
+export function solve(constraints: Constraint[], maxRows = 20_000, integral = true, more?: () => boolean): Verdict {
+  if (more && !more()) return {kind: 'unknown'}
   work.n += constraints.length
   costs.solves++; costs.solveRows += constraints.length
+  if (more && !more()) return {kind: 'unknown'}
   const steps: Step[] = []
   const lins: Lin[] = [], stricts: boolean[] = []
   const push = (step: Step, lin: Lin, strict = false) => (steps.push(step), lins.push(lin), stricts.push(strict), lins.length - 1)
@@ -131,6 +138,7 @@ export function solve(constraints: Constraint[], maxRows = 20_000, integral = tr
   const keys: string[] = [], negKeys: string[] = []
   const key = (r: number) => (keys[r] ??= keyOf(lins[r]!)), negKey = (r: number) => (negKeys[r] ??= keyOf(scale(lins[r]!, -1)))
   for (let changed = true; changed && contradiction() === undefined;) {
+    if (more && !more()) return {kind: 'unknown'}
     changed = false
     const byKey = new Map(rows.map(r => [key(r), r]))
     for (const r of rows) {
@@ -167,6 +175,7 @@ export function solve(constraints: Constraint[], maxRows = 20_000, integral = tr
     return sig
   }
   for (let found = contradiction(); found === undefined; found = contradiction()) {
+    if (more && !more()) return {kind: 'unknown'}
     // Each variable's rows by sign, in one pass (variables in the order they first appear).
     const index = new Map<string, {pos: number[], neg: number[], posUnit: boolean, negUnit: boolean}>()
     for (const r of rows) for (const x in lins[r]!) {
@@ -185,12 +194,17 @@ export function solve(constraints: Constraint[], maxRows = 20_000, integral = tr
     }
     if (!choice) break
     if (choice.pos.length * choice.neg.length > 5 * maxRows) return {kind: 'unknown'}
-    work.n += choice.pos.length * choice.neg.length
-    costs.fm += choice.pos.length * choice.neg.length
+    if (!more) {
+      work.n += choice.pos.length * choice.neg.length
+      if (!completeWorkProfile.enabled) costs.fm += choice.pos.length * choice.neg.length
+    }
     exact &&= choice.isExact
     eliminated.push({x: choice.x, rows: [...choice.pos, ...choice.neg]})
     const next = rows.filter(r => (lins[r]![choice.x] ?? 0) === 0)
     for (const p of choice.pos) for (const n of choice.neg) {
+      if (more && !more()) return {kind: 'unknown'}
+      if (completeWorkProfile.enabled) startWork('fm', 1, 'Fourier-Motzkin pair')
+      if (more) { work.n++; if (!completeWorkProfile.enabled) costs.fm++ }
       const a = lins[p]![choice.x]!, b = -lins[n]![choice.x]!
       const combined = pushExact({kind: 'combine', a: p, b: n, ma: b / gcd(a, b), mb: a / gcd(a, b)}, add(scale(lins[p]!, b / gcd(a, b)), scale(lins[n]!, a / gcd(a, b))), stricts[p]! || stricts[n]!)
       next.push(tighten(combined))
@@ -207,6 +221,7 @@ export function solve(constraints: Constraint[], maxRows = 20_000, integral = tr
     rows = [...best.values()]
     if (rows.length > maxRows || inexact) return {kind: 'unknown'}
   }
+  if (more && !more()) return {kind: 'unknown'}
   const found = contradiction()
   if (found !== undefined) return inexact ? {kind: 'unknown'} : {kind: 'refuted', steps: prune(steps, found)}
   if (!integral) return inexact ? {kind: 'unknown'} : satOverQ(constraints, eliminated, lins, stricts)
@@ -332,7 +347,12 @@ export function refuteFast(constraints: Constraint[], maxRows = 2_000, integral 
   const eps = 1e-9
   for (let iter = 0; iter < 50 * (R + m); iter++) {
     work.n += 1 + ((R * cols) >> 8)
-    costs.fpivots++; costs.fcells += (R * cols) >> 8
+    if (completeWorkProfile.enabled) {
+      const cells = R * cols
+      if (!Number.isSafeInteger(cells) || cells < 0) throw new RangeError('unsafe float tableau size')
+      startWork('fcells', Math.floor(cells / 256), 'float tableau iteration')
+    }
+    costs.fpivots++; if (!completeWorkProfile.enabled) costs.fcells += (R * cols) >> 8
     // Bland's rule: the first column with a negative reduced cost enters (no cycling on degenerate systems).
     let enter = -1
     for (let j = 0; j < cols; j++) if (z[j]! < -eps) { enter = j; break }

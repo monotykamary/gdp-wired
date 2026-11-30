@@ -18,8 +18,15 @@
 // meet it), so it holds at the start and at every step; `assume`, about each request, holds only at a step, since no
 // request has come at the start.
 import {checkRefutation} from '../core/check.ts'
+import {observeCheckStep, observeTableCells} from '../core/meter.ts'
+import {admittedLinearSub as rowSub, admittedLinearAdd as rowAdd, admittedLinearScale as rowScale, admittedLinearCopy as rowCopy, admittedLinearVariable as rowVariable, visitLinearCells} from '../core/linear-admission.ts'
 import type {C, Counted, E, Law, Machine, MapUpdate} from '../core/machine.ts'
-import {type Constraint, type Lin, type Step, add, k, scale, sub, v} from '../core/solver.ts'
+import {hasWordDivision, parseWordDivisionName, wordDivisionArgs, wordDivisionFacts} from './word-division.ts'
+import {type Constraint, type Lin, type Step} from '../core/solver.ts'
+import {fundedAdd as add,fundedConstant as k,fundedScale as scale,fundedSub as sub,fundedVariable as v,admittedLinearProduct,everyLinearCell} from '../core/linear-admission.ts'
+import {workMap,workFilter,workConcat,workStrings,workJoin,workSlice,workSetArray,workEntries,workJSON,workFlatMap,workArraySlice} from '../core/work-collections.ts'
+import {completeWorkProfile} from '../core/work-profile.ts'
+import {startWork} from '../core/work-admission.ts'
 
 // An exhaustive switch's default: TypeScript proves it unreachable, and if it is reached anyway (a value from outside
 // the types), it fails loudly instead of returning undefined.
@@ -33,26 +40,34 @@ export const tupleParts = (e: E): E[] => (e.op === 'tup' ? [e.a, ...tupleParts(e
 export const part = (key: E, i: number, n: number): E => { let e = key; for (let j = 0; j < i; j++) e = {op: 'proj', k: 1, a: e}; return i < n - 1 ? {op: 'proj', k: 0, a: e} : e }
 
 export type Tree = {split: Lin, yes: Tree, no: Tree} | {leaf: Step[], products?: [number, number][], squares?: Lin[]}
-export type Goal = {name: string, hyps: C[]}
+export type Goal = {name: string, hyps: C[], wordDivision?: boolean}
 
 // The path: atoms decided so far, by their canonical text. yes: lin <= 0; no: lin >= 1.
 export type Path = Map<string, {lin: Lin, holds: boolean}>
 // (Remembered per linear form: a form is never changed once built, and the same forms are looked up at every node.)
 const canonMemo = new WeakMap<Lin, string>(), flipMemo = new WeakMap<Lin, string>()
 export const canon = (lin: Lin): string => {
+  observeTableCells()
   let out = canonMemo.get(lin)
-  if (out === undefined) canonMemo.set(lin, (out = Object.keys(lin).sort().map(key => `${key}:${lin[key]}`).join(',')))
+  if (out === undefined) {
+    const keys:string[]=[],values=new Map<string,number>()
+    visitLinearCells(lin,(key,value)=>{keys.push(key);values.set(key,value)},'canon:keys')
+    const parts=workMap(workStrings(keys,'canon:sort'),key=>{observeTableCells(key.length+1);return `${key}:${values.get(key)}`},'canon:format')
+    canonMemo.set(lin,(out=workJoin(parts,',','canon:join')))
+  }
   return out
 }
 // canon(1 − lin), the atom that decides lin <= 0 the other way, without building it.
 export const canonFlip = (lin: Lin): string => {
+  observeTableCells()
   let out = flipMemo.get(lin)
   if (out !== undefined) return out
-  const keys = Object.keys(lin)
-  if (!('1' in lin)) keys.push('1')
+  const keys:string[]=[],values=new Map<string,number>()
+  visitLinearCells(lin,(key,value)=>{keys.push(key);values.set(key,value)},'canonFlip:keys')
+  if (!values.has('1')) keys.push('1')
   const parts: string[] = []
-  for (const key of keys.sort()) { const c = key === '1' ? 1 - (lin['1'] ?? 0) : -lin[key]!; if (c !== 0) parts.push(`${key}:${c}`) }
-  flipMemo.set(lin, (out = parts.join(',')))
+  for (const key of workStrings(keys,'canonFlip:sort')) { observeTableCells(key.length + 1); const c = key === '1' ? 1 - (values.get('1') ?? 0) : -values.get(key)!; if (c !== 0) parts.push(`${key}:${c}`) }
+  flipMemo.set(lin, (out = workJoin(parts,',','canonFlip:join')))
   return out
 }
 export const atomOf = (lin: Lin, holds: boolean): Constraint => ({lin: holds ? lin : add(k(1), scale(lin, -1)), label: ''})
@@ -62,8 +77,9 @@ export const atomOf = (lin: Lin, holds: boolean): Constraint => ({lin: holds ? l
 // A form with a coefficient past a safe integer decides nothing: it may be a rounded difference, and its flip is
 // rounded again (1 - (2^53 + 1) reads as the safe 1 - 2^53), so an atom about another form would decide it.
 function decide(lin: Lin, path: Path): boolean | undefined {
+  observeTableCells()
   let constant = true
-  for (const key in lin) { if (!Number.isSafeInteger(lin[key])) return undefined; if (key !== '1') constant = false }
+  for (const key in lin) { observeTableCells(key.length + 1); if (!Number.isSafeInteger(lin[key])) return undefined; if (key !== '1') constant = false }
   if (constant) return (lin['1'] ?? 0) <= 0
   const direct = look(path, canon(lin))
   if (direct !== undefined) return direct
@@ -82,6 +98,7 @@ const look = (path: Path, key: string): boolean | undefined => { const out = pat
 const linearMemo = new WeakMap<Path, WeakMap<E, Lin | undefined>>()
 const freeMemo = new WeakMap<E, boolean>(), freeLinear = new WeakMap<E, Lin | undefined>()
 const choiceFree = (e: E): boolean => {
+  startWork('ticks',1,'kernel choiceFree')
   let out = freeMemo.get(e)
   if (out !== undefined) return out
   switch (e.op) {
@@ -96,6 +113,7 @@ const choiceFree = (e: E): boolean => {
   return out
 }
 export function linear(e: E, path: Path): Lin | undefined {
+  startWork('ticks',1,'kernel linear')
   if (choiceFree(e)) {
     if (freeLinear.has(e)) return freeLinear.get(e)
     const out = linearOf(e, path)
@@ -116,7 +134,7 @@ function linearOf(e: E, path: Path): Lin | undefined {
   const out = linearOp(e, path)
   return out && safe(out) ? out : undefined
 }
-const safe = (lin: Lin) => Object.values(lin).every(c => Number.isSafeInteger(c))
+const safe = (lin: Lin) => everyLinearCell(lin,(_key,c)=>Number.isSafeInteger(c),'linear safety')
 function linearOp(e: E, path: Path): Lin | undefined {
   switch (e.op) {
     case 'var': return e.name === '1' || /[*[\],:⟦⟨⟩|]/.test(e.name) ? undefined : v(e.name) // those characters build cells, monomials, term columns and tuple keys
@@ -151,7 +169,7 @@ export const plainMap = (name: string): boolean => { let ok = plainMaps.get(name
 // form; so tup(tup(a, b), c) has none (its first part is a tuple). A read at it is the cell M[⟨k1|k2|…⟩].
 // A tuple's rest (proj 1 of it) is its parts after the first, while two or more are left (Lean's `parts`).
 function keyParts(e: E, path: Path): Lin[] | undefined {
-  if (e.op === 'proj') { const ps = e.k === 0 ? undefined : keyParts(e.a, path); return ps && ps.length >= 3 ? ps.slice(1) : undefined }
+  if (e.op === 'proj') { const ps = e.k === 0 ? undefined : keyParts(e.a, path); return ps && ps.length >= 3 ? workArraySlice(ps,1,'keyParts:rest') : undefined }
   if (e.op !== 'tup') return undefined
   const a = linear(e.a, path)
   if (!a) return undefined
@@ -168,16 +186,27 @@ function keyParts(e: E, path: Path): Lin[] | undefined {
 // deep term (a k-step run nests k steps) is read once, not once per lookup.
 const termIds = new Map<string, number>(), termTable: (E | C)[] = [], memo = new WeakMap<object, number>()
 function termId(t: E | C): number {
+  startWork('ticks',1,'kernel termId')
   const had = memo.get(t)
   if (had !== undefined) return had
-  const parts = Object.entries(t).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)).map(([key, val]) => (Array.isArray(val) ? `${key}=[${val.map(x => termId(x as E | C)).join(',')}]` : typeof val === 'object' && val !== null ? `${key}=#${termId(val as E | C)}` : `${key}=${JSON.stringify(val)}`))
-  const key = parts.join(';')
+  const entries=workEntries(t,'termId:members'),values=new Map(entries)
+  const keys=workStrings(workMap(entries,entry=>entry[0],'termId:keys'),'termId:sort')
+  const parts=workMap(keys,key=>{
+    const val=values.get(key)
+    if(Array.isArray(val))return `${key}=[${workJoin(workMap(val,x=>String(termId(x as E|C)),'termId:array'),',','termId:array-join')}]`
+    return typeof val==='object'&&val!==null?`${key}=#${termId(val as E|C)}`:`${key}=${workJSON(val,'termId:scalar')}`
+  },'termId:parts')
+  const key = workJoin(parts,';','termId:join')
   let id = termIds.get(key)
   if (id === undefined) { id = termTable.length; termIds.set(key, id); termTable.push(t) }
   memo.set(t, id)
   return id
 }
 export const termColumn = (e: E): string => `⟦${termId(e)}⟧`
+// Output-only state: certificate columns contain these process-local ordinals.
+// Copies protect the table; obtaining a snapshot never registers a new term.
+export const snapshotKernelTermState = () => ({terms:termTable.slice(),identities:[...termIds]})
+export const snapshotKernelTermMemo = (object:object):number|undefined => memo.get(object)
 export const columnTerm = (name: string): E | undefined => { const m = /^⟦(\d+)⟧$/.exec(name); return m ? termTable[Number(m[1])] as E : undefined }
 // Whether the path decides a choice's top (an if's condition, which side of min, max or ∸).
 export function decided(e: E, path: Path): boolean {
@@ -189,23 +218,23 @@ export function decided(e: E, path: Path): boolean {
 // The rows a term column brings: its bounds, true whichever way the choice goes (min(a, b) ≤ a and ≤ b; max(a, b) ≥ a
 // and ≥ b; a ∸ b ≥ a − b and ≤ a), and, once the path decides it, its equality to the branch taken.
 export function termRows(name: string, path: Path): Lin[] {
-  const e = columnTerm(name)!, col = v(name), out: Lin[] = []
+  const e = columnTerm(name)!, col = rowVariable(name,1,'termRows:column'), out: Lin[] = []
   if (e.op === 'min' || e.op === 'max' || e.op === 'sub') {
     const a = linear(e.a, path), b = linear(e.b, path)
     if (a && b) {
-      if (e.op === 'min') out.push(sub(col, a), sub(col, b))
-      if (e.op === 'max') out.push(sub(a, col), sub(b, col))
-      if (e.op === 'sub') out.push(sub(sub(a, b), col), sub(col, a))
+      if (e.op === 'min') out.push(rowSub(col,a,'termRows:min-left'),rowSub(col,b,'termRows:min-right'))
+      if (e.op === 'max') out.push(rowSub(a,col,'termRows:max-left'),rowSub(b,col,'termRows:max-right'))
+      if (e.op === 'sub') out.push(rowSub(rowSub(a,b,'termRows:subtract-inputs'),col,'termRows:subtract-bound'),rowSub(col,a,'termRows:subtract-upper'))
     }
   }
   // An if is one of its two naturals, so at most their sum, whichever way its condition goes (a yes/no's if(c, 1, 0)
   // is at most 1 without deciding c). Only over constant branches: over a variable one (a map's if(c, Given[k], 0)),
   // each such row is one more in every leaf and slows the solve more than it saves.
   if (e.op === 'if') {
-    const a = linear(e.then, path), b = linear(e.else, path), constant = (l: Lin) => Object.entries(l).every(([key, c]) => key === '1' || c === 0)
-    if (a && b && constant(a) && constant(b)) out.push(sub(col, add(a, b)))
+    const a = linear(e.then, path), b = linear(e.else, path), constant = (l: Lin) => everyLinearCell(l,(key,c)=>key==='1'||c===0,'constant branch')
+    if (a && b && constant(a) && constant(b)) out.push(rowSub(col,rowAdd(a,b,'termRows:if-sum'),'termRows:if-bound'))
   }
-  if (decided(e, path)) { const r = linear(e, path); if (r) out.push(sub(col, r), sub(r, col)) }
+  if (decided(e, path)) { const r = linear(e, path); if (r) out.push(rowSub(col,r,'termRows:equal-left'),rowSub(r,col,'termRows:equal-right')) }
   return out
 }
 
@@ -217,14 +246,21 @@ export function termRows(name: string, path: Path): Lin[] {
 // Every coefficient, product and partial sum a safe integer, else no product: a rounded product is past 2^53, but a
 // monomial's other products could bring its sum back under it (and a square's form is the prover's, any float).
 function times(a: Lin, b: Lin): Lin | undefined {
+  if(completeWorkProfile.enabled)return admittedLinearProduct(a,b,(p,q)=>{
+    if(p.includes('⟦')||q.includes('⟦'))return undefined
+    const fs=workStrings(workConcat(p==='1'?[]:factorsOf(p),q==='1'?[]:factorsOf(q),'product:factors'),'product:sort')
+    return fs.length?workJoin(fs,'*','product:join'):'1'
+  },'kernel product',true)
   const out: Lin = Object.create(null)
-  for (const [p, cp] of Object.entries(a)) for (const [q, cq] of Object.entries(b)) {
+  for (const p in a) for (const q in b) {
+    observeTableCells()
+    const cp=a[p]!,cq=b[q]!
     if (p.includes('⟦') || q.includes('⟦')) return undefined
     const fs = [...(p === '1' ? [] : factorsOf(p)), ...(q === '1' ? [] : factorsOf(q))].sort(), key = fs.length ? fs.join('*') : '1', c = (out[key] ?? 0) + cp * cq
     if (!(Number.isSafeInteger(cp) && Number.isSafeInteger(cq) && Number.isSafeInteger(cp * cq) && Number.isSafeInteger(c))) return undefined
     out[key] = c
   }
-  for (const key in out) if (out[key] === 0) delete out[key]
+  for (const key in out) {observeTableCells();if (out[key] === 0) delete out[key]}
   return out
 }
 // A name's factors: split at each '*' outside a cell's brackets (a cell's key may itself read a monomial).
@@ -235,10 +271,11 @@ export function factorsOf(name: string): string[] {
   out = []
   let depth = 0, start = 0
   for (let i = 0; i <= name.length; i++) {
+    observeTableCells()
     const ch = name[i]
     if (ch === '[') depth++
     else if (ch === ']') depth--
-    else if ((ch === '*' && depth === 0) || i === name.length) { out.push(name.slice(start, i)); start = i + 1 }
+    else if ((ch === '*' && depth === 0) || i === name.length) { out.push(workSlice(name,start,i,'factor slice')); start = i + 1 }
   }
   factorMemo.set(name, out)
   return out
@@ -277,6 +314,7 @@ function comparisonOf(c: Extract<C, {a: E}>, path: Path): Comparison {
 // Kleene truth under the path: true, false, or undefined when open (remembered per path and condition).
 const truthMemo = new WeakMap<Path, WeakMap<C, boolean | undefined>>()
 export function truth(c: C, path: Path): boolean | undefined {
+  startWork('ticks',1,'kernel truth')
   if (reuse) return reusing(seenOf(truthSeen, c), path, p => truthOf(c, p))
   let memo = truthMemo.get(path)
   if (!memo) truthMemo.set(path, (memo = new WeakMap()))
@@ -291,7 +329,7 @@ function truthOf(c: C, path: Path): boolean | undefined {
     case 'all': return undefined // closed before a goal is checked; opaque here, so it gives a leaf nothing
     case 'not': { const t = truth(c.x, path); return t === undefined ? undefined : !t }
     case 'and': case 'or': {
-      const ts = c.xs.map(y => truth(y, path)), dominant = c.op === 'or'
+      const ts = workMap(c.xs,y=>truth(y,path),'truth:children'), dominant = c.op === 'or'
       return ts.includes(dominant) ? dominant : ts.every(t => t === !dominant) ? !dominant : undefined
     }
     case '<': case '<=': case '=': {
@@ -325,21 +363,22 @@ export function tupleEq(c: Extract<C, {a: E}>): [C, C] | undefined {
 
 // The linear facts a hypothesis gives under the path (each lin <= 0).
 export function facts(c: C, path: Path, positive = true): Lin[] {
+  startWork('ticks',1,'kernel facts')
   switch (c.op) {
     case 'flag': throw new Error('flags are inlined before the kernel sees them')
     case 'all': return []
     case 'not': return facts(c.x, path, !positive)
     case 'and': case 'or': {
-      if ((c.op === 'and') === positive) return c.xs.flatMap(y => facts(y, path, positive))
-      const open = c.xs.filter(y => truth(y, path) !== !positive)
+      if ((c.op === 'and') === positive) return workFlatMap(c.xs,y=>facts(y,path,positive),'facts:conjunction')
+      const open = workFilter(c.xs,y=>truth(y,path)!==!positive,'facts:disjunction')
       return open.length === 0 ? [k(1)] : open.length === 1 ? facts(open[0]!, path, positive) : []
     }
     case '<': case '<=': case '=': {
       // Two tuples equal is their parts equal (the pairing is a bijection): Lean's facts of `and (eq a1 b1) (eq a2 b2)`.
       const parts = tupleEq(c)
       if (parts) {
-        if (positive) return [...facts(parts[0], path, true), ...facts(parts[1], path, true)]
-        const open = parts.filter(y => truth(y, path) !== true)
+        if (positive) return workConcat(facts(parts[0],path,true),facts(parts[1],path,true),'facts:tuple')
+        const open = workFilter(parts,y=>truth(y,path)!==true,'facts:tuple-open')
         return open.length === 0 ? [k(1)] : open.length === 1 ? facts(open[0]!, path, false) : []
       }
       const cmp = comparison(c, path)
@@ -423,28 +462,36 @@ let reuse = false
 const linearSeen = new WeakMap<E, Seen<Lin | undefined>>(), comparisonSeen = new WeakMap<C, Seen<Comparison>>(), truthSeen = new WeakMap<C, Seen<boolean | undefined>>()
 const seenOf = <K extends object, T>(m: WeakMap<K, Seen<T>>, k: K): Seen<T> => { let s = m.get(k); if (!s) m.set(k, (s = {})); return s }
 function leafRows(goal: Goal, path: Path, factsOf: (h: C) => Lin[]): Constraint[] {
-  const rows: Constraint[] = [...path.values()].map((a, i) => ({...atomOf(a.lin, a.holds), src: {atom: i}}))
-  for (const [i, h] of goal.hyps.entries()) for (const lin of factsOf(h)) rows.push({lin, label: '', src: {fact: i}})
-  const names = new Set(rows.flatMap(r => Object.keys(r.lin).filter(key => key !== '1')))
+  const rows: Constraint[] = [];let atom=0
+  for(const a of path.values()){
+    const lin=a.holds?rowCopy(a.lin,'leafRows:atom-copy'):rowAdd(rowVariable('1',1,'leafRows:atom-one'),rowScale(a.lin,-1,'leafRows:atom-negate'),'leafRows:atom-flip')
+    rows.push({lin,label:'',src:{atom:atom++}})
+  }
+  for (const [i, h] of goal.hyps.entries()) for (const lin of factsOf(h)) rows.push({lin:rowCopy(lin,'leafRows:fact'), label: '', src: {fact: i}})
+  const names = new Set<string>()
+  for(const row of rows)visitLinearCells(row.lin,key=>{if(key!=='1')names.add(key)},'leafRows:names')
   // Two reads of one map whose keys the path proves equal are equal.
-  const cells = [...names].filter(isCell).map(name => ({name, ...cellParts(name)}))
-  for (const [i, p] of cells.entries()) for (const q of cells.slice(i + 1)) {
+  const cells = workMap(workFilter(workSetArray(names,'leafRows:names-copy'),isCell,'leafRows:cell-filter'),name=>({name,...cellParts(name)}),'leafRows:cell-parts')
+  for (let i=0;i<cells.length;i++)for(let j=i+1;j<cells.length;j++){
+    const p=cells[i]!,q=cells[j]!
+    observeTableCells()
     if (p.map !== q.map) continue
     if (!sameKey(p, q, path)) continue
-    rows.push({lin: sub(v(p.name), v(q.name)), label: '', src: {pair: [p.name, q.name]}}, {lin: sub(v(q.name), v(p.name)), label: '', src: {pair: [p.name, q.name]}})
+    const pRow=rowVariable(p.name,1,'leafRows:pair-p'),qRow=rowVariable(q.name,1,'leafRows:pair-q')
+    rows.push({lin: rowSub(pRow,qRow,'leafRows:pair-left'), label: '', src: {pair: [p.name, q.name]}}, {lin: rowSub(qRow,pRow,'leafRows:pair-right'), label: '', src: {pair: [p.name, q.name]}})
   }
   // Each term column's rows, and the columns those rows bring in turn.
-  const seen = new Set<string>(), todo = [...names].filter(n => n.startsWith('⟦'))
+  const seen = new Set<string>(), todo = workFilter(workSetArray(names,'leafRows:todo-copy'),n=>n.startsWith('⟦'),'leafRows:todo-filter')
   while (todo.length) {
     const name = todo.pop()!
     if (seen.has(name)) continue
     seen.add(name)
     for (const lin of termRows(name, path)) {
-      rows.push({lin, label: '', src: {term: name}})
-      for (const key of Object.keys(lin)) if (key !== '1') { names.add(key); if (key.startsWith('⟦') && !seen.has(key)) todo.push(key) }
+      rows.push({lin:rowCopy(lin,'leafRows:term'), label: '', src: {term: name}})
+      visitLinearCells(lin,key=>{if (key !== '1') { names.add(key); if (key.startsWith('⟦') && !seen.has(key)) todo.push(key) }},'leafRows:term-names')
     }
   }
-  for (const name of names) rows.push({lin: {[name]: -1}, label: '', src: {nat: name}})
+  for (const name of names) rows.push({lin: rowVariable(name,-1,'leafRows:natural'), label: '', src: {nat: name}})
   return rows
 }
 // A cell's map and key: M[k] a key, M[⟨k1|k2|…⟩] a tuple's parts (each a canonical text). Split at the outer level only:
@@ -452,6 +499,7 @@ function leafRows(goal: Goal, path: Path, factsOf: (h: C) => Lin[]): Constraint[
 // (kept per name: every leaf reads its cells' keys again; a form is never changed once built)
 const cellMemo = new Map<string, {map: string, key?: Lin, keys?: Lin[]}>()
 export function cellParts(cell: string): {map: string, key?: Lin, keys?: Lin[]} {
+  observeTableCells()
   let out = cellMemo.get(cell)
   if (!out) { if (cellMemo.size > 200_000) cellMemo.clear(); cellMemo.set(cell, (out = cellParts0(cell))) }
   return out
@@ -465,6 +513,7 @@ const splitOuter = (text: string, sep: string): string[] => {
   const parts: string[] = []
   let depth = 0, start = 0
   for (let i = 0; i <= text.length; i++) {
+    observeTableCells()
     const ch = text[i]
     if (ch === '[' || ch === '⟨') depth++
     else if (ch === ']' || ch === '⟩') depth--
@@ -475,8 +524,8 @@ const splitOuter = (text: string, sep: string): string[] => {
 // A canonical text read back: `name:coef` joined by ',' at the outer level.
 const linOf = (text: string): Lin => {
   const out: Lin = Object.create(null)
-  for (const part of splitOuter(text, ',')) if (part) { const at = part.lastIndexOf(':'); out[part.slice(0, at)] = Number(part.slice(at + 1)) }
-  return out
+  for (const part of splitOuter(text, ',')) if ((observeTableCells(part.length + 1), part)) { const at = part.lastIndexOf(':'); out[part.slice(0, at)] = Number(part.slice(at + 1)) }
+  return completeWorkProfile.enabled?rowCopy(out,'linOf:output'):out
 }
 // Two keys the path proves equal: two plain keys whose difference it decides 0 both ways, or two tuples of as many parts,
 // each pair of parts so (Lean's cellEq). A plain key and a tuple are never claimed equal.
@@ -492,15 +541,16 @@ function sameKey(p: {key?: Lin, keys?: Lin[]}, q: {key?: Lin, keys?: Lin[]}, pat
 // product (an index past the leaf's rows), each a row of the same kind, so degrees go higher.
 export function withProducts(rows: Constraint[], pairs: [number, number][], squares: Lin[] = []): Constraint[] {
   const out = [...rows]
-  for (const t of squares) { const tt = times(t, t); out.push(tt ? {lin: scale(tt, -1), label: ''} : {lin: {}, label: ''}) }
+  for (const t of squares) { const tt = times(t, t); out.push(tt ? {lin: rowScale(tt,-1,'withProducts:square'), label: ''} : {lin: {}, label: ''}) }
   for (const [i, j] of pairs) {
     const p = out[i], q = out[j], pq = p && q ? times(p.lin, q.lin) : undefined
-    out.push(pq ? {lin: scale(pq, -1), label: ''} : {lin: {}, label: ''})
+    out.push(pq ? {lin: rowScale(pq,-1,'withProducts:pair'), label: ''} : {lin: {}, label: ''})
   }
   return out
 }
 
 export function check(goal: Goal, tree: Tree, path: Path = new Map()): boolean {
+  observeCheckStep()
   if ('leaf' in tree) return checkRefutation(withProducts(leafConstraints(goal, path), tree.products ?? [], tree.squares), tree.leaf)
   const id = canon(tree.split)
   if (path.has(id) || Object.keys(tree.split).every(key => key === '1')) return false
@@ -538,20 +588,26 @@ export function lemmaPath(lemmas: LemmaCut[], path: Path): Path {
   return active.length ? prependAtoms(active.map(l => ({lin: l.cut, holds: true})), path) : path
 }
 
-export function checkGoalLemmas(goal: Goal, tree: Tree, lemmas: LemmaCut[] = []): boolean {
-  if (!Array.isArray(lemmas)) return false
-  if (!lemmas.length) return check(goal, tree) // Exact legacy path, including all old refusal checks.
+// checkGoalLemmas (Lean's checkGoalFrames with frames, checkGoalLemmas without): the lemma checks unchanged; each frame
+// validated once by frameOk over the counted goal's counts; a leaf sees the active frames' rows in front of its lemma path.
+export function checkGoalLemmas(goal: Goal, tree: Tree, lemmas: LemmaCut[] = [], frames: FrameCut[] = [], counts: Count[] = [], monos: MonoCut[] = [], lins: LinCut[] = []): boolean {
+  if (!Array.isArray(lemmas) || !Array.isArray(frames) || !Array.isArray(monos) || !Array.isArray(lins)) return false
+  if (!lemmas.length && !frames.length && !monos.length && !lins.length) return check(goal, tree) // Exact legacy path, including all old refusal checks.
   try {
+    if (!Array.from(frames).every(frameShape) || !Array.from(monos).every(monoShape) || !Array.from(lins).every(linShape)) return false
+    if (!frames.every(f => frameOk(counts, f)) || !monos.every(m => monoOk(counts, m)) || !lins.every(l => linOk(counts, l))) return false
     if (!Array.from(lemmas).every(l => !!l && typeof l === 'object' && Array.isArray(l.when)
       && Array.from(l.when).every(lemmaLin) && lemmaLin(l.cut) && !!l.tree && typeof l.tree === 'object'
       && (l.slice === undefined || Array.isArray(l.slice) && Array.from(l.slice).every(i => Number.isSafeInteger(i) && i >= 0 && i < goal.hyps.length)))) return false
     for (const l of lemmas) {
+      observeCheckStep()
       const hyps = l.slice === undefined ? goal.hyps : l.slice.map(i => goal.hyps[i]!)
       const path = prependAtoms([{lin: l.cut, holds: false}, ...l.when.map(lin => ({lin, holds: true}))], new Map())
       if (!check({...goal, hyps}, l.tree, path)) return false
     }
     const visit = (t: Tree, path: Path): boolean => {
-      if ('leaf' in t) return check(goal, t, lemmaPath(lemmas, path))
+      if ('leaf' in t) return check(goal, t, framePath(frames, lemmas, path, monos, lins))
+      observeCheckStep()
       const id = canon(t.split)
       if (path.has(id) || Object.keys(t.split).every(key => key === '1')) return false
       return visit(t.yes, new Map(path).set(id, {lin: t.split, holds: true}))
@@ -560,6 +616,188 @@ export function checkGoalLemmas(goal: Goal, tree: Tree, lemmas: LemmaCut[] = [])
     return visit(tree, new Map())
   } catch { return false } // Malformed new payloads, including non-tree lemma references, are refusals.
 }
+
+
+// --- conditional count frames (Count.lean's FrameCuts, MLDR-DESIGN.md 15.7 and 17; Lean-first, checked there) -----------
+// A frame cut names a post count and its pre count by their variables and linear conditions `when` over the goal's
+// table. It is accepted (frameOk) when the two counts share their key and, with every `if` whose condition is decided
+// for every value of the key under `when` resolved (simpE/simpC), their bounds and bodies are the same terms. Where a
+// leaf's original path decides `when`, the rows post − pre ≤ 0 and pre − post ≤ 0 are available to it (framePath, in
+// front of the lemma-cut path). Every function mirrors a Lean definition of the same name.
+export type FrameCut = {when: Lin[], post: string, pre: string}
+const mentionsKey = (t: E | C, name: string): boolean => {
+  switch (t.op) {
+    case 'var': return t.name === name
+    case 'const': case 'flag': return false
+    case 'add': case 'sub': case 'min': case 'max': case 'prod': case 'tup': return mentionsKey(t.a, name) || mentionsKey(t.b, name)
+    case 'mul': case 'proj': return mentionsKey(t.a, name)
+    case 'if': return mentionsKey(t.c, name) || mentionsKey(t.then, name) || mentionsKey(t.else, name)
+    case 'get': return mentionsKey(t.key, name)
+    case '<': case '<=': case '=': return mentionsKey(t.a, name) || mentionsKey(t.b, name)
+    case 'and': case 'or': return t.xs.some(x => mentionsKey(x, name))
+    case 'not': return mentionsKey(t.x, name)
+    case 'all': return mentionsKey(t.c, name)
+    default: return unreachable(t)
+  }
+}
+// Lean's monoE: a term that only rises with any variable (variables, constants, sums, scalings, products, minima, maxima).
+const monoE = (e: E): boolean => e.op === 'var' || e.op === 'const' || ((e.op === 'add' || e.op === 'min' || e.op === 'max' || e.op === 'prod') && monoE(e.a) && monoE(e.b)) || (e.op === 'mul' && monoE(e.a))
+// Lean's zeroK: the key replaced by 0.
+const zeroK = (e: E, key: string): E => {
+  switch (e.op) {
+    case 'var': return e.name === key ? {op: 'const', value: 0} : e
+    case 'const': return e
+    case 'add': case 'sub': case 'min': case 'max': case 'prod': case 'tup': return {op: e.op, a: zeroK(e.a, key), b: zeroK(e.b, key)} as E
+    case 'mul': return {op: 'mul', k: e.k, a: zeroK(e.a, key)}
+    case 'proj': return {op: 'proj', k: e.k, a: zeroK(e.a, key)}
+    case 'get': return {op: 'get', map: e.map, key: zeroK(e.key, key)}
+    case 'if': return {op: 'if', c: e.c, then: zeroK(e.then, key), else: zeroK(e.else, key)}
+    default: return unreachable(e)
+  }
+}
+// Lean's atomK: an atom reading the key, decided for every value of the key from its key-free instance at 0 — the key
+// only on the left and the left rising with it, false at 0 is false everywhere; only on the right, true at 0 is true
+// everywhere.
+const atomK = (op: '<' | '<=', a: E, b: E, path: Path, key: string): boolean | undefined => {
+  if (mentionsKey(a, key) && !mentionsKey(b, key) && monoE(a)) return truth({op, a: zeroK(a, key), b} as C, path) === false ? false : undefined
+  if (!mentionsKey(a, key) && mentionsKey(b, key) && monoE(b)) return truth({op, a, b: zeroK(b, key)} as C, path) === true ? true : undefined
+  return undefined
+}
+// Lean's truthK: atoms reading no key by truth, atoms reading it by atomK, equalities through their inequalities,
+// and / or / not three-valued.
+export function truthK(c: C, path: Path, key: string): boolean | undefined {
+  switch (c.op) {
+    case 'and': { let open = false; for (const x of c.xs) { const t = truthK(x, path, key); if (t === false) return false; if (t === undefined) open = true } return open ? undefined : true }
+    case 'or': { let open = false; for (const x of c.xs) { const t = truthK(x, path, key); if (t === true) return true; if (t === undefined) open = true } return open ? undefined : false }
+    case 'not': { const t = truthK(c.x, path, key); return t === undefined ? undefined : !t }
+    case 'flag': case 'all': return undefined
+    case '<': case '<=': return mentionsKey(c, key) ? atomK(c.op, c.a, c.b, path, key) : truth(c, path)
+    case '=': return !mentionsKey(c, key) ? truth(c, path)
+      : atomK('<=', c.a, c.b, path, key) === false || atomK('<=', c.b, c.a, path, key) === false ? false : undefined
+    default: return unreachable(c)
+  }
+}
+// Lean's cTrue (0 ≤ 0) and cFalse (0 < 0), as the kernel's n-ary conditions: the empty conjunction and disjunction.
+const cTrue: C = {op: 'and', xs: []}, cFalse: C = {op: 'or', xs: []}
+const isTrueC = (c: C) => c.op === 'and' && c.xs.length === 0, isFalseC = (c: C) => c.op === 'or' && c.xs.length === 0
+const zeroOneIf = (e: E): C | undefined => e.op === 'if' && e.then.op === 'const' && e.then.value === 1 && e.else.op === 'const' && e.else.value === 0 ? e.c : undefined
+// Lean's simpC: the terms inside a condition simplified; a conjunct decided true dropped, one decided false collapsing
+// the conjunction, dually for a disjunction and a negation; `(if C then 1 else 0) = 1` is C and `= 0` is ¬C; an atom
+// decided for every value of the key by truthK becomes cTrue or cFalse.
+export function simpC(c: C, path: Path, key: string): C {
+  switch (c.op) {
+    case '<': case '<=': case '=': {
+      const a = simpE(c.a, path, key), b = simpE(c.b, path, key)
+      if (c.op === '=') {
+        const ca = zeroOneIf(a), cb = zeroOneIf(b)
+        if (ca && b.op === 'const' && (b.value === 1 || b.value === 0)) return b.value === 1 ? ca : notC(ca)
+        if (cb && a.op === 'const' && (a.value === 1 || a.value === 0)) return a.value === 1 ? cb : notC(cb)
+      }
+      const out: C = {op: c.op, a, b}, t = truthK(out, path, key)
+      return t === true ? cTrue : t === false ? cFalse : out
+    }
+    case 'and': {
+      const xs: C[] = []
+      for (const x of c.xs) { const y = simpC(x, path, key); if (isFalseC(y)) return cFalse; if (!isTrueC(y)) xs.push(...(y.op === 'and' ? y.xs : [y])) }
+      return xs.length === 1 ? xs[0]! : {op: 'and', xs}
+    }
+    case 'or': {
+      const xs: C[] = []
+      for (const x of c.xs) { const y = simpC(x, path, key); if (isTrueC(y)) return cTrue; if (!isFalseC(y)) xs.push(...(y.op === 'or' ? y.xs : [y])) }
+      return xs.length === 1 ? xs[0]! : {op: 'or', xs}
+    }
+    case 'not': return notC(simpC(c.x, path, key))
+    case 'flag': case 'all': return c
+    default: return unreachable(c)
+  }
+}
+const notC = (y: C): C => isTrueC(y) ? cFalse : isFalseC(y) ? cTrue : y.op === 'not' ? y.x : {op: 'not', x: y}
+// Lean's simpE: each `if` whose condition is decided for every value of the key under the path, resolved; nothing else.
+export function simpE(e: E, path: Path, key: string): E {
+  switch (e.op) {
+    case 'var': case 'const': return e
+    case 'add': case 'sub': case 'min': case 'max': case 'prod': case 'tup': return {op: e.op, a: simpE(e.a, path, key), b: simpE(e.b, path, key)} as E
+    case 'mul': return {op: 'mul', k: e.k, a: simpE(e.a, path, key)}
+    case 'proj': return {op: 'proj', k: e.k, a: simpE(e.a, path, key)}
+    case 'get': return {op: 'get', map: e.map, key: simpE(e.key, path, key)}
+    case 'if': {
+      const t = simpE(e.then, path, key), f = simpE(e.else, path, key), c = simpC(e.c, path, key)
+      return isTrueC(c) ? t : isFalseC(c) ? f : {op: 'if', c, then: t, else: f}
+    }
+    default: return unreachable(e)
+  }
+}
+export const whenPath = (f: FrameCut): Path => new Map(f.when.map(w => [canon(w), {lin: w, holds: true}]))
+const sameTerm = (a: E, b: E): boolean => JSON.stringify(a) === JSON.stringify(b)
+// Lean's frameOk: the two counts share their key, and under `when` their bounds and bodies are the same terms.
+export function frameOk(counts: Count[], f: FrameCut): boolean {
+  const post = counts.find(c => c.v === f.post), pre = counts.find(c => c.v === f.pre)
+  if (!post || !pre || post.key !== pre.key) return false
+  const path = whenPath(f)
+  return sameTerm(simpE(post.below, path, post.key), simpE(pre.below, path, post.key)) && sameTerm(simpE(post.body, path, post.key), simpE(pre.body, path, post.key))
+}
+// Lean's frameRows: post − pre ≤ 0 and pre − post ≤ 0.
+export const frameRows = (f: FrameCut): Lin[] => [{[f.post]: 1, [f.pre]: -1}, {[f.pre]: 1, [f.post]: -1}]
+// Lean's frameActive: eligibility from the original split path only.
+export const frameActive = (f: FrameCut, path: Path): boolean => f.when.every(w => decide(w, path) === true)
+// Lean's framePath: the active frames' rows in front of the lemma-cut path, both read off the original path.
+export function framePath(frames: FrameCut[], lemmas: LemmaCut[], path: Path, monos: MonoCut[] = [], lins: LinCut[] = []): Path {
+  const active = frames.filter(f => frameActive(f, path)), cuts = monos.filter(m => monoActive(m, path)), linear = lins.filter(l => linActive(l, path))
+  return prependAtoms([...linear.flatMap(l => linRows(l).map(lin => ({lin, holds: true}))), ...cuts.flatMap(m => monoRows(m).map(lin => ({lin, holds: true}))), ...active.flatMap(f => frameRows(f).map(lin => ({lin, holds: true})))], lemmaPath(lemmas, path))
+}
+// --- per-key cuts (Count.lean's MonoCut, MLDR-DESIGN.md 17.4; Lean-first, checked there) ----------------------------------
+// A per-key cut claims post ≤ pre for two counts of the same key and bound, proved for every value of the key by this
+// kernel's own `check` on an auxiliary goal: the cut's conditions (reading no key), the key below the bound, and the pre
+// body below the post body at the key. Where a leaf's original path decides every condition (`truth`), the row
+// post − pre ≤ 0 is available to it, in front of the frames' rows. Every function mirrors a Lean definition of the same name.
+export type MonoCut = {when: C[], post: string, pre: string, tree: Tree}
+const monoHyps = (m: MonoCut, post: Count, pre: Count): C[] => [...m.when, {op: '<', a: {op: 'var', name: post.key}, b: post.below}, {op: '<', a: pre.body, b: post.body}]
+export function monoOk(counts: Count[], m: MonoCut): boolean {
+  const post = counts.find(c => c.v === m.post), pre = counts.find(c => c.v === m.pre)
+  if (!post || !pre || post.key !== pre.key || !sameTerm(post.below, pre.below) || mentionsKey(post.below, post.key) || m.when.some(c => mentionsKey(c, post.key))) return false
+  return check({name: 'per-key cut', hyps: monoHyps(m, post, pre)}, m.tree)
+}
+export const monoRows = (m: MonoCut): Lin[] => [{[m.post]: 1, [m.pre]: -1}]
+export const monoActive = (m: MonoCut, path: Path): boolean => m.when.every(c => truth(c, path) === true)
+const monoShape = (m: unknown): m is MonoCut => !!m && typeof m === 'object' && Array.isArray((m as MonoCut).when) && typeof (m as MonoCut).post === 'string'
+  && typeof (m as MonoCut).pre === 'string' && !!(m as MonoCut).tree && typeof (m as MonoCut).tree === 'object'
+// --- linear per-key cuts (Count.lean's LinCut, MLDR-DESIGN.md 17.5; Lean-first, checked there) -----------------------------
+// A linear cut claims Σ pos m·x_v ≤ Σ neg m·x_v over counts of one key and bound, proved for every value of the key by this
+// kernel's own `check` on the auxiliary goal: the cut's conditions (reading no key), the key below the bound, and Σ neg m·body(k)
+// < Σ pos m·body(k). Where a leaf's original path decides every condition (`truth`), its row is available, in front of the per-key
+// cuts' and the frames' rows. The per-key cut is its one-term-a-side case. Every function mirrors a Lean definition of the same name.
+export type LinCut = {when: C[], pos: [number, string][], neg: [number, string][], tree: Tree}
+const linCounts = (counts: Count[], side: [number, string][]): [number, Count][] | undefined => {
+  const out: [number, Count][] = []
+  let total = 0
+  for (const [m, v] of side) {
+    const c = counts.find(k => k.v === v)
+    // A stricter native refusal than Lean: row accumulation must stay exact in JS.
+    if (!c || !Number.isSafeInteger(m) || m < 0 || m > Number.MAX_SAFE_INTEGER - total) return undefined
+    total += m; out.push([m, c])
+  }
+  return out
+}
+const linTerm = (xs: [number, Count][]): E => xs.reduceRight<E>((rest, [m, c]) => ({op: 'add', a: {op: 'mul', k: m, a: c.body}, b: rest}), {op: 'const', value: 0})
+const linSide = (side: [number, string][], sign: number): Lin => {
+ const out:Lin=Object.create(null)
+ for(let i=0;i<side.length;i++){startWork('tableCells',1,'linear cut input');const[m,v]=side[i]!;out[v]=(out[v]??0)+sign*m}
+ return completeWorkProfile.enabled?rowCopy(out,'linear cut side'):out
+}
+export function linOk(counts: Count[], l: LinCut): boolean {
+  const ps = linCounts(counts, l.pos), ns = linCounts(counts, l.neg)
+  if (!ps || !ns || !ps.length && !ns.length) return false
+  const c0 = (ps[0] ?? ns[0])![1]
+  const shape = (xs: [number, Count][]) => xs.every(([, c]) => c.key === c0.key && sameTerm(c.below, c0.below))
+  if (!shape(ps) || !shape(ns) || mentionsKey(c0.below, c0.key) || l.when.some(c => mentionsKey(c, c0.key))) return false
+  return check({name: 'linear cut', hyps: [...l.when, {op: '<', a: {op: 'var', name: c0.key}, b: c0.below}, {op: '<', a: linTerm(ns), b: linTerm(ps)}]}, l.tree)
+}
+export const linRows = (l: LinCut): Lin[] => [add(linSide(l.pos,1),linSide(l.neg,-1))]
+export const linActive = (l: LinCut, path: Path): boolean => l.when.every(c => truth(c, path) === true)
+const linShape = (l: unknown): l is LinCut => !!l && typeof l === 'object' && Array.isArray((l as LinCut).when) && Array.isArray((l as LinCut).pos) && Array.isArray((l as LinCut).neg)
+  && [...(l as LinCut).pos, ...(l as LinCut).neg].every(p => Array.isArray(p) && Number.isSafeInteger(p[0]) && p[0] >= 0 && typeof p[1] === 'string') && !!(l as LinCut).tree && typeof (l as LinCut).tree === 'object'
+const frameShape = (f: unknown): f is FrameCut => !!f && typeof f === 'object' && Array.isArray((f as FrameCut).when) && Array.from((f as FrameCut).when).every(lemmaLin)
+  && typeof (f as FrameCut).post === 'string' && typeof (f as FrameCut).pre === 'string'
 
 // --- machines ----------------------------------------------------------------------------------------------------------
 
@@ -586,26 +824,43 @@ export type Subst = {vars: Record<string, E>, maps: Record<string, (key: E) => E
 // record the kernel reads by a name of the rule or the certificate reads it so, and every Lin is built on no prototype,
 // where a name __proto__ is a key like any other.)
 export const own = <T>(r: Record<string, T>, k: string): T | undefined => (Object.hasOwn(r, k) ? r[k] : undefined)
-export function substE(e: E, s: Subst): E {
-  switch (e.op) {
-    case 'var': return own(s.vars, e.name) ?? e
-    case 'const': return e
-    case 'mul': return {...e, a: substE(e.a, s)}
-    case 'prod': return {...e, a: substE(e.a, s), b: substE(e.b, s)}
-    case 'if': return {op: 'if', c: substC(e.c, s), then: substE(e.then, s), else: substE(e.else, s)}
-    case 'get': { const key = substE(e.key, s), f = own(s.maps, e.map); return f ? f(key) : {op: 'get', map: e.map, key} }
-    case 'add': case 'sub': case 'min': case 'max': case 'tup': return {...e, a: substE(e.a, s), b: substE(e.b, s)}
-    case 'proj': return {...e, a: substE(e.a, s)}
-    default: return unreachable(e)
+function substWith(s: Subst) {
+  const me = new WeakMap<E, E>(), mc = new WeakMap<C, C>()
+  const se = (e: E): E => {
+    const hit = me.get(e)
+    if (hit !== undefined) return hit
+    let out: E
+    switch (e.op) {
+      case 'var': out = own(s.vars, e.name) ?? e; break
+      case 'const': out = e; break
+      case 'mul': case 'proj': { const a = se(e.a); out = a === e.a ? e : {...e, a}; break }
+      case 'if': { const c = sc(e.c), t = se(e.then), f = se(e.else); out = c === e.c && t === e.then && f === e.else ? e : {op: 'if', c, then: t, else: f}; break }
+      case 'get': { const key = se(e.key), f = own(s.maps, e.map); out = f ? f(key) : key === e.key ? e : {op: 'get', map: e.map, key}; break }
+      case 'add': case 'sub': case 'min': case 'max': case 'prod': case 'tup': { const a = se(e.a), b = se(e.b); out = a === e.a && b === e.b ? e : {...e, a, b}; break }
+      default: return unreachable(e)
+    }
+    me.set(e, out)
+    return out
   }
+  const sc = (c: C): C => {
+    const hit = mc.get(c)
+    if (hit !== undefined) return hit
+    let out: C
+    if (c.op === 'flag') { const f = own(s.flags, c.name); if (!f) throw new Error(`unknown flag ${c.name}`); out = f }
+    else if (c.op === 'not') { const x = sc(c.x); out = x === c.x ? c : {op: 'not', x} }
+    else if (c.op === 'all') {
+      const keys = boundOf(c), vars = Object.fromEntries(Object.entries(s.vars).filter(([n]) => !keys.includes(n)))
+      const cc = substWith({...s, vars}).sc(c.c); out = cc === c.c ? c : {...c, c: cc}
+    } else if (c.op === 'and' || c.op === 'or') {
+      const xs = c.xs.map(sc); out = xs.every((y, i) => y === c.xs[i]) ? c : {op: c.op, xs}
+    } else { const a = se(c.a), b = se(c.b); out = a === c.a && b === c.b ? c : {...c, a, b} }
+    mc.set(c, out)
+    return out
+  }
+  return {se, sc}
 }
-export function substC(c: C, s: Subst): C {
-  if (c.op === 'flag') { const f = own(s.flags, c.name); if (!f) throw new Error(`unknown flag ${c.name}`); return f }
-  if (c.op === 'not') return {op: 'not', x: substC(c.x, s)}
-  if (c.op === 'all') { const keys = boundOf(c), vars = Object.fromEntries(Object.entries(s.vars).filter(([n]) => !keys.includes(n))); return {...c, c: substC(c.c, {...s, vars})} }
-  if (c.op === 'and' || c.op === 'or') return {op: c.op, xs: c.xs.map(y => substC(y, s))}
-  return {...c, a: substE(c.a, s), b: substE(c.b, s)}
-}
+export function substE(e: E, s: Subst): E { return substWith(s).se(e) }
+export function substC(c: C, s: Subst): C { return substWith(s).sc(c) }
 const mentions = (c: C, names: string[]): boolean => JSON.stringify(c).match(/"name":"([^"]+)"/g)?.some(m => names.includes(m.slice(8, -1))) ?? false
 // A precondition reads the params and nothing else: no state, no request, no map.
 const aboutParams = (c: C, params: string[]): boolean => !JSON.stringify(c).includes('"op":"get"') && (JSON.stringify(c).match(/"name":"([^"]+)"/g) ?? []).every(m => params.includes(m.slice(8, -1)))
@@ -664,7 +919,31 @@ const across = (r: Run, c: C, state: string[], maps: string[], first: {inputs: R
   maps: Object.fromEntries(maps.map(map => [`${map}'`, (key: E): E => { const f = own(r.at.maps, map); return f ? f(key) : {op: 'get', map, key} }])),
   flags: first.flags,
 })
-const goal = (name: string, r: Run, conclusion: C): Goal => ({name, hyps: [...r.hyps, {op: 'not', x: conclusion}]})
+// A plain range/comparison goal does not need convolution hypotheses. Keeping
+// irrelevant products out avoids eagerly solving nonlinear constraints merely
+// to prove a digit bound. Omitting valid lemmas can only lose proofs, not invent
+// one. A reserved helper read is opaque here, even when its arguments compute.
+const divisionArithmetic = (x: unknown, seen = new Set<object>()): boolean => {
+  if (!x || typeof x !== 'object' || seen.has(x)) return false
+  seen.add(x)
+  const t = x as Record<string, unknown>
+  if (t.op === 'get' && typeof t.map === 'string' && parseWordDivisionName(t.map)) return false
+  if (t.op === 'prod' || t.op === 'add' || t.op === 'sub' || t.op === 'mul') return true
+  return Object.values(x).some(value => divisionArithmetic(value, seen))
+}
+
+const goal = (name: string, r: Run, conclusion: C, checkWord = true): Goal => {
+  const hyps: C[] = [...r.hyps, {op: 'not', x: conclusion}]
+  if (!checkWord) return {name, hyps}
+  // These are kernel-generated consequences of the reserved total Nat helpers,
+  // never caller-supplied assumptions. Domain guards preserve invalid-input cases.
+  const facts = wordDivisionFacts(hyps)
+  if (!facts.length) return {name, hyps}
+  const arithmetic = divisionArithmetic(conclusion)
+  const theory = facts.filter(c => arithmetic || !divisionArithmetic(c))
+  // Search treats the final hypothesis as the negated conclusion.
+  return {name, hyps: [...r.hyps, ...theory, {op: 'not', x: conclusion}], wordDivision: true}
+}
 // A machine's flags as its terms read them (decided before the step, over the frame it starts from): a plain flag its
 // condition (through the flags before it), a quantified flag (one whose condition holds at every key) its 0/1 variable
 // ?f, which `closing` ties to the condition.
@@ -745,7 +1024,13 @@ function reads(t: E | C, out: Reads = {vars: new Set(), maps: new Set(), flags: 
   switch (t.op) {
     case 'var': out.vars.add(t.name); break
     case 'const': break
-    case 'get': out.maps.add(t.map); reads(t.key, out); break
+    case 'get': {
+      const builtin = parseWordDivisionName(t.map)
+      if (builtin) {
+        if (!wordDivisionArgs(t.key, builtin.width)) throw new Error('invalid compact word-division argument tuple')
+      } else out.maps.add(t.map)
+      reads(t.key, out); break
+    }
     case 'flag': out.flags.add(t.name); break
     case 'all': { const inner = reads(t.c); for (const key of boundOf(t)) inner.vars.delete(key); for (const k of ['vars', 'maps', 'flags'] as const) for (const name of inner[k]) out[k].add(name); break }
     case 'not': reads(t.x, out); break
@@ -785,6 +1070,10 @@ export function scope(m: Machine, laws: Law[] = []) {
   // (a count map is read as a map the request carries; a law reads the counts of the state, countsScope says which)
   const counts = Object.keys(m.counts ?? {}), carried = [...(m.inputMaps ?? []), ...counts]
   const names = [...m.params, ...m.inputs, ...state]
+  // Intrinsic reads are interpreted before ordinary maps/functions in BOTH
+  // runtimes. A declaration/write in this namespace must never impersonate one.
+  for (const name of [...maps, ...carried, ...fns]) if (name.startsWith('worddiv$'))
+    throw new Error('worddiv$ is reserved for compact integer-division helpers')
   distinct(m.name, [...names, ...maps, ...carried, ...fns])
   for (const name of [...names, ...maps, ...carried, ...fns, ...flags]) plainName(m.name, name)
   for (const name of Object.keys(m.step.state ?? {})) if (!state.includes(name)) throw new Error(`${m.name}'s step sets ${name}, which isn't in its state`)
@@ -793,20 +1082,21 @@ export function scope(m: Machine, laws: Law[] = []) {
   // read only as a map's key (so every key the maps hold nothing at reads alike); a quantifier is a whole flag, nowhere
   // else.
   const readable = [...maps, ...carried, ...fns]
-  const bound = (what: string, key: string, t: E | C) => {
+  const bound = (what: string, key: string, t: E | C, finite = false) => {
     plainName(what, key)
     if ([...names, ...readable, ...flags].includes(key)) throw new Error(`${what}: the key ${key} is already a name of ${m.name}`)
     // (a count map, like a function, has a value at every key, not cells a runtime can list: read at no key term)
-    keyOnly(what, t, key, [...fns, ...counts])
+    if (!finite) keyOnly(what, t, key, [...fns, ...counts])
   }
   inScope(`${m.name}'s start`, Object.values(m.state), m.params)
   flags.forEach((f, i) => {
     const c = m.step.flags![f]!, what = `${m.name}'s flag ${f}`
     // A quantified flag's body reads no flag (the twin decides quantified flags before the plain ones).
     if (c.op === 'all') {
-      const keys = boundOf(c), body = crossFree(c.c, keys)
+      const finite = finiteBound(c), keys = boundOf(c), body = crossFree(c.c, keys)
+      if (finite) inScope(`${what}'s finite size`, [finite], m.params)
       distinct(what, keys)
-      for (const key of keys) { bound(what, key, body); apart(what, body, key, keys) }
+      for (const key of keys) { bound(what, key, body, finite !== undefined); if (!finite) apart(what, body, key, keys) }
       unquantified(what, c.c); inScope(what, [c.c], [...names, ...keys], readable, [])
     }
     else { unquantified(what, c); inScope(what, [c], names, readable, flags.slice(0, i)) }
@@ -814,6 +1104,7 @@ export function scope(m: Machine, laws: Law[] = []) {
   const arity = mapArities(m, laws)
   for (const [map, w] of Object.entries(m.step.maps ?? {})) {
     const what = `${m.name}'s write to ${map}`
+    if ('finite' in w) throw new Error(`${what}: a finite marker is only for quantifiers, not writes at every key`)
     // At every key of a tuple-keyed map, the key is read as its parts (proj k, or the key whole at a read of the map):
     // the runtimes compute the write at every tuple of parts, each part read as a bound key is.
     if ('each' in w && (own(arity, map) ?? 1) > 1) {
@@ -837,6 +1128,8 @@ export function scope(m: Machine, laws: Law[] = []) {
     for (const key of [law.forall, ...(law.keys ?? [])]) if (key) { plainName(what, key); if ([...names, ...maps, ...carried, ...fns].includes(key)) throw new Error(`${what}'s key ${key} is already a name of ${m.name}`) }
     if (law.keys?.length && (!law.forall || new Set([law.forall, ...law.keys]).size !== law.keys.length + 1)) throw new Error(`${what}: further keys come with a first, each a different name`)
     if (law.name.startsWith('?')) throw new Error(`${what}: a name starting with ? is a flag's (its instances)`)
+    const finite = finiteLawBound(law)
+    if (finite) inScope(`${what}'s finite size`, [finite], m.params)
     unquantified(what, law.holds)
   }
   const keysOf = (l: Law) => [...(l.forall ? [l.forall] : []), ...(l.keys ?? [])]
@@ -904,6 +1197,26 @@ const tupleSides = (u: Extract<C, {a: E}>): [E, E][] | undefined => {
   if (u.op !== '=' || u.a.op !== 'tup' || u.b.op !== 'tup') return undefined
   const as = tupleParts(u.a), bs = tupleParts(u.b)
   return as.length === bs.length ? as.map((a, i) => [a, bs[i]!]) : undefined
+}
+// A marker is a request for exact finite enumeration, never a semantic axiom.
+// The guard remains in the formula sent to closing/assumed and the Lean twin.
+// Bounded.lean proves this exact shape equivalent to enumeration, including n=0.
+export function finiteBound(q: Extract<C, {op: 'all'}>): E | undefined {
+  if (q.finite === undefined) return undefined
+  const bad = () => { throw new Error('a finite quantifier requires one key and the exact guard k < size implies body') }
+  if (typeof q.finite !== 'string' || !q.finite.length || q.keys?.length) return bad()
+  const c = q.c
+  if (c.op !== 'or' || c.xs.length !== 2) return bad()
+  const guard = c.xs[0]!
+  if (guard.op !== 'not' || guard.x.op !== '<' || guard.x.a.op !== 'var' || guard.x.a.name !== q.key) return bad()
+  if (readsKey(guard.x.b, q.key)) return bad()
+  return guard.x.b
+}
+// Prenexing a finite law removes its quantifier, but not its guard or runtime domain.
+export function finiteLawBound(law: Law): E | undefined {
+  if (law.finite === undefined) return undefined
+  if (!law.forall || law.some?.length || law.ex) throw new Error('a finite law requires one universal key and no existential witness metadata')
+  return finiteBound({op: 'all', key: law.forall, ...(law.keys ? {keys: law.keys} : {}), c: law.holds, finite: law.finite})
 }
 export const keyTerm = (e: E, key: string): boolean => e.op === 'var' ? e.name === key
   : e.op === 'add' ? (e.a.op === 'var' && e.a.name === key && !readsKey(e.b, key)) || (e.b.op === 'var' && e.b.name === key && !readsKey(e.a, key))
@@ -1095,7 +1408,7 @@ export function sumMachine(m: Machine, given?: Record<string, E[]>, laws: Law[] 
     ...Object.values(m.step.maps ?? {}).flatMap(w => ('each' in w ? [w.each] : []))]
   const steps: Record<string, E> = Object.create(null), qflags: Record<string, C> = Object.create(null), facts: C[] = [], goals: Goal[] = []
   for (const [s, sum] of sums) {
-    const {term, key} = sum, {flag, x} = sumParts(s), cs = own(covers, s)!
+    const {term, key, reset} = sum, {flag, x} = sumParts(s), cs = own(covers, s)!
     const read = [...new Set([...JSON.stringify(term).matchAll(/"op":"get","map":"([^"]+)"/g)].map(x2 => x2[1]!))]
     const bad = (why: string) => { throw new Error(`${m.name}: the sum ${s}: ${why}`) }
     for (const name of [s, key, flag, x]) { plainName(m.name, name); if (names.includes(name) || Object.hasOwn(m.sums ?? {}, name) && name !== s) bad(`${name} is already a name of the machine`) }
@@ -1110,6 +1423,30 @@ export function sumMachine(m: Machine, given?: Record<string, E[]>, laws: Law[] 
     for (const c of cs) if (JSON.stringify(c).includes('"op":"flag"') || readsKey(c, key) || readsKey(c, x)) bad('a key a step writes it at reads a flag')
     // (Sums.lean's sumOk1: a map the term reads written at one key has that key among the cover keys)
     for (const map of read) { const w = own(m.step.maps ?? {}, map); if (w && !('each' in w) && !cs.some(c => JSON.stringify(c) === JSON.stringify(w.key))) bad(`the key ${map} is written at is no cover key`) }
+    // Plain flags inlined directly to their conditions (matching Progress.lean's eqOrFlag/inlineC and updateOf),
+    // quantified flags kept as `?f = 1`.
+    const lean: Subst = {vars: {}, maps: {}, flags: flagsOf(m)}
+    // Optional key-independent reset guard (Sums.lean's resetOk): unquantified, natural, only declared flags,
+    // reads no key variable (sum.key, x$S, any each-write bound key) and no map aggregated by `term` (even via flags).
+    let resetInlined: C | undefined
+    if (reset !== undefined) {
+      if (!naturalC(reset)) bad('its reset guard has a negative constant or factor')
+      unquantified(`${m.name}: the sum ${s}'s reset`, reset)
+      const rawReset = reads(reset)
+      for (const f of rawReset.flags) if (!Object.hasOwn(flags, f)) bad(`its reset guard reads undeclared flag ${f}`)
+      if (readsKey(reset, key) || readsKey(reset, x)) bad('its reset guard reads a key variable')
+      resetInlined = substC(reset, lean)
+      if (readsKey(resetInlined, key) || readsKey(resetInlined, x)) bad('its reset guard reads a key variable')
+      for (const w of Object.values(m.step.maps ?? {})) {
+        if ('each' in w && (readsKey(reset, w.each) || readsKey(resetInlined, w.each))) bad('its reset guard reads a write key')
+      }
+      const resetMaps = reads(resetInlined).maps
+      if (read.some(mp => resetMaps.has(mp))) bad('its reset guard reads a summed map')
+      for (const map of read) {
+        const w = own(m.step.maps ?? {}, map)
+        if (w && !('each' in w) && (readsKey(substE(w.key, lean), x) || readsKey(substE(w.value, lean), x))) bad(`the write to ${map} reads ${x}`)
+      }
+    }
     const here = (t: E): E => substE(term, {vars: {[key]: t}, maps: {}, flags: same})
     // A map read after the step, over the step's view (Sums.lean's postRd).
     const post = (map: string) => (k2: E): E => {
@@ -1120,19 +1457,39 @@ export function sumMachine(m: Machine, given?: Record<string, E[]>, laws: Law[] 
     }
     const after = (t: E): E => substE(term, {vars: {[key]: t}, maps: Object.fromEntries(read.map(map => [map, post(map)])), flags: same})
     const S: E = {op: 'var', name: s}
-    steps[s] = {op: 'sub', a: {op: 'add', a: S, b: dTerm(after, cs)}, b: dTerm(here, cs)}
+    const delta: E = {op: 'sub', a: {op: 'add', a: S, b: dTerm(after, cs)}, b: dTerm(here, cs)}
+    steps[s] = reset !== undefined ? {op: 'if', c: reset, then: ZERO, else: delta} : delta
     qflags[flag] = {op: 'all', key, c: {op: '<=', a: dTerm(here, [{op: 'var', name: key}, ...cs]), b: S}}
     facts.push({op: 'and', xs: [{op: '<=', a: dTerm(here, cs), b: S}, {op: 'flag', name: flag}]})
-    // A map it reads written at every key: at a key none of the cover keys is, the write keeps the cell. Built as
-    // Sums.lean's sumCoverGoal builds it (each write at every key in the machine's order, its flags inlined as Lean
-    // inlines them: a flag f read as (if f's condition then 1 else 0) = 1), so the Lean export reads these goals as they are.
-    const lean: Subst = {vars: {}, maps: {}, flags: Object.fromEntries(Object.entries(flagsOf(m)).map(([f, c]): [string, C] => [f, flags[f]!.op === 'all' ? c
-      : {op: '=', a: {op: 'if', c, then: {op: 'const', value: 1}, else: ZERO}, b: {op: 'const', value: 1}}]))}
+    // A map it reads written at every key: under ¬reset, at a key none of the cover keys is, the write keeps the cell.
+    // Built as Sums.lean's sumCoverGoal builds it (each write at every key in the machine's order, flags inlined as Lean
+    // inlines them), so the Lean export reads these goals as they are.
+    const X: E = {op: 'var', name: x}
     for (const [map, w] of Object.entries(m.step.maps ?? {})) {
       if (!('each' in w) || !read.includes(map)) continue
-      const X: E = {op: 'var', name: x}
-      goals.push({name: `${s} @cover ${map}`, hyps: [substC(m.assume ?? TRUE_C, lean), ...cellLaws(laws, read, X), ...cs.map((c): C => ({op: 'not', x: {op: '=', a: X, b: c}})),
-        {op: 'not', x: {op: '=', a: substE(substE(w.value, lean), {vars: {[w.each]: X}, maps: {}, flags: {}}), b: {op: 'get', map, key: X}}}]})
+      goals.push({name: `${s} @cover ${map}`, hyps: [
+        substC(m.assume ?? TRUE_C, lean),
+        ...(resetInlined ? [{op: 'not' as const, x: resetInlined}] : []),
+        ...cellLaws(laws, read, X),
+        ...cs.map((c): C => ({op: 'not', x: {op: '=', a: X, b: c}})),
+        {op: 'not', x: {op: '=', a: substE(substE(w.value, lean), {vars: {[w.each]: X}, maps: {}, flags: {}}), b: {op: 'get', map, key: X}}},
+      ]})
+    }
+    // Optional reset goal (Sums.lean's sumResetGoal): under reset, at any key x, the post-step summand is 0.
+    if (resetInlined) {
+      const postInlined = (map: string) => (k2: E): E => {
+        const w = own(m.step.maps ?? {}, map)
+        if (!w) return {op: 'get', map, key: k2}
+        if ('each' in w) return substE(substE(w.value, lean), {vars: {[w.each]: k2}, maps: {}, flags: {}})
+        return {op: 'if', c: {op: '=', a: k2, b: substE(w.key, lean)}, then: substE(w.value, lean), else: {op: 'get', map, key: k2}}
+      }
+      const afterInlined = substE(term, {vars: {[key]: X}, maps: Object.fromEntries(read.map(map => [map, postInlined(map)])), flags: {}})
+      goals.push({name: `${s} @reset`, hyps: [
+        substC(m.assume ?? TRUE_C, lean),
+        resetInlined,
+        ...cellLaws(laws, read, X),
+        {op: 'not', x: {op: '=', a: afterInlined, b: ZERO}},
+      ]})
     }
   }
   // (Sums.lean's sumsC: each sum's facts, then the rest, ending in 0 ≤ 0)
@@ -1170,7 +1527,7 @@ export function obligations(m: Machine, laws: Law[], instances: Record<string, I
   // A law about every two keys keeps its second key as it is: a fresh name nothing else reads, so the goal is about every
   // value of it too (the Lean twin reads it so).
   const proven = (law: Law) => (law.forall ? substC(law.holds, {vars: {[law.forall]: {op: 'var', name: `${law.forall}#`}}, maps: {}, flags: {}}) : law.holds)
-  const pre = preOf(m), u = updateOf(m), assume = m.assume ? [inlineFlags(m, m.assume)] : []
+  const pre = preOf(m), u = updateOf(m), assume = m.assume ? [inlineFlags(m, m.assume)] : [], hasWord = hasWordDivision([m, laws, instances])
   return laws.flatMap((law, i) => {
     if (only !== undefined && i !== only) return []
     // At the start: the precondition, and no request. One step: from a state where the laws hold, a request allowed.
@@ -1178,7 +1535,7 @@ export function obligations(m: Machine, laws: Law[], instances: Record<string, I
     const inst = own(instances, law.name) ?? {}
     const start = given(m, holds(from(startOf(m)), pre), inst)
     const turn = step(holds(given(m, from(), inst), [...pre, ...assume, ...assumed(laws, inst), ...closing(m, inst)]), u)
-    return [goal(`${law.name} @start`, start, atEnd(start, proven(law))), goal(`${law.name} @step`, turn, atEnd(turn, proven(law)))]
+    return [goal(`${law.name} @start`, start, atEnd(start, proven(law)), hasWord), goal(`${law.name} @step`, turn, atEnd(turn, proven(law)), hasWord)]
   })
 }
 
@@ -1434,10 +1791,10 @@ export function progressObligations(m0: Machine, laws: Law[], instances: Instanc
   // causes. Maps a request carries are left as any maps: the step is shown for all of them.
   const before = holds(given(m, from(), instances), [...preOf(m), ...assumed(laws, instances), p.when])
   const asked = holds(reading(before, p.request), closing(m, instances))
-  const caused = step(asked, updateOf(m))
+  const caused = step(asked, updateOf(m)), hasWord = hasWordDivision([m, laws, instances, p])
   return [
-    ...(own ? [goal(`${p.name}: the request is allowed`, asked, substC(inlineFlags(m, own), req))] : []),
-    goal(`${p.name}: the step it causes`, caused, across(caused, p.then, Object.keys(m.state), Object.keys(m.maps ?? {}), {inputs: p.request, flags})),
+    ...(own ? [goal(`${p.name}: the request is allowed`, asked, substC(inlineFlags(m, own), req), hasWord)] : []),
+    goal(`${p.name}: the step it causes`, caused, across(caused, p.then, Object.keys(m.state), Object.keys(m.maps ?? {}), {inputs: p.request, flags}), hasWord),
   ]
 }
 
@@ -1545,8 +1902,8 @@ export function stepLawObligations(machine: Machine, laws: Law[], instances: Ins
   for (const key of [sl.forall, ...(sl.keys ?? [])]) if (key && [...own, ...primes, ...later, ...names].includes(key)) throw new Error(`step law ${sl.name}'s key ${key} is already a name of ${m.name}`)
   if (sl.keys?.length && (!sl.forall || new Set([sl.forall, ...sl.keys]).size !== sl.keys.length + 1)) throw new Error(`step law ${sl.name}: further keys come with a first, each a different name`)
   unquantified(`step law ${sl.name}`, sl.then)
-  inScope(`step law ${sl.name}`, [sl.then], [...taken, ...state.map(n => `${n}'`), ...later, ...(sl.forall ? [sl.forall] : []), ...(sl.keys ?? [])], [...maps, ...carried, ...maps.map(n => `${n}'`), ...laterMaps], flagNames)
-  for (const w of whens) { unquantified(`step law ${sl.name}'s when`, w); inScope(`step law ${sl.name}'s when`, [w], taken, [...maps, ...carried], flagNames) }
+  inScope(`step law ${sl.name}`, [sl.then], [...taken, ...state.map(n => `${n}'`), ...later, ...(sl.forall ? [sl.forall] : []), ...(sl.keys ?? [])], [...maps, ...carried, ...maps.map(n => `${n}'`), ...laterMaps, ...Object.keys(m.fns ?? {})], flagNames)
+  for (const w of whens) { unquantified(`step law ${sl.name}'s when`, w); inScope(`step law ${sl.name}'s when`, [w], taken, [...maps, ...carried, ...Object.keys(m.fns ?? {})], flagNames) }
   if (!naturalC(sl.then) || !whens.every(naturalC)) throw new Error(`step law ${sl.name}: a negative constant or factor is outside the kernel`)
   const u = updateOf(m), assume = m.assume ? [inlineFlags(m, m.assume)] : []
   let run = given(m, holds(from(), preOf(m)), instances)
@@ -1555,7 +1912,7 @@ export function stepLawObligations(machine: Machine, laws: Law[], instances: Ins
     run = step(holds(run, [...assumed(laws, instances), ...assume, ...(whens[j - 1] ? [inlineFlags(m, whens[j - 1]!)] : []), ...closing(m, instances)]), u)
     if (j < k) run = nameState(run, state, j)
   }
-  return [goal(k === 1 ? `${sl.name} @step law` : `${sl.name} @${k} steps`, run, across(run, sl.then, state, maps, {inputs: {}, flags: flagsOf(m)}))]
+  return [goal(k === 1 ? `${sl.name} @step law` : `${sl.name} @${k} steps`, run, across(run, sl.then, state, maps, {inputs: {}, flags: flagsOf(m)}), hasWordDivision([m, laws, instances, sl]))]
 }
 
 // The laws' proof and every step law's tree: all must check.
@@ -1646,7 +2003,8 @@ export function foldObligations(f: Fold, laws: Law[]): Goal[] {
   const assume = [...preOf(f), ...(f.assume ? [f.assume] : [])]
   const leaf = holds(from({vars: {...f.leaf}, maps: {}, flags: {}}), assume)
   const node = step(holds(from(), [...assume, ...laws.flatMap(h => [substC(h.holds, side('l_')), substC(h.holds, side('r_'))])]), {vars: f.node, maps: {}})
-  return laws.flatMap(law => [goal(`${law.name} @leaf`, leaf, atEnd(leaf, law.holds)), goal(`${law.name} @node`, node, atEnd(node, law.holds))])
+  const hasWord = hasWordDivision([f, laws])
+  return laws.flatMap(law => [goal(`${law.name} @leaf`, leaf, atEnd(leaf, law.holds), hasWord), goal(`${law.name} @node`, node, atEnd(node, law.holds), hasWord)])
 }
 
 // --- rationals: Rationals.lean's twin --------------------------------------------------------------------------------
@@ -1686,15 +2044,20 @@ export const qdif = (a: LF, b: LF): QRow => radd(rscale(b.den, a.row), rscale(-a
 // never wrong); and its key, as `canon` writes a Lin (zero coefficients dropped: Lean's `same` compares by value).
 export const qLin = (r: QRow): Lin | undefined => {
   const out: Lin = Object.create(null)
-  for (const [x, c] of r.cs) { if (c < -(2n ** 53n) + 1n || c > 2n ** 53n - 1n) return undefined; out[x] = Number(c) }
+  const iterator=r.cs.entries(),size=r.cs.size
+  for(let i=0;i<size;i++){
+    startWork('tableCells',1,'qLin input');const entry=iterator.next();if(entry.done)throw new Error('rational row changed during traversal')
+    const[x,c]=entry.value;if(c<-(2n**53n)+1n||c>2n**53n-1n)return undefined;out[x]=Number(c)
+  }
+  startWork('tableCells',1,'qLin constant')
   if (r.c !== 0n) { if (r.c < -(2n ** 53n) + 1n || r.c > 2n ** 53n - 1n) return undefined; out['1'] = Number(r.c) }
-  return out
+  return completeWorkProfile.enabled?rowCopy(out,'qLin output'):out
 }
 const linRow = (lin: Lin): QRow | undefined => {
-  if (!Object.values(lin).every(c => Number.isSafeInteger(c))) return undefined
-  const cs = new Map<string, bigint>()
-  for (const [x, c] of Object.entries(lin)) if (x !== '1' && c !== 0) cs.set(x, BigInt(c))
-  return {cs, c: BigInt(lin['1'] ?? 0)}
+  if (!everyLinearCell(lin,(_key,c)=>Number.isSafeInteger(c),'linRow safety')) return undefined
+  const cs = new Map<string, bigint>();let constant=0n
+  visitLinearCells(lin,(x,c)=>{if(x==='1')constant=BigInt(c);else if(c!==0)cs.set(x,BigInt(c))},'linRow conversion')
+  return {cs, c: constant}
 }
 const rowKey = (r: QRow): string | undefined => { const lin = qLin(r); return lin && canon(lin) }
 export function qdec(path: Path, r: QRow): boolean | undefined {
@@ -1768,10 +2131,11 @@ export function qfacts(c: QC, path: Path, pos = true): [QRow, boolean][] {
 export function qLeafRows(goal: QGoal, path: Path): Constraint[] {
   const rows: [QRow, boolean][] = [...[...path.values()].map(a => (a.holds ? [linRow(a.lin)!, false] : [rscale(-1n, linRow(a.lin)!), true]) as [QRow, boolean]),
     ...goal.hyps.flatMap(h => qfacts(h, path))]
-  return rows.flatMap(([r, strict]) => { const lin = qLin(r); return lin ? [{lin, label: '', strict}] : [] })
+  return rows.flatMap(([r, strict]) => { const lin = qLin(r); observeTableCells(lin ? Object.keys(lin).length : 0); return lin ? [{lin, label: '', strict}] : [] })
 }
 // A split on a row the path decides already (or a constant one) is refused, as Lean's checkT refuses it.
 export function checkQTree(goal: QGoal, tree: Tree, path: Path = new Map()): boolean {
+  observeCheckStep()
   if ('leaf' in tree) return !tree.products?.length && !tree.squares?.length && checkRefutation(qLeafRows(goal, path), tree.leaf, false)
   const row = linRow(tree.split), lin = row && qLin(row)
   if (!row || !lin || qdec(path, row) !== undefined) return false
@@ -1903,10 +2267,11 @@ export function countedOk(hyps: C[], cs: Count[], is: CountInst[]): boolean {
 // is a variable; a number 5 would pass `reads` yet be read as the variable "5") and every coefficient a safe integer
 // (Lean's are Int).
 const typed = (is: CountInst[]): boolean => is.every(i => typeof i.wit === 'string' && Number.isSafeInteger(i.unit) && i.terms.every(([z]) => Number.isSafeInteger(z)))
-export function checkCounted(g: CountedGoal, cert: {insts: CountInst[], tree: Tree, lemmas?: LemmaCut[]}): boolean {
+export function checkCounted(g: CountedGoal, cert: {insts: CountInst[], tree: Tree, lemmas?: LemmaCut[], frames?: FrameCut[], monos?: MonoCut[], lins?: LinCut[]}): boolean {
+  observeCheckStep()
   if (!(countedOk(g.hyps, g.counts, cert.insts) && typed(cert.insts))) return false
   const goal = countedGoal(g, cert.insts)
-  return goal !== undefined && checkGoalLemmas(goal, cert.tree, cert.lemmas)
+  return goal !== undefined && checkGoalLemmas(goal, cert.tree, cert.lemmas, cert.frames, g.counts, cert.monos, cert.lins)
 }
 // The goal a certificate's tree refutes: the goal's hypotheses, then the instances' (also what the search and the
 // exporter read), or none.
@@ -1927,7 +2292,7 @@ export function countedGoal(g: CountedGoal, insts: CountInst[]): Goal | undefine
 // split refusals remain intentional (lean-kernel/README.md has the counted-certificate mirror contract).
 export type CountDecl = {map: string, j: string, key: string, below: E, body: E, lo?: string, base?: number}
 export type MapRead = [string, string, E]
-export type CountCert = {reads: MapRead[], insts: CountInst[], tree: Tree, picks?: [string, E[]][], lemmas?: LemmaCut[]}
+export type CountCert = {reads: MapRead[], insts: CountInst[], tree: Tree, picks?: [string, E[]][], lemmas?: LemmaCut[], frames?: FrameCut[], monos?: MonoCut[], lins?: LinCut[]}
 export const postName = (map: string) => `${map}#`
 const declsOf = (m: Machine): CountDecl[] => Object.entries(m.counts ?? {}).map(([map, c]) => ({map, j: c.j, key: c.key, below: c.below, body: c.body, ...(c.base ? {lo: c.lo, base: c.base} : {})}))
 // A declaration's second parameter (Lean's CDecl.lo, base): one parameter is lo = j, base 0.
@@ -2036,19 +2401,21 @@ const readsTyped = (rs: MapRead[]): boolean => Array.isArray(rs) && rs.every(r =
 const witFreshW = (cs: Count[], is: CountInst[], w: string): boolean =>
   cs.every(c => c.v !== w && !readsVar(c.below, w) && !readsVar(c.body, w)) && is.every(j => !readsVar(j.below, w))
 const countedOkW = (cs: Count[], is: CountInst[]): boolean => { const ws = is.map(i => i.wit); return new Set(ws).size === ws.length && is.every(i => witFreshW(cs, is, i.wit)) }
-function checkCountedW(hyps: C[], cs: Count[], cert: {insts: CountInst[], tree: Tree, lemmas?: LemmaCut[]}): boolean {
+function checkCountedW(hyps: C[], cs: Count[], cert: {insts: CountInst[], tree: Tree, lemmas?: LemmaCut[], frames?: FrameCut[], monos?: MonoCut[], lins?: LinCut[]}): boolean {
+  observeCheckStep()
   if (!(countedOkW(cs, cert.insts) && typed(cert.insts))) return false
   const hs = countHyps(cs, cert.insts)
-  return hs !== undefined && checkGoalLemmas({name: 'counted', hyps: [...hyps, ...hs]}, cert.tree, cert.lemmas)
+  return hs !== undefined && checkGoalLemmas({name: 'counted', hyps: [...hyps, ...hs]}, cert.tree, cert.lemmas, cert.frames, cs, cert.monos, cert.lins)
 }
 // checkMC: each declaration's j and lo differ from its key, the reads are fresh, no read is a witness or reads one in
 // its key term, and checkCountedW accepts the counted goal they make (the goal's hypotheses, each read variable equal to
 // its cell; Lean's names the hypotheses it uses, each the goal's).
 export function checkMC(hyps: C[], ds: CountDecl[], k: CountCert): boolean {
+  observeCheckStep()
   if (!(ds.every(d => d.j !== d.key && loOf(d) !== d.key) && picksTyped(k.picks) && readsTyped(k.reads) && Array.isArray(k.insts) && k.insts.every(i => !!i && safeTerm(i.below)) && readsOk(hyps, ds, k.reads))) return false
   if (!k.reads.every(r => k.insts.every(i => i.wit !== r[0] && !readsVar(r[2], i.wit)))) return false
   const cs = toCounts(ds, k.reads)
-  return cs !== undefined && checkCountedW([...hyps, ...k.reads.map(r => readHyp(ds, r)), ...pickHyps(ds, k.reads, k.picks ?? [])], cs, {insts: k.insts, tree: k.tree, lemmas: k.lemmas})
+  return cs !== undefined && checkCountedW([...hyps, ...k.reads.map(r => readHyp(ds, r)), ...pickHyps(ds, k.reads, k.picks ?? [])], cs, {insts: k.insts, tree: k.tree, lemmas: k.lemmas, frames: k.frames, monos: k.monos, lins: k.lins})
 }
 // The goal a certificate's tree refutes (what the search and the exporter read), or none.
 export function mcGoal(hyps: C[], ds: CountDecl[], k: Pick<CountCert, 'reads' | 'insts' | 'picks'>): Goal | undefined {
@@ -2066,14 +2433,14 @@ export function countedObligations(m: Machine, laws: Law[], instances: Record<st
   const proven = (law: Law) => { const h = substC(law.holds, ren); return law.forall ? substC(h, {vars: {[law.forall]: {op: 'var', name: `${law.forall}#`}}, maps: {}, flags: {}}) : h }
   const all = declsOf(m), st = all.filter(d => stateOnly(m, d))
   const after = (at: Subst): CountDecl[] => st.map(d => ({...d, map: postName(d.map), below: substE(d.below, at), body: substE(d.body, at)}))
-  const pre = preOf(m), u = updateOf(m), assume = m.assume ? [inlineFlags(m, m.assume)] : []
+  const pre = preOf(m), u = updateOf(m), assume = m.assume ? [inlineFlags(m, m.assume)] : [], hasWord = hasWordDivision([m, laws, instances])
   return laws.flatMap((law, i) => {
     if (only !== undefined && i !== only) return []
     const inst = own(instances, law.name) ?? {}
     const start = given(m, holds(from(startOf(m)), pre), inst)
     const turn = step(holds(given(m, from(), inst), [...pre, ...assume, ...assumed(laws, inst), ...closing(m, inst)]), u)
-    return [{goal: goal(`${law.name} @start`, start, atEnd(start, proven(law))), decls: after(start.at)},
-      {goal: goal(`${law.name} @step`, turn, atEnd(turn, proven(law))), decls: [...all, ...after(turn.at)]}]
+    return [{goal: goal(`${law.name} @start`, start, atEnd(start, proven(law)), hasWord), decls: after(start.at)},
+      {goal: goal(`${law.name} @step`, turn, atEnd(turn, proven(law)), hasWord), decls: [...all, ...after(turn.at)]}]
   })
 }
 // witsOk: a certificate's witnesses are names nothing of the machine or its laws reads or binds: none of its names, bound

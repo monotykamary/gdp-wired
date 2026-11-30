@@ -39,24 +39,24 @@ import * as I from './extract-ir.ts'
 import type {B, K, N} from './extract-ir.ts'
 import {type Arg, type Event, type Layout, type MapDecl, type Model, Refusal, type Term, type Var, pathOf, readerRun, statedRefusal, type FileURL} from './extract-read.ts'
 import {type Extraction, type Name, fromModel} from './extract.ts'
-import {asset, type Answer, type Inferred, type IntTy, type Recipe, type SType, type SFunc, type SModule, type SS, type SX, type StepObj, type StepPath, type StepPtr, type StepValue, Stepper, iteTerm, mapWritesOf, phiP, rangeLaws, rangeOf, varTerm} from './extract-step.ts'
+import {asset, type Answer, type Inferred, type IntTy, type Recipe, type SType, type SafetySite, type SFunc, type SModule, type SS, type SX, type StepObj, type StepPath, type StepPtr, type StepValue, Stepper, iteTerm, mapWritesOf, phiP, rangeLaws, rangeOf, varTerm} from './extract-step.ts'
 import {type GoCheckOptions, type GoLeaf, checkGo} from './extract-go-check.ts'
-export {proveRule, proveSteps} from './dsl.ts'
+export {minimizeRun, minimizeRunDetailed, proveRule, proveSteps} from './dsl.ts'
 
 // --- the reader's JSON ----------------------------------------------------------------------------------------------
 export type TT = {k: string, go?: string, nullflag?: boolean, fixed?: boolean, box?: boolean, mutex?: boolean, generic?: boolean, name?: string, pkg?: string, own?: boolean, bits?: number, signed?: boolean, untyped?: boolean, ub?: boolean, elem?: number, key?: number,
   fields?: {name: string, t: number, embedded: boolean}[], xfields?: {name: string, t: number, embedded: boolean, exported: boolean}[], methods?: {name: string, ptr: boolean}[], params?: number[], results?: number[], elems?: number[], iface?: boolean, args?: number[], len?: number}
 type GC = {int?: string, bool?: boolean, str?: string, float?: string, other?: string}
 export type GX = {e: string, p: string, t: number, text: string, c?: GC, why?: string, what?: string, b?: GX, n?: string, o?: string, id?: string, x?: GX, y?: GX, op?: string, f?: GX, a?: GX[], k?: string, lo?: GX, hi?: GX, three?: boolean,
-  path?: number[], indirect?: boolean, mptr?: boolean, mtype?: string, mpkg?: string, pkg?: string, builtin?: string, conv?: boolean, ell?: boolean, elts?: {field?: string, k?: GX, v: GX}[], i?: GX, end?: string}
+  path?: number[], indirect?: boolean, mptr?: boolean, mtype?: string, mpkg?: string, pkg?: string, builtin?: string, conv?: boolean, ell?: boolean, elts?: {field?: string, k?: GX, v: GX}[], i?: GX, end?: string, site?: SafetySite, sites?: SafetySite[], checkedType?: number, dims?: number[], vals?: number[], indices?: GX[]}
 export type GS = {s: string, p: string, why?: string, x?: GX, op?: string, l?: GX[], r?: GX[], c?: GX, then?: GS[], else?: GS, init?: GS, tag?: GX, cases?: {list?: GX[], default?: boolean, b: GS[], p: string}[],
   b?: GS[], specs?: {names: {name: string, id: string, t: number, c?: GC}[], v: GX[], const?: boolean, type?: boolean}[], tok?: string, label?: string, st?: GS}
 export type GoParam = {name?: string, id?: string, t: number, variadic?: boolean, ts?: string}
-export type GoFunc = {name: string, p: string, span: [number, number], recv?: {t: number, ptr: boolean, type: string, name?: string, id?: string}, generic?: boolean, params: GoParam[], results: GoParam[], body?: GS[]}
+export type GoFunc = {name: string, p: string, span: [number, number], recv?: {t: number, ptr: boolean, type: string, name?: string, id?: string}, generic?: boolean, params: GoParam[], results: GoParam[], body?: GS[], safetySites?: SafetySite[]}
 // (`lang`: the language the JSON was read from, Go's reader's or another's in its shape, core/c/reader.ts's)
 // (`ctor`: C++'s constructor, run once for the start state, its parameters the rule's)
 // (`dir`: where its files are, for the comments that tag calls and the check's rewritten copies)
-export type GoPkg = {dir?: string, lang?: string, ctor?: GoFunc, package: string, files: {name: string, imports: {path: string, name: string, std: boolean}[]}[], funcs: GoFunc[], types: {name: string, t: number, p: string, span: [number, number]}[],
+export type GoPkg = {dir?: string, lang?: string, safety?: true, ctor?: GoFunc, package: string, files: {name: string, imports: {path: string, name: string, std: boolean}[]}[], funcs: GoFunc[], types: {name: string, t: number, p: string, span: [number, number]}[],
   consts: {name: string, t: number, c: GC, p: string}[], vars: {name: string, t: number, p: string, init?: GX}[], errors: string[], ttab: TT[]}
 
 export type GoOptions = {
@@ -72,6 +72,7 @@ export type GoOptions = {
   fails?: Record<string, string>,
   // true: other packages' code refused where it is called, nothing inferred (core/extract-step.ts's strict)
   strict?: boolean,
+  safety?: boolean,
   // Calls of other code answered by the request (the callee's name: its result's type) or left out (core/extract-step.ts's).
   answers?: Record<string, string>, skip?: string[],
 }
@@ -88,6 +89,7 @@ class Go {
   constructor(readonly pkg: GoPkg, readonly opts: GoOptions, inf?: Inferred) {
     const mod: SModule = {lang: pkg.lang ?? 'go', file: pkg.files[0]?.name ?? 'go', path: pkg.dir ? `${pkg.dir}/${pkg.files[0]?.name ?? ''}` : '', module: pkg.package, root: pkg.dir ?? '', entries: [], recs: {}, funcs: this.funcs, split: false}
     this.g = new Stepper(mod, {entry: opts.entry, ...(opts.onError ? {onError: opts.onError} : {}), ...(opts.answers ? {answers: opts.answers} : {}), ...(opts.skip ? {skip: opts.skip} : {})}, inf)
+    if (opts.safety) this.g.safety = new Map()
     for (const f of pkg.funcs) this.funcs[`${f.recv?.type ?? ''}.${f.name}`] = this.fn(f)
   }
   T(t: number): TT { return this.pkg.ttab[t] ?? {k: 'invalid'} }
@@ -137,7 +139,10 @@ class Go {
     const k = this.T(x.t).k, it = this.intTy(x.t), ret: SType | undefined = it ? {k: 'int', bits: it.bits, signed: it.signed} : k === 'bool' ? {k: 'bool'} : k === 'string' ? {k: 'str'} : undefined
     return this.no(x, why, {ext: name, args: (x.a ?? []).map(y => this.x(y)), kw: [], ...(recv ? {recv: this.x(recv)} : {}), ...(ret ? {ret, ty: this.tname(x.t)} : {}), ...((x as {end?: string}).end ? {end: (x as {end?: string}).end} : {})})
   }
-  at(x: GX): {p: string, text: string} { return {p: x.p, text: x.text} }
+  at(x: GX): {p: string, text: string, site?: SafetySite, ity?: IntTy} {
+    const ity = this.opts.safety && x.checkedType !== undefined ? this.intTy(x.checkedType) ?? refuse(x, 'missing integer operation type in C safety source') : undefined
+    return {p: x.p, text: x.text, ...(this.opts.safety && x.site ? {site: x.site} : {}), ...(ity ? {ity} : {})}
+  }
   // A value as the type it is assigned to: an untyped constant takes the type; an integer stays itself.
   as(v: SX, t: number): SX {
     const ty = this.intTy(t), k = this.T(t).k
@@ -205,6 +210,7 @@ class Go {
         if (xt.k === 'slice' || xt.fixed) return {e: 'lidx', ...at, s: this.x(x.x!), i: this.x(x.i!), ty: this.intTy(xt.elem!)}
         return this.no(x, `${x.text}: an index into a ${this.tname(x.x!.t)}`, {pre: [this.x(x.x!), this.x(x.i!)]})
       }
+      case 'table': return {e: 'table', ...at, sites: x.sites, dims: x.dims, vals: x.vals, indices: (x.indices ?? []).map(y => this.x(y)), ity: this.intTy(x.t), isBool: this.T(x.t).k === 'bool'}
       case 'slice': {
         // s[:len(s)-1] of a slice of the state: its last item taken off (put back in s's own place).
         const h = x.hi, ok = !x.lo && !x.three && h?.e === 'bin' && h.op === '-' && h.y?.c?.int === '1' && h.x?.e === 'call' && h.x.builtin === 'len' && h.x.a?.[0]?.text === x.x!.text
@@ -528,11 +534,13 @@ class Go {
   input(x: Var, t: number, sel: B): V { return this.g.valueOfIn(x, this.intTy(t), sel) }
   // The arguments of a method or a function: each an input (a pointer to a struct of the package a fresh object whose
   // fields read are inputs, a *big.Int one whose value is).
-  bindParams(fn: GoFunc, sel: B, p0: Path): {p: Path, args: Arg[], params: {name: string, t: number, arg: Arg}[]} {
+  bindParams(fn: GoFunc, sel: B, p0: Path, skipIdx = -1): {p: Path, args: Arg[], params: {name: string, t: number, arg: Arg}[]} {
     const g = this.g, args: Arg[] = [], params: {name: string, t: number, arg: Arg}[] = []
     let p = p0
     if (fn.params.some(x => x.variadic)) refuse(fn, `${fn.name}: a variadic method`)
-    for (const pa of fn.params) {
+    for (let idx = 0; idx < fn.params.length; idx++) {
+      if (idx === skipIdx) continue
+      const pa = fn.params[idx]!
       const name = `${fn.name}_${pa.name ?? 'arg'}`, tt = this.T(pa.t), s = this.scalar(pa.t)
       let v: V, arg: Arg
       if (typeof s !== 'string') { const x = g.newVar(name, s, 'input'); v = this.input(x, pa.t, sel); arg = {k: 'input', name: x.name} }
@@ -590,18 +598,48 @@ class Go {
 // --- the model --------------------------------------------------------------------------------------------------------
 // (answers: the calls answered, each request's values the last argument of its event; ranges: each one's type's)
 export type GoClock = {p: string, end: string, callee: string}
-export type GoRead = {clocks?: GoClock[], answers?: (Answer & {range?: [number, number]})[], leftOut?: string[], ctor?: {name: string, t: number, arg: Arg}[], model: Model, edges: B[], unsigned: string[], leaves: GoLeaf[], spans: [string, number, number][], entry: string, methods: {name: string, ptr: boolean, params: {name: string, t: number, arg: Arg}[], results: number[], err: boolean}[]}
+export type GoRead = {safety?: {sites: (SafetySite & {condition: B})[]}, clocks?: GoClock[], answers?: (Answer & {range?: [number, number]})[], leftOut?: string[], ctor?: {name: string, t: number, arg: Arg}[], model: Model, edges: B[], unsigned: string[], leaves: GoLeaf[], spans: [string, number, number][], entry: string, methods: {name: string, ptr: boolean, pkgParam?: number, params: {name: string, t: number, arg: Arg}[], results: number[], err: boolean}[]}
 type ListOp = {op: 'push', x: V, when: B} | {op: 'pop', when: B} | {op: 'set', i: N, x: V, when: B}
+// The parameter index of a Go package function that carries *entry (unique *entry param, or param 0 if several), or -1.
+export function goPkgRecvParam(pkg: GoPkg, f: GoFunc, entryT: number): number {
+  if ((pkg.lang && pkg.lang !== 'go') || f.recv || !f.body || f.generic || f.params.some(p => p.variadic)) return -1
+  const hits: number[] = []
+  for (let i = 0; i < f.params.length; i++) {
+    const pt = pkg.ttab[f.params[i]!.t]
+    if (pt?.k === 'ptr' && pt.elem === entryT) hits.push(i)
+  }
+  return hits.length === 1 ? hits[0]! : hits[0] === 0 ? 0 : -1
+}
 // Read with the boundary inferred unless strict (core/extract-step.ts's readStep: each refused run adds what the next
 // infers): Go's check can't stub a call, so a call of another package is left out where nothing reads its value.
 export function readGo(pkg: GoPkg, opts: GoOptions): GoRead {
+  if (opts.safety) {
+    const at = pkg.files[0]?.name ?? '?'
+    if (!pkg.safety || pkg.lang !== 'c') refuse(at, 'C safety requires the checked source reader')
+    if (Object.keys(opts.answers ?? {}).length || opts.skip?.length || Object.keys(opts.domains ?? {}).length) refuse(at, 'safety does not allow inferred boundaries or custom domains')
+    if (opts.onError === 'discard') refuse(at, 'C safety does not allow discarding state writes on failure')
+    return readGo1(pkg, {...opts, onError: 'refuse'}, new Go(pkg, {...opts, onError: 'refuse'}))
+  }
+  if (pkg.safety) refuse(pkg.files[0]?.name ?? '?', 'checked C source requires safety lowering')
   if (!opts.entry && !opts.strict) {
-    // No entry: the package's one struct whose exported methods write it (core/extract-step.ts's writesState).
-    const g = new Go(pkg, opts).g, writing = (t: string) => pkg.funcs.filter(f => f.recv?.type === t && f.body && (pkg.lang === 'c' || pkg.lang === 'cpp' || /^[A-Z]/.test(f.name)) && g.writesState(`${t}.${f.name}`, new Set([g.mod.funcs[`${t}.${f.name}`]?.recv ?? ''])))
-    const cands = pkg.types.filter(t => writing(t.name).length)
+    // No entry: the package's one struct whose exported methods (or package functions taking *Struct) write it.
+    const g = new Go(pkg, opts).g
+    const writing = (t: string) => pkg.funcs.filter(f => f.recv?.type === t && f.body && (pkg.lang === 'c' || pkg.lang === 'cpp' || /^[A-Z]/.test(f.name)) && g.writesState(`${t}.${f.name}`, new Set([g.mod.funcs[`${t}.${f.name}`]?.recv ?? ''])))
+    let cands = pkg.types.filter(t => writing(t.name).length)
+    let byPkgFunc = false
+    if (!cands.length && (!pkg.lang || pkg.lang === 'go')) {
+      const writingPkg = (td: GoPkg['types'][number]) => pkg.funcs.filter(f => {
+        if (!/^[A-Z]/.test(f.name)) return false
+        const idx = goPkgRecvParam(pkg, f, td.t)
+        const id = idx >= 0 ? f.params[idx]!.id : undefined
+        return !!id && g.writesState(`.${f.name}`, new Set([id]))
+      })
+      cands = pkg.types.filter(t => pkg.ttab[t.t]?.k === 'struct' && writingPkg(t).length)
+      byPkgFunc = cands.length > 0
+    }
     if (cands.length !== 1) refuse(pkg.files[0]?.name ?? '?', cands.length ? `several structs write their state (${cands.map(t => t.name).join(', ')}): name one (entry)` : 'no struct whose exported methods write it: name the entry')
     const r = readGo(pkg, {...opts, entry: cands[0]!.name})
-    r.model.notes.unshift(`the entry inferred: ${cands[0]!.name}, the struct whose exported methods write it`)
+    r.model.notes.unshift(`the entry inferred: ${cands[0]!.name}, the struct whose exported ${byPkgFunc ? 'package functions' : 'methods'} write it`)
     return r
   }
   if (opts.strict) return readGo1(pkg, opts, new Go(pkg, opts))
@@ -645,15 +683,35 @@ function readGo1(pkg: GoPkg, o: GoOptions, go: Go): GoRead {
       if (pa.id) p = g.bindLocal(pa.id, it ? {t: 'num', e: I.nvar(v.name), ty: it} : {t: 'bool', e: I.bvar(v.name)}, fn, p)
     }
     p = g.bindLocal('this', {t: 'ptr', to: {k: 'obj', id: 'this', path: []}}, fn, p)
+    const ctorCut = g.safety ? new Set<string>() : undefined, ctorDead = g.safety ? new Set<string>() : undefined
+    if (g.safety) {
+      if (fn.safetySites === undefined) refuse(fn, 'missing pre-lowering C safety site inventory on initializer')
+      g.safetyCutSites = ctorCut; g.safetyDeadSites = ctorDead
+    }
     const flow = g.block(go.fn(fn).body, p), ends = [...flow.rets.map(([q]) => q), ...(flow.live ? [flow.live] : [])]
+    if (g.safety) {
+      const expected = new Set((fn.safetySites ?? []).map(s => `${s.kind}:${s.where}`))
+      for (const s of fn.safetySites ?? []) {
+        const key = `${s.kind}:${s.where}`
+        if (!ctorCut!.has(key) && !ctorDead!.has(key)) refuse(fn, `unaccounted C safety initializer site (${s.kind} at ${s.where})`)
+      }
+      for (const k of ctorCut!) if (!expected.has(k)) refuse(fn, `uninventoried C safety initializer cut (${k})`)
+      if ([...g.safety.values()].some(s => !(s.condition.op === 'const' && !s.condition.v))) refuse(fn, 'a constructor with a possible C safety fault')
+      g.safety.clear(); g.safetyCutSites = undefined; g.safetyDeadSites = undefined
+    }
     if (g.refusals.length > n0 || !ends.length) refuse(fn, 'a constructor that can fail (the rule\'s start is where it leaves the object)')
     const m = materialize(go, g.join(ends, fn)!, fn)
     if (m.lists.size || m.maps.size) refuse(fn, 'a constructor that writes an array (a list starts as zeros)')
     ctorInit = m.leaves
   }
-  // The methods: each an event.
+  // The methods (and Go package functions taking *Entry): each an event.
   const all = pkg.funcs.filter(f => f.recv?.type === opts.entry && f.body)
-  const chosen = opts.methods ? opts.methods.map(n => all.find(f => f.name === n) ?? refuse(td, `no method ${opts.entry}.${n} with a body`)) : all.filter(f => /^[A-Z]/.test(f.name))
+  const methodNames = new Set(all.map(f => f.name))
+  const pkgFuncs = pkg.funcs.filter(f => !methodNames.has(f.name) && goPkgRecvParam(pkg, f, td.t) >= 0)
+  const exportedMethods = all.filter(f => /^[A-Z]/.test(f.name))
+  const chosen = opts.methods
+    ? opts.methods.map(n => all.find(f => f.name === n) ?? pkgFuncs.find(f => f.name === n) ?? refuse(td, `no method ${opts.entry}.${n} with a body`))
+    : exportedMethods.length ? exportedMethods : pkgFuncs.filter(f => /^[A-Z]/.test(f.name))
   if (!chosen.length) refuse(td, `${opts.entry} has no methods to read`)
   const names = chosen.map(f => f.name), ev = g.newVar('method', {k: 'choice', values: names}, 'input')
   const evL = {op: 'var' as const, name: ev.name, values: names}
@@ -667,23 +725,51 @@ function readGo1(pkg: GoPkg, o: GoOptions, go: Go): GoRead {
     g.method = fn.name
     const sel = I.is(evL, fn.name)
     let p: Path = {pc: [sel], locals: new Map(), heap: new Map(heap), called: [], locks: [], defers: []}
-    const bound = go.bindParams(fn, sel, p), args = bound.args, params = bound.params
+    const beforeInput = g.refusals.length
+    const pkgIdx = fn.recv ? -1 : goPkgRecvParam(pkg, fn, td.t)
+    const bound = go.bindParams(fn, sel, p, pkgIdx), args = bound.args, params = bound.params
     p = bound.p
     // (an out-parameter a path leaves as the caller gave it: what the caller gave, an input, read at the start)
-    for (const pa of fn.params) { const pt = go.T(pa.t); if (pt.k === 'ptr' && go.T(pt.elem!).box && (go.T(pt.elem!).fields ?? []).length === 1 && boxKept(lowered0(fn), pa.id)) g.lazyFieldIn(`in:${fn.name}_${pa.name ?? 'arg'}`, 'value', p, fn) }
-    // The receiver.
+    for (let idx = 0; idx < fn.params.length; idx++) { if (idx === pkgIdx) continue; const pa = fn.params[idx]!; const pt = go.T(pa.t); if (pt.k === 'ptr' && go.T(pt.elem!).box && (go.T(pt.elem!).fields ?? []).length === 1 && boxKept(lowered0(fn), pa.id)) g.lazyFieldIn(`in:${fn.name}_${pa.name ?? 'arg'}`, 'value', p, fn) }
+    if (g.safety) p = g.assume(p, I.not(I.or(...g.refusals.slice(beforeInput))))
+    // The receiver (or the *Entry parameter of a package function).
     if (fn.recv?.id) p = g.bindLocal(fn.recv.id, fn.recv.ptr ? {t: 'ptr', to: {k: 'obj', id: 'this', path: []}} : {t: 'struct', ty: String(td.t), f: fields}, fn, p)
+    else if (pkgIdx >= 0) {
+      const rp = fn.params[pkgIdx]!
+      if (rp.id) p = g.bindLocal(rp.id, {t: 'ptr', to: {k: 'obj', id: 'this', path: []}}, fn, p)
+      g.notes.add(`${fn.name}: package function taking *${opts.entry} (parameter ${rp.name || `#${pkgIdx + 1}`} bound as the rule's state)`)
+    }
     const errAt = fn.results.length && go.T(fn.results.at(-1)!.t).k === 'error' ? fn.results.length - 1 : -1
     const kept = fn.results.filter((_, i) => i !== errAt)
     if (kept.length > 1) refuse(fn, `${fn.name} returns ${kept.length} values (a result kept is one value)`)
     const lowered = lowered0(fn)
     g.spans.set(`${opts.entry}.${fn.name}`, [fn.p.split(':')[0]!, fn.span[0], fn.span[1]])
+    const methodCut = g.safety ? new Set<string>() : undefined, methodDead = g.safety ? new Set<string>() : undefined
+    if (g.safety) {
+      if (fn.safetySites === undefined) refuse(fn, 'missing pre-lowering C safety site inventory')
+      g.safetyCutSites = methodCut; g.safetyDeadSites = methodDead
+    }
+    const beforeBody = g.refusals.length
     const flow = g.block(lowered.body, p)
+    if (g.safety) {
+      g.safetyCutSites = undefined; g.safetyDeadSites = undefined
+      const expected = new Set(fn.safetySites!.map(s => `${s.kind}:${s.where}`))
+      for (const s of fn.safetySites!) {
+        const key = `${s.kind}:${s.where}`
+        if (!methodCut!.has(key) && !methodDead!.has(key)) refuse(fn, `unaccounted C safety source site (${s.kind} at ${s.where})`)
+        g.registerSafety(s)
+      }
+      for (const k of methodCut!) if (!expected.has(k)) refuse(fn, `uninventoried C safety cut (${k})`)
+    }
+    if (g.safety && g.refusals.length !== beforeBody) refuse(fn, 'an untracked refusal on a C safety source path')
+    if (g.safety && flow.live && fn.results.length) { const c = g.cond(flow.live); if (!(c.op === 'const' && !c.v)) refuse(fn, 'a non-void C method with a reachable fallthrough') }
     if (flow.brk?.length) refuse(fn, 'a break outside a switch')
     const rets: [Path, V[]][] = [...flow.rets.map(([q, v]) => [q, (v as {xs: V[]}).xs] as [Path, V[]]), ...(flow.live ? [[flow.live, []] as [Path, V[]]] : [])]
     // An error returned: a refusal (where it isn't nil), the state as it was there.
     const ok: [Path, V[]][] = []
     for (const [q0, vs] of rets) {
+      const prefix = g.cond(q0)
+      if (g.safety && prefix.op === 'const' && !prefix.v) continue
       const q = {...q0, locks: q0.locks.filter(k => !q0.defers.includes(k))}
       if (q.locks.length) refuse(fn, `${fn.name} returns with a mutex locked`)
       const fails = opts.fails?.[fn.name]
@@ -691,6 +777,7 @@ function readGo1(pkg: GoPkg, o: GoOptions, go: Go): GoRead {
         // A result the caller states is the failure where it compares so: a refusal there, as an error is.
         const m = /^\s*(==|!=|<=|>=|<|>)\s*(-?\d+|true|false)\s*$/.exec(fails) ?? refuse(fn, `fails: ${JSON.stringify(fails)} (a comparison with a constant: '< 0', '!= 0', '== false')`)
         const r = vs[0] ?? refuse(fn, `${fn.name} returns nothing to compare (fails: ${fails})`)
+        if (g.safety && !['true', 'false'].includes(m[2]!) && !Number.isSafeInteger(Number(m[2]))) refuse(fn, 'an inexact configured failure constant')
         const k: V = m[2] === 'true' || m[2] === 'false' ? {t: 'bool', e: m[2] === 'true' ? I.T : I.F} : {t: 'num', e: I.num(Number(m[2]))}
         // (no failure where the result's bounds and the path's facts exclude it: an item of a uint8_t is never < 0)
         const kv = Number(m[2]), e = r.t === 'num' ? r.e : undefined, op = m[1]!
@@ -706,7 +793,23 @@ function readGo1(pkg: GoPkg, o: GoOptions, go: Go): GoRead {
         if (!(is.op === 'const' && is.v)) ok.push([g.assume(q, I.not(is)), vs])
       } else ok.push([q, vs])
     }
-    if (!ok.length) refuse(fn, `${fn.name} always fails`)
+    if (!ok.length) {
+      if (!g.safety) refuse(fn, `${fn.name} always fails`)
+      // This method still exists as an event: a fault can be its only exit.
+      // Its normal slot values are immaterial on faults (the monitor stutters).
+      const vs: V[] = fn.results.map(r => go.T(r.t).k === 'bool' ? {t: 'bool', e: I.F} : {t: 'num', e: I.num(0), ty: go.intTy(r.t)})
+      const dummy = g.assume(p, I.F)
+      for (const pa of params) {
+        const pt = go.T(pa.t)
+        if (pt.k !== 'ptr' || !go.T(pt.elem!).box) continue
+        const id = `in:${fn.name}_${pa.name}`, obj = dummy.heap.get(id)
+        if (obj?.k === 'rec' && !obj.f.has('value')) {
+          const et = go.T(pt.elem!).fields![0]!.t
+          dummy.heap.set(id, {...obj, f: new Map(obj.f).set('value', go.T(et).k === 'bool' ? {t: 'bool', e: I.F} : {t: 'num', e: I.num(0), ty: go.intTy(et)})})
+        }
+      }
+      ok.push([dummy, vs])
+    }
     // The kept result: by the path that returned it (a local the join merges).
     const ri = fn.results.findIndex((_, i) => i !== errAt)
     const final = g.join(ok.map(([q, vs]) => (kept.length ? {...q, locals: new Map(q.locals).set('$ret', vs[ri]!)} : q)), fn)!, acc = final.locals.get('$ret')!
@@ -737,7 +840,7 @@ function readGo1(pkg: GoPkg, o: GoOptions, go: Go): GoRead {
     if (more.length) results[fn.name] = {k: 'rec', fields: [...(out ? [['result', out[0]] as [string, string]] : []), ...more.map(([n]) => [n.slice(fn.name.length + 1), n] as [string, string])]}
     finals.push({sel, ...materialize(go, final, fn), ...(out ? {out} : {}), ...(more.length ? {more} : {})})
     events.push({select: {[ev.name]: fn.name}, call: fn.name, args})
-    methods.push({name: fn.name, ptr: !!fn.recv?.ptr, params, results: fn.results.map(r => r.t), err: errAt >= 0})
+    methods.push({name: fn.name, ptr: fn.recv ? fn.recv.ptr : true, ...(pkgIdx >= 0 ? {pkgParam: pkgIdx} : {}), params, results: fn.results.map(r => r.t), err: errAt >= 0})
   }
   // The lazy inputs' records: the fields read.
   const recOf = (a: Arg): Arg => (a.k === 'lazy' ? {k: 'rec', fields: (g.lazyIn.get(`in:${a.prefix}`)?.fields ?? []).map(([f, n]) => [f, {k: 'input', name: n} as Arg])} : a)
@@ -788,6 +891,8 @@ function readGo1(pkg: GoPkg, o: GoOptions, go: Go): GoRead {
   for (const [n, ops] of Object.entries(listWrites)) { used.add(n); for (const o of ops) { mention(o.when); if (o.op !== 'pop') mention(o.x.e); if (o.op === 'set') mention(o.i) } }
   const refuseB = I.or(...g.refusals)
   mention(refuseB)
+  const safety = g.safety ? {sites: [...g.safety.values()]} : undefined
+  for (const s of safety?.sites ?? []) mention(s.condition)
   for (const n of Object.keys(writes)) used.add(n)
   // A map's nil flag and a big.Int's go with their value.
   for (const l of go.leaves) {
@@ -821,7 +926,7 @@ function readGo1(pkg: GoPkg, o: GoOptions, go: Go): GoRead {
   // Unsigned inputs are naturals (the input's kind); a state variable's sort is the printer's to decide (a natural where
   // every write is proven one: a wrap by cases may not be, though it stays within the type, which its law says).
   const unsigned = [...g.ints].filter(([n, ty]) => { const [lo, hi] = rangeOf(ty); return lo === 0 && hi > 0 && (g.inputs.some(v => v.name === n) || cparams.some(v => v.name === n)) }).map(([n]) => n)
-  return {...(g.now ? {clocks: [...go.clocks.values()]} : {}), ...(pkg.ctor ? {ctor: ctorArgs} : {}), ...(g.leftOut.size ? {leftOut: [...g.leftOut]} : {}), model, edges: g.edges, unsigned, leaves: go.leaves.filter(l => l.kind === 'frame' || state.some(v => v.name === l.name) || maps.some(d => d.name === l.name) || lists.some(d => d.name === l.name)), spans: [...g.spans.values()], entry: opts.entry, methods, ...(answers.length ? {answers} : {})}
+  return {...(safety ? {safety} : {}), ...(g.now ? {clocks: [...go.clocks.values()]} : {}), ...(pkg.ctor ? {ctor: ctorArgs} : {}), ...(g.leftOut.size ? {leftOut: [...g.leftOut]} : {}), model, edges: g.edges, unsigned, leaves: go.leaves.filter(l => l.kind === 'frame' || state.some(v => v.name === l.name) || maps.some(d => d.name === l.name) || lists.some(d => d.name === l.name)), spans: [...g.spans.values()], entry: opts.entry, methods, ...(answers.length ? {answers} : {})}
 }
 function termOf(v: V | undefined, at: {p: string}): Term {
   // (none: a path that ends without the value, which a reader of malformed source may join in)
@@ -937,6 +1042,10 @@ export function goNames(read: GoRead): Name[] {
     const code = l.path.join('.')
     if (l.kind === 'map') out.push({code, rule: l.name, role: 'state', map: {fields: m.maps.find(d => d.name === l.name)?.fields.map(f => f.name) ?? []}})
     else if (l.kind === 'bignil' || l.kind === 'mapnil') { const n = out.find(x => x.code === code && x.role === 'state'); if (n) n.none = l.name; else out.push({code, rule: '', role: 'state', none: l.name}) }
+    else if (l.kind === 'list') {
+      const declaration = m.lists?.find(d => d.name === l.name)
+      out.push({code, rule: l.name, role: 'state', list: {scalar: true, ...(declaration?.len === undefined ? {} : {length: declaration.len})}})
+    }
     else if (l.kind === 'int' || l.kind === 'bool' || l.kind === 'str' || l.kind === 'big') out.push({code, rule: l.name, role: 'state'})
   }
   const arg = (a: Arg, code: string, role: 'param' | 'input', method?: string) => {
@@ -945,10 +1054,13 @@ export function goNames(read: GoRead): Name[] {
   }
   for (const c of read.ctor ?? []) arg(c.arg, c.name, 'param')
   for (const mt of read.methods) for (const pa of mt.params) arg(pa.arg, pa.name, 'input', mt.name)
-  for (const a of read.answers ?? []) out.push({code: a.key, rule: a.inputs.name, role: 'answer', ...(a.inputs.none ? {none: a.inputs.none} : {})})
+  for (const a of read.answers ?? []) out.push({code: a.key, rule: a.inputs.name, role: 'answer', native: {kind: 'answer', key: a.key}, ...(a.inputs.none ? {none: a.inputs.none} : {})})
   for (const [method, r] of Object.entries(m.results ?? {})) {
     if (r.k === 'scalar') out.push({code: 'result', rule: r.name, role: 'result', method})
-    else if (r.k === 'rec') for (const [f, n] of r.fields) out.push({code: f === 'result' ? 'result' : f, rule: n, role: 'result', method})
+    else if (r.k === 'rec') for (const [f, n] of r.fields) {
+      out.push({code: f === 'result' ? 'result' : f, rule: n, role: 'result', method})
+      out.push({code: `result.${f}`, rule: n, role: 'result', method})
+    }
   }
   if (m.event) out.push({code: 'method', rule: m.event, role: 'method'})
   return out

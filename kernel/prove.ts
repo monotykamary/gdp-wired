@@ -1,3 +1,7 @@
+import {retainFamily, retainFrom} from '../core/proof-output.ts'
+import {wordDivisionCuts} from './word-division-cuts.ts'
+import type {SearchTermination} from '../core/search-termination.ts'
+import {checkWatchdog} from '../core/search-watchdog.ts'
 // An untrusted prover for the kernel: grows a split tree until every leaf's constraints are refuted by solve(), splitting
 // on whatever atom the hypotheses leave open (an if's condition, a min's or ∸'s comparison, a disjunction's atoms, two
 // reads of one map at keys not yet known equal or apart). Its trees go to kernel.check; nothing it says is trusted.
@@ -11,29 +15,43 @@
 import {type C, type E, type Law, type Machine, cpair, evalC, evalE, walkOnce} from '../core/machine.ts'
 import {type Lin, type Step, add, costs, env, k, refuteFast, scale, solve, sub, v, work} from '../core/solver.ts'
 import {checkRefutation} from '../core/check.ts'
+import {fullWork as rawFullWork} from '../core/work-meter.ts'
+import {stepWork, stepWorkProfile} from '../core/step-work.ts'
+import {completeWorkProfile} from '../core/work-profile.ts'
+import {projectedSearchWork, proxySearchState} from '../core/search-policy.ts'
+import {BudgetExpired, admittedWork, startWork, workLedger} from '../core/work-admission.ts'
+import {type WorkAmount, workDivide, workFromNumber, workMultiply, workToNumber} from '../core/work-amount.ts'
+export {BudgetExpired} from '../core/work-admission.ts'
+import {traceNow, withTraceWorkScope} from '../core/trace-clock.ts'
 import {allowNode, allowTranslated, certCyclic, certOn, certSearch, stepCertFloor, translateMs, closingInsts, crossCyclic, type CyclicVerdict, cyclicOn, cycLog, hasQuantified, loopNodes, machineNodes, proveCyclic, reqTS, searchedStepNodes, skMachine, timedKind, withWitness, translatedProof, uncovered, uncoveredWhy} from '../core/cyclic.ts'
 import type {TStats} from '../core/translate.ts'
 import type {Cyclic} from './cyclic.ts'
 import {proveSome, someLaws} from '../core/exists.ts'
 import {REFUTED, growCdcl} from './cdcl.ts'
 import {type Diagram, type Patterns, decide, eprMeter, pastEprCap, patternsOf, withEprCap} from './epr.ts'
+import {extendFunctionInstances, hasFunctionInstances} from './function-instances.ts'
 import {projected, tupleParts} from './kernel.ts'
 import {modelValueTerms} from './model-values.ts'
 import {proverRows} from './prover-rows.ts'
+import {type DagInterner, dagInterner, preSplitBySelector, preSplitOn, preSplitTerms} from './dag-split.ts'
+import {hasDagBlowup, hypAstInfo} from './reader.ts'
 import {type Goal, type Instances, type Liveness, type Loop, type Path, type Seen, type StepLaw, type Tree, assumed, atomOf, boundOf, canon, canonFlip, cellParts, columnTerm, decided, factorsOf, isCell, isMonomial, stepZone, check, checkLaws, checkStepLaws, historyMachine, plainOf, substC, substE, leafConstraints, leafConstraintsReusing, reusing, linear, livenessHelpful, livenessParts, strongly, loopMachine, obligations, plainKey, progressObligations, stepLawObligations, trueC, truth, unreachable, witnessesOf, withProducts} from './kernel.ts'
 
 // The atoms the path leaves open, in evaluation order: deciding any of them makes progress.
-function openE(e: E, path: Path, out: Lin[]): void {
+// Linear-size hypotheses run the unmemoized traversal directly; shared DAGs whose unrolled size
+// blows up switch to memoized per-call traversal in O(distinct DAG nodes).
+function openEPlain(e: E, path: Path, out: Lin[]): void {
+  if (completeWorkProfile.enabled) checkWorkEndpoint('open expression')
   switch (e.op) {
     case 'var': case 'const': return
-    case 'mul': return openE(e.a, path, out)
-    case 'prod': return (openE(e.a, path, out), openE(e.b, path, out))
-    case 'get': return openE(e.key, path, out)
-    case 'tup': return (openE(e.a, path, out), openE(e.b, path, out))
-    case 'proj': return openE(e.a.op === 'tup' ? (e.k === 0 ? e.a.a : e.a.b) : e.a, path, out)
-    case 'if': { const t = truth(e.c, path); if (t === undefined) openC(e.c, path, out); else openE(t ? e.then : e.else, path, out); return }
+    case 'mul': return openEPlain(e.a, path, out)
+    case 'prod': return (openEPlain(e.a, path, out), openEPlain(e.b, path, out))
+    case 'get': return openEPlain(e.key, path, out)
+    case 'tup': return (openEPlain(e.a, path, out), openEPlain(e.b, path, out))
+    case 'proj': return openEPlain(e.a.op === 'tup' ? (e.k === 0 ? e.a.a : e.a.b) : e.a, path, out)
+    case 'if': { const t = truth(e.c, path); if (t === undefined) openCPlain(e.c, path, out); else openEPlain(t ? e.then : e.else, path, out); return }
     case 'add': case 'sub': case 'min': case 'max': {
-      openE(e.a, path, out), openE(e.b, path, out)
+      openEPlain(e.a, path, out), openEPlain(e.b, path, out)
       const a = linear(e.a, path), b = linear(e.b, path)
       if (a && b && !decided(e, path)) out.push(e.op === 'sub' ? sub(b, a) : sub(a, b))
       return
@@ -41,13 +59,14 @@ function openE(e: E, path: Path, out: Lin[]): void {
     default: return unreachable(e)
   }
 }
-function openC(c: C, path: Path, out: Lin[]): void {
+function openCPlain(c: C, path: Path, out: Lin[]): void {
+  if (completeWorkProfile.enabled) checkWorkEndpoint('open condition')
   if (truth(c, path) !== undefined) return
   if (c.op === 'flag' || c.op === 'all') return
-  if (c.op === 'not') return openC(c.x, path, out)
-  if (c.op === 'and' || c.op === 'or') return c.xs.forEach(y => openC(y, path, out))
+  if (c.op === 'not') return openCPlain(c.x, path, out)
+  if (c.op === 'and' || c.op === 'or') return c.xs.forEach(y => openCPlain(y, path, out))
   // (two tuples equal: their parts' equalities, the kernel's reading)
-  if (c.op === '=' && c.a.op === 'tup' && c.b.op === 'tup') return [c.a.a, c.a.b].forEach((x, i) => openC({op: '=', a: x, b: i ? (c.b as {b: E}).b : (c.b as {a: E}).a}, path, out))
+  if (c.op === '=' && c.a.op === 'tup' && c.b.op === 'tup') return [c.a.a, c.a.b].forEach((x, i) => openCPlain({op: '=', a: x, b: i ? (c.b as {b: E}).b : (c.b as {a: E}).a}, path, out))
   const a = linear(c.a, path), b = linear(c.b, path), own: Lin[] = []
   if (a && b) {
     const d = sub(a, b)
@@ -55,30 +74,116 @@ function openC(c: C, path: Path, out: Lin[]): void {
     else if (c.op === '<') own.push(add(d, k(1)))
     else own.push(d, scale(d, -1))
   }
-  openE(c.a, path, out), openE(c.b, path, out)
+  openEPlain(c.a, path, out), openEPlain(c.b, path, out)
   out.push(...own)
 }
-// A hypothesis is settled when it gives facts that are all its content: here, when its truth is decided, or it is a
-// conjunction of settled parts / a linear comparison. A disjunction is settled only once one disjunct is left open and
-// that one is settled: facts from its last disjunct are not all its content while a case inside it is still open.
-function openH(c: C, path: Path, out: Lin[], positive = true): void {
-  if (c.op === 'not') return openH(c.x, path, out, !positive)
-  if ((c.op === 'and' && positive) || (c.op === 'or' && !positive)) return c.xs.forEach(y => openH(y, path, out, positive))
+function openHPlain(c: C, path: Path, out: Lin[], positive = true): void {
+  if (completeWorkProfile.enabled) checkWorkEndpoint('open hypothesis')
+  if (c.op === 'not') return openHPlain(c.x, path, out, !positive)
+  if ((c.op === 'and' && positive) || (c.op === 'or' && !positive)) return c.xs.forEach(y => openHPlain(y, path, out, positive))
   if (c.op === 'and' || c.op === 'or') {
     if (truth(c, path) !== undefined) return
     const open = c.xs.filter(y => truth(y, path) !== !positive)
-    if (open.length === 1) openH(open[0]!, path, out, positive)
-    else openC(c, path, out)
+    if (open.length === 1) openHPlain(open[0]!, path, out, positive)
+    else openCPlain(c, path, out)
     return
   }
   if (c.op === 'flag' || c.op === 'all') return
   if (c.op === '=' && c.a.op === 'tup' && c.b.op === 'tup') {
     const parts: C[] = [{op: '=', a: c.a.a, b: c.b.a}, {op: '=', a: c.a.b, b: c.b.b}]
-    return openH(positive ? {op: 'and', xs: parts} : {op: 'or', xs: parts.map((x): C => ({op: 'not', x}))}, path, out, true)
+    return openHPlain(positive ? {op: 'and', xs: parts} : {op: 'or', xs: parts.map((x): C => ({op: 'not', x}))}, path, out, true)
   }
   const before = out.length
-  openE(c.a, path, out), openE(c.b, path, out)
-  if (out.length === before && !positive && c.op === '=' && truth(c, path) === undefined) openC(c, path, out)
+  openEPlain(c.a, path, out), openEPlain(c.b, path, out)
+  if (out.length === before && !positive && c.op === '=' && truth(c, path) === undefined) openCPlain(c, path, out)
+}
+type OpenSeen = {p: Set<object>, n: Set<object>, t: Map<object, boolean>}
+const openSeenNew = (): OpenSeen => ({p: new Set(), n: new Set(), t: new Map()})
+function openEDag(e: E, path: Path, out: Lin[], seen: Map<object, boolean>): boolean {
+  if (completeWorkProfile.enabled) checkWorkEndpoint('open expression')
+  if (e.op === 'var' || e.op === 'const') return false
+  const hit = seen.get(e)
+  if (hit !== undefined) return hit
+  seen.set(e, false)
+  const before = out.length
+  let had = false
+  switch (e.op) {
+    case 'mul': had = openEDag(e.a, path, out, seen); break
+    case 'prod': case 'tup': { const a = openEDag(e.a, path, out, seen), b = openEDag(e.b, path, out, seen); had = a || b; break }
+    case 'get': had = openEDag(e.key, path, out, seen); break
+    case 'proj': had = openEDag(e.a.op === 'tup' ? (e.k === 0 ? e.a.a : e.a.b) : e.a, path, out, seen); break
+    case 'if': { const t = truth(e.c, path); had = t === undefined ? openCDag(e.c, path, out, seen) : openEDag(t ? e.then : e.else, path, out, seen); break }
+    case 'add': case 'sub': case 'min': case 'max': {
+      const ea = openEDag(e.a, path, out, seen), eb = openEDag(e.b, path, out, seen)
+      const a = linear(e.a, path), b = linear(e.b, path)
+      if (a && b && !decided(e, path)) out.push(e.op === 'sub' ? sub(b, a) : sub(a, b))
+      had = ea || eb || out.length > before
+      break
+    }
+    default: return unreachable(e)
+  }
+  had = had || out.length > before
+  seen.set(e, had)
+  return had
+}
+function openCDag(c: C, path: Path, out: Lin[], seen: Map<object, boolean>): boolean {
+  if (completeWorkProfile.enabled) checkWorkEndpoint('open condition')
+  if (c.op === 'flag' || c.op === 'all') return false
+  const hit = seen.get(c)
+  if (hit !== undefined) return hit
+  seen.set(c, false)
+  if (truth(c, path) !== undefined) return false
+  const before = out.length
+  let had = false
+  if (c.op === 'not') had = openCDag(c.x, path, out, seen)
+  else if (c.op === 'and' || c.op === 'or') { for (const y of c.xs) if (openCDag(y, path, out, seen)) had = true }
+  // (two tuples equal: their parts' equalities, the kernel's reading)
+  else if (c.op === '=' && c.a.op === 'tup' && c.b.op === 'tup') {
+    for (const [i, x] of [c.a.a, c.a.b].entries()) if (openCDag({op: '=', a: x, b: i ? (c.b as {b: E}).b : (c.b as {a: E}).a}, path, out, seen)) had = true
+  } else {
+    const a = linear(c.a, path), b = linear(c.b, path), own: Lin[] = []
+    if (a && b) {
+      const d = sub(a, b)
+      if (c.op === '<=') own.push(d)
+      else if (c.op === '<') own.push(add(d, k(1)))
+      else own.push(d, scale(d, -1))
+    }
+    const ea = openEDag(c.a, path, out, seen), eb = openEDag(c.b, path, out, seen)
+    out.push(...own)
+    had = ea || eb || out.length > before
+  }
+  had = had || out.length > before
+  seen.set(c, had)
+  return had
+}
+// A hypothesis is settled when it gives facts that are all its content: here, when its truth is decided, or it is a
+// conjunction of settled parts / a linear comparison. A disjunction is settled only once one disjunct is left open and
+// that one is settled: facts from its last disjunct are not all its content while a case inside it is still open.
+function openHDag(c: C, path: Path, out: Lin[], positive: boolean, seen: OpenSeen): void {
+  if (completeWorkProfile.enabled) checkWorkEndpoint('open hypothesis')
+  const bag = positive ? seen.p : seen.n
+  if (bag.has(c)) return
+  bag.add(c)
+  if (c.op === 'not') return openHDag(c.x, path, out, !positive, seen)
+  if ((c.op === 'and' && positive) || (c.op === 'or' && !positive)) return c.xs.forEach(y => openHDag(y, path, out, positive, seen))
+  if (c.op === 'and' || c.op === 'or') {
+    if (truth(c, path) !== undefined) return
+    const open = c.xs.filter(y => truth(y, path) !== !positive)
+    if (open.length === 1) openHDag(open[0]!, path, out, positive, seen)
+    else openCDag(c, path, out, seen.t)
+    return
+  }
+  if (c.op === 'flag' || c.op === 'all') return
+  if (c.op === '=' && c.a.op === 'tup' && c.b.op === 'tup') {
+    const parts: C[] = [{op: '=', a: c.a.a, b: c.b.a}, {op: '=', a: c.a.b, b: c.b.b}]
+    return openHDag(positive ? {op: 'and', xs: parts} : {op: 'or', xs: parts.map((x): C => ({op: 'not', x}))}, path, out, true, seen)
+  }
+  const ea = openEDag(c.a, path, out, seen.t), eb = openEDag(c.b, path, out, seen.t)
+  if (!ea && !eb && !positive && c.op === '=' && truth(c, path) === undefined) openCDag(c, path, out, seen.t)
+}
+function openH(c: C, path: Path, out: Lin[], positive = true): void {
+  if (hasDagBlowup(c)) openHDag(c, path, out, positive, openSeenNew())
+  else openHPlain(c, path, out, positive)
 }
 
 // Pairs of reads of one map whose keys the path doesn't yet compare. With `pairedKeys.skip` (core/data.ts), reads at
@@ -131,6 +236,7 @@ function openCells(rows: {lin: Lin}[], path: Path): Lin[] {
   const cs = names.map(cellKey)
   const dec = (lin: Lin) => path.get(canon(lin))?.holds ?? (path.has(canonFlip(lin)) ? !path.get(canonFlip(lin))!.holds : undefined)
   for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) {
+    if (completeWorkProfile.enabled) checkWorkEndpoint('open cell pair')
     if (cs[i]!.map !== cs[j]!.map) continue
     if (cs[i]!.keys || cs[j]!.keys) { const t = cs[i]!.keys && cs[j]!.keys ? tupleOpen(names[i]!, names[j]!, cs[i]!.keys!, cs[j]!.keys!, dec) : undefined; if (t) out.push(t); continue }
     const pair = cellPair(names[i]!, names[j]!), d = pair.d
@@ -184,11 +290,11 @@ export function parseKey(text: string): Lin {
 // the time in the solver and in building rows. Off unless `profile.on`; the counters cost nothing then.
 export const profile: {on: boolean, goals: {name: string, ms: number, nodes: number, solves: number, solveMs: number, rowsMs: number, proven: boolean}[], solves: number, solveMs: number, rowsMs: number, nodes: number} =
   {on: false, goals: [], solves: 0, solveMs: 0, rowsMs: 0, nodes: 0}
-const timed = <T>(f: () => T, add: (ms: number) => void): T => { if (!profile.on) return f(); const t = performance.now(); try { return f() } finally { add(performance.now() - t) } }
+const timed = <T>(f: () => T, add: (ms: number) => void): T => { if (!profile.on) return f(); const t = traceNow(); try { return f() } finally { add(traceNow() - t) } }
 export const solveKinds: Record<string, {n: number, ms: number, rows: number}> = {}
 const solveP = (rows: Parameters<typeof solve>[0], maxRows?: number): ReturnType<typeof solve> => {
   if (!profile.on) return solve(rows, maxRows)
-  const t = performance.now(), out = solve(rows, maxRows), ms = performance.now() - t
+  const t = traceNow(), out = solve(rows, maxRows), ms = traceNow() - t
   profile.solves++; profile.solveMs += ms
   const s = (solveKinds[out.kind] ??= {n: 0, ms: 0, rows: 0}); s.n++; s.ms += ms; s.rows += rows.length
   return out
@@ -212,19 +318,33 @@ export type Outcome = {tree: Tree, nodes: number} | {stuck: 'sat' | 'unknown', w
 let deadline = Infinity, deadlineEpr = 0
 // EPR has its own work counter. Debit it from a counted deadline, not from clock(): the protocol engine already
 // accounts for EPR in its own clock. A scope's anchor charges all its queries, including nested and failed ones.
-const eprTimeSince = (start: number): number => rate ? (eprMeter.n - start) / rate : 0
+const searchRate = (): number => proxySearchState()?.rate ?? rate
+const eprTimeSince = (start: number): number => searchRate() ? (eprMeter.n - start) / searchRate() : 0
 // The clock every budget here reads (grow's `until`, withDeadline's; core/cyclic.ts's and core/data.ts's searches): wall
 // time, or within `counted` the work the prover has done (the solver's rows read and made, each node's rows), `perMs`
 // units a millisecond, so that what a search's budget lets it try, and so its verdict, doesn't depend on the machine's
 // speed. A counted search inside another reads the outer's clock.
 // With `full`, the clock reads the cost model below in place of work.n.
 let rate = 0, meter = (): number => work.n
-export const clock = (): number => (rate ? meter() / rate : performance.now())
+export const clock = (): number => {
+  const proxy = proxySearchState()
+  if (proxy) return proxy.rate ? (proxy.model ? projectedSearchWork() : work.n) / proxy.rate : projectedSearchWork() / fullRate
+  return completeWorkProfile.enabled ? workToNumber(workDivide(admittedWork(), workFromNumber(fullRate))) : stepWorkProfile.enabled ? fullWork() / fullRate : (rate ? meter() / rate : performance.now())
+}
 export function counted<T>(perMs: number, f: () => T, full = false): T {
-  if (rate) return f()
-  const outer = deadline
-  rate = perMs; deadline = Infinity; meter = full ? fullWork : () => work.n
-  try { return f() } finally { rate = 0; deadline = outer }
+  return withTraceWorkScope(() => {
+    const proxy = proxySearchState()
+    if (proxy) {
+      if (proxy.rate) return f()
+      const outer = proxy.deadline, outerEpr = proxy.deadlineEpr, model = proxy.model
+      proxy.rate = perMs; proxy.model = full; proxy.deadline = Infinity
+      try { return f() } finally { proxy.rate = 0; proxy.model = model; proxy.deadline = outer; proxy.deadlineEpr = outerEpr }
+    }
+    if (rate || completeWorkProfile.enabled) return f()
+    const outer = deadline
+    rate = perMs; deadline = Infinity; meter = full ? fullWork : () => work.n
+    try { return f() } finally { rate = 0; deadline = outer }
+  })
 }
 // The cost model: what a query does, by kind (core/solver.ts's costs), each weighed to the milliseconds a Modal 2-vCPU
 // container takes for it, `fullRate` units a millisecond at the median query: elimination's pairs and the float
@@ -234,47 +354,192 @@ export function counted<T>(perMs: number, f: () => T, full = false): T {
 // the solver and each node read, which the incremental search reads whole no more: on 7,027 root queries of 20 ms or
 // more (research/query/fit.py on runs/query/cal2: the 332 step goals, CHC sat and unsat, ITS, the false step goals and
 // the real-world corpus), work.n did 28 to 377 units a ms (p10, p90), the model 120 to 401.
-const model: [keyof typeof costs, number][] = [['fm', 2.33], ['fcells', 0.0123], ['plainRows', 7.93], ['values', 0.672], ['copies', 0.735], ['edges', 0.0435],
-  ['scan', 0.0765], ['pivotRows', 0.599], ['unitRows', 15.6], ['unfoldRows', 0.735], ['goalNodes', 0.492], ['translateRows', 7.93]]
 export const fullRate = 250
-export const fullWork = (): number => { let n = 0; for (const [k, w] of model) n += w * costs[k]; return n }
+export const fullWork = (): number => stepWork() + rawFullWork()
+// Only heuristic readers use this. fullWork and every admission stay authoritative.
+export const searchWork = (): number => proxySearchState() ? projectedSearchWork() : fullWork()
+
+// Explicit synchronous work scopes. The default paths do not enter one yet:
+// count/plain migrations and legacy deadline-reset semantics are separate steps.
+let budgetUnitsEnd: number | undefined
+let admissionRefusedAt: number | undefined
+export const inBudget = (): boolean => completeWorkProfile.enabled ? workLedger.inBudget() : budgetUnitsEnd !== undefined
+export const inWorkScope = (): boolean => inBudget() || rate !== 0 || stepWorkProfile.enabled
+// Search endpoints follow the active clock; legacy real walls remain separate.
+export const searchNow = (): number => inWorkScope() ? clock() : performance.now()
+export const budgetEnd = (): number => {
+  if (proxySearchState()) return Infinity
+  if (!completeWorkProfile.enabled) return (budgetUnitsEnd ?? Infinity) / fullRate
+  const end = workLedger.endpoint()
+  return end === null ? Infinity : workToNumber(workDivide(end, workFromNumber(fullRate)))
+}
+// Hard-stop checkpoints must not turn a local search deadline into a whole-run stop.
+export function checkWorkEndpoint(phase: string): void {
+  checkWatchdog(phase)
+  if (completeWorkProfile.enabled) { workLedger.check(phase); return }
+  if (budgetUnitsEnd !== undefined && (admissionRefusedAt === budgetUnitsEnd || fullWork() > budgetUnitsEnd)) throw new BudgetExpired(phase)
+}
+// Pre-step admission for new native primitive counters. No credit is minted and
+// no local deadline is promoted to whole-search cancellation.
+export function checkWorkAdmission(units: number, phase: string): void {
+  if (!Number.isFinite(units) || units < 0) throw new RangeError('work charge must be finite and nonnegative')
+  if (completeWorkProfile.enabled) { workLedger.checkAmount(workFromNumber(units), phase); return }
+  if (budgetUnitsEnd !== undefined && (admissionRefusedAt === budgetUnitsEnd || fullWork() + units > budgetUnitsEnd)) {
+    admissionRefusedAt = budgetUnitsEnd
+    throw new BudgetExpired(phase)
+  }
+}
+export function remainingWork(): number {
+  if (completeWorkProfile.enabled) { const left = workLedger.available(); return left === null ? Infinity : workToNumber(left) }
+  return budgetUnitsEnd === undefined ? Infinity : admissionRefusedAt === budgetUnitsEnd ? 0 : Math.max(0, budgetUnitsEnd - fullWork())
+}
+export function checkBudget(phase: string): void {
+  if (completeWorkProfile.enabled) { workLedger.check(phase); return }
+  if (budgetUnitsEnd !== undefined && (admissionRefusedAt === budgetUnitsEnd || fullWork() > budgetUnitsEnd
+    || completeWorkProfile.enabled && clock() > withinDeadline(budgetEnd()))) throw new BudgetExpired(phase)
+}
+export function withBudget<T>(units: number | WorkAmount, f: () => T): T {
+  if (completeWorkProfile.enabled) {
+    const grant = typeof units === 'number' ? workFromNumber(units) : units
+    // Opening a real quota must not introduce a heuristic counted region.
+    if (proxySearchState()) return withTraceWorkScope(() => workLedger.withBudget(grant, () => {
+      checkBudget('entry'); const result = f(); checkBudget('completion'); return result
+    }))
+    return counted(fullRate, () => workLedger.withBudget(grant, () => {
+      checkBudget('entry'); const result = f(); checkBudget('completion'); return result
+    }), true)
+  }
+  if (typeof units !== 'number') throw new Error('exact work budgets require the full-work profile')
+  if (!Number.isFinite(units) || units < 0) throw new RangeError('work budget must be finite and nonnegative')
+  // Never silently interpret units using a legacy work.n/count-rate island.
+  if (rate && meter !== fullWork) throw new Error('work budget requires the outer full-work clock')
+  return counted(fullRate, () => {
+    checkWorkEndpoint('inherited admission')
+    const previous = budgetUnitsEnd, previousRefused = admissionRefusedAt
+    budgetUnitsEnd = Math.min(previous ?? Infinity, workCap, fullWork() + units)
+    try {
+      return withWork(budgetUnitsEnd, () => withDeadline(budgetEnd(), () => {
+        checkBudget('entry')
+        const result = f()
+        // The final checker is inside the allowance, not free completion work.
+        checkBudget('completion')
+        return result
+      }))
+    } finally {
+      // A refusal at a shared endpoint remains visible after an inner scope;
+      // a genuinely smaller child allowance cannot poison a larger parent.
+      admissionRefusedAt = admissionRefusedAt === budgetUnitsEnd && previous === budgetUnitsEnd ? previous : previousRefused
+      budgetUnitsEnd = previous
+    }
+  }, true)
+}
 // A goal's own budget where its caller gives none, outside a counted search: the cost model's work, groundRate units a
 // millisecond of the budget (below fullRate: the queries of 10 s or more did 163 to 271 units a ms at their median, by
 // group of the run above, so a long goal's budget takes about the wall time it had), so a goal left unknown is left so
 // on any machine; a deadline it is grown within stays.
 const groundRate = 180
 let workCap = Infinity
-export const withWork = <T>(cap: number, f: () => T): T => { const outer = workCap; workCap = Math.min(outer, cap); try { return f() } finally { workCap = outer } }
+export const withWork = <T>(cap: number | WorkAmount, f: () => T): T => {
+  if (completeWorkProfile.enabled) {
+    if (cap === Infinity) return f()
+    return workLedger.withEndpoint('work-cap', typeof cap === 'number' ? workFromNumber(cap) : cap, f)
+  }
+  if (typeof cap !== 'number') throw new Error('exact work caps require the full-work profile')
+  const outer = workCap; workCap = Math.min(outer, cap); try { return f() } finally { workCap = outer }
+}
+// Internal search caps are proxy state only; explicit withWork remains native.
+const searchWorkCap = (): number => proxySearchState()?.workCap ?? workCap
+export function withSearchWork<T>(cap: number, f: () => T): T {
+  const proxy = proxySearchState()
+  if (!proxy) return withWork(cap, f)
+  const outer = proxy.workCap; proxy.workCap = Math.min(outer, cap)
+  try { return f() } finally { proxy.workCap = outer }
+}
 // Past a budget's end on the clock, or past the work a goal's own budget allows.
 // A wall-clock end beside the clock's (withWall: the search's own end, core/dsl.ts): work the counted clock doesn't count
 // (the EPR path's propositional search, a node's propagation, building a large goal's rows) stops there too, and past it
 // every goal is left unknown, whatever its own budget. Untrusted: it only stops a search.
 let wallEnd = Infinity
-export const pastWall = (): boolean => wallEnd !== Infinity && performance.now() > wallEnd
-export function withWall<T>(end: number, f: () => T): T {
+export type WallDeadline=Readonly<{domain:'counted'|'real',end:number}>
+// Capture the producer's clock domain before nested counted() changes it.
+export const wallDeadline=(end:number,domain?:WallDeadline['domain']):WallDeadline=>({end,domain:domain??(inWorkScope()||proxySearchState()?.rate?'counted':'real')})
+// A legacy counted clock is not an opt-in work-only cancellation policy.
+// Preserve its inherited real wall; only explicit work scopes/profiles elide it.
+const workOnlyWall = (): boolean => inBudget() || stepWorkProfile.enabled
+// Preserve the predicate's original order, but capture the actual clock domain
+// at the cancelling boundary. A WallExpired alone cannot identify real time:
+// pastWall has always included counted stage endpoints as well.
+export const wallTermination = (phase: string): SearchTermination | undefined => {
+  checkWorkEndpoint('prover boundary')
+  const proxy = proxySearchState()
+  if (proxy ? clock() > withinDeadline(Infinity) : inWorkScope() && clock() > withinDeadline(budgetEnd()))
+    return {kind: 'work-exhausted', phase, scope: 'stage'}
+  const end = proxy ? proxy.wallEnd : wallEnd
+  if (!workOnlyWall() && end !== Infinity && performance.now() > end)
+    return {kind: 'wall-deadline', phase, scope: 'search'}
+  return undefined
+}
+export const pastWall = (): boolean => wallTermination('prover boundary') !== undefined
+export function withWall<T>(limit: number|WallDeadline, f: () => T): T {
+  const proxy = proxySearchState()
+  // Untagged legacy endpoints retain their old policy. Search producers tag
+  // their domain explicitly, so counted milliseconds never become real time.
+  const {end,domain}=typeof limit==='number'?wallDeadline(limit,workOnlyWall()||proxy?.rate?'counted':'real'):limit
+  if(domain==='counted')return withDeadline(Math.min(budgetEnd(),end),f)
+  if(workOnlyWall())return f()
+  if (proxy) {
+    const outer = proxy.wallEnd; proxy.wallEnd = Math.min(outer, end)
+    try { return f() } finally { proxy.wallEnd = outer }
+  }
   const outer = wallEnd
   wallEnd = Math.min(outer, end)
   try { return f() } finally { wallEnd = outer }
 }
 // Past the wall or the deadline in force: a goal grown now is left unknown at once.
 const ranOut = (): boolean => pastWall() || withinDeadline(Infinity) <= clock()
-// (the wall's end in force, Infinity where none: a search inside that stops itself there)
-export const wallAt = (): number => wallEnd
-export const late = (until: number): boolean => clock() > until || (workCap !== Infinity && fullWork() > workCap) || pastWall()
+// Active-clock endpoint; inherited real walls are checked separately by pastWall.
+export const wallAt = (): number => {
+  const proxy = proxySearchState()
+  if (proxy) return workOnlyWall() || proxy.rate ? withinDeadline(Infinity) : proxy.wallEnd
+  return inWorkScope() ? withinDeadline(budgetEnd()) : wallEnd
+}
+export const late = (until: number): boolean => {
+  checkWorkEndpoint('prover poll')
+  const proxy = proxySearchState()
+  if (proxy) return clock() > until || (proxy.workCap !== Infinity && searchWork() > proxy.workCap) || pastWall()
+  return clock() > until || (workCap !== Infinity && fullWork() > workCap) || pastWall()
+}
 // A budget's end, within the deadline (a translation's own bound, core/cyclic.ts's, kept by the export's GDP_CERT_MS).
-export const withinDeadline = (until: number): number => Math.min(until, deadline - eprTimeSince(deadlineEpr))
+export const withinDeadline = (until: number): number => {
+  const proxy = proxySearchState()
+  if (proxy) return Math.min(until, proxy.deadline - eprTimeSince(proxy.deadlineEpr))
+  return completeWorkProfile.enabled ? Math.min(until, budgetEnd()) : Math.min(until, deadline - eprTimeSince(deadlineEpr))
+}
 export function withDeadline<T>(until: number, f: () => T): T {
+  const proxy = proxySearchState()
+  if (proxy) {
+    const outer = proxy.deadline, outerEpr = proxy.deadlineEpr
+    proxy.deadline = withinDeadline(until); proxy.deadlineEpr = eprMeter.n
+    try { return f() } finally { proxy.deadline = outer; proxy.deadlineEpr = outerEpr }
+  }
+  if (completeWorkProfile.enabled) {
+    if (until === Infinity) return f()
+    return workLedger.withEndpoint('deadline', workMultiply(workFromNumber(until), workFromNumber(fullRate)), f)
+  }
   const outer = deadline, outerEpr = deadlineEpr
   deadline = withinDeadline(until); deadlineEpr = eprMeter.n
   try { return f() } finally { deadline = outer; deadlineEpr = outerEpr }
 }
+// Full-accounting closing snapshots keep absolute endpoints and the legacy
+// clock anchors as data. This observer never rebases deadlines or resets fuel.
+export const snapshotProofClock = () => ({rate,deadline,deadlineEpr,budgetUnitsEnd,admissionRefusedAt,workCap,wallEnd})
 // `units: false`: the goal's own order, no units first (a caller after a model, not a proof: a run guided by the
 // prover's witnesses, say, whose models units would steer).
 export function grow(goal: Goal, path: Path = new Map(), budget?: {nodes: number, until?: number, units?: boolean}): Outcome {
   if (pastWall()) return {stuck: 'unknown', path, why: outOfBudget(goal, 'time', path.size)}
   if (!budget) {
     const ms = Math.max(20_000, 1_000 * goal.hyps.length)
-    if (!rate) return withWork(fullWork() + groundRate * ms, () => grow(goal, path, {nodes: 0}))
+    if (!searchRate()) return withSearchWork(searchWork() + groundRate * ms, () => grow(goal, path, {nodes: 0}))
     budget = {nodes: 0, until: clock() + ms}
   }
   const end = withinDeadline(budget.until ?? Infinity)
@@ -282,8 +547,8 @@ export function grow(goal: Goal, path: Path = new Map(), budget?: {nodes: number
   if (budget.units === false && unitsNow) { unitsNow = false; try { return grow(goal, path, budget) } finally { unitsNow = true } }
   if (proveDump && !path.size && !budget.nodes) { proveDump(goal); }
   if (proveTrace && !path.size && !budget.nodes) {
-    const t = performance.now(), out = growRoot(goal, path, budget)
-    console.error(`[grow] ${goal.name}: ${goal.hyps.length} hyps, ${budget.nodes} nodes, ${Math.round(performance.now() - t)} ms, ${'tree' in out ? 'proven' : `${out.stuck}${out.why ? ` (${out.why})` : ''}`}`)
+    const t = traceNow(), out = growRoot(goal, path, budget)
+    console.error(`[grow] ${goal.name}: ${goal.hyps.length} hyps, ${budget.nodes} nodes, ${Math.round(traceNow() - t)} ms, ${'tree' in out ? 'proven' : `${out.stuck}${out.why ? ` (${out.why})` : ''}`}`)
     return out
   }
   // (a root goal grown before within `withTrees`: its tree again; a tree is the kernel's to check wherever it goes)
@@ -293,25 +558,44 @@ export function grow(goal: Goal, path: Path = new Map(), budget?: {nodes: number
   return growKept(goal, path, budget)
 }
 // Trees of root goals kept by their hypotheses (and the search's modes) while `withTrees` runs: core/infer.ts proves each
-// law of a set alone (proveLaw) and then the set as a whole (proveRule), the same goals twice. At most 2,000 trees, and
-// goals of at most 4 MB written out.
+// law of a set alone (proveLaw) and then the set as a whole (proveRule), the same goals twice. At most 2,000 trees,
+// keyed by structural bottom-up DAG interning (O(distinct DAG nodes), never unrolling shared ASTs via JSON.stringify).
 export const treeReuseStats = {hits: 0, kept: 0}
-const treeCache = {on: 0, trees: new Map<string, Tree>(), keep(key: string, tree: Tree) { treeReuseStats.kept++; if (this.trees.size >= 2000) this.trees.clear(); this.trees.set(key, tree) }}
-const treeKey = (goal: Goal): string | undefined => { const text = JSON.stringify(goal.hyps); return text.length > 4_000_000 ? undefined : `${cellProducts.on ? 1 : 0}${unitsNow ? 1 : 0}${text}` }
+const treeCache = {
+  on: 0,
+  trees: new Map<string, Tree>(),
+  dag: dagInterner(),
+  clear() { this.trees.clear(); this.dag.clear() },
+  keep(key: string, tree: Tree) { treeReuseStats.kept++; if (this.trees.size >= 2000) this.clear(); this.trees.set(key, tree) },
+}
+const treeKey = (goal: Goal): string | undefined => {
+  let dag = false, maxHyp = 0
+  for (let i = 0; i < goal.hyps.length; i++) {
+    const info = hypAstInfo(goal.hyps[i]!)
+    if (info.dag) { dag = true; break }
+    if (info.nodes > maxHyp) maxHyp = info.nodes
+  }
+  if (!dag && maxHyp < 8_000) {
+    const text = JSON.stringify(goal.hyps)
+    return text.length > 4_000_000 ? undefined : `${cellProducts.on ? 1 : 0}${unitsNow ? 1 : 0}${text}`
+  }
+  const id = treeCache.dag.id(goal.hyps)
+  return id === undefined ? undefined : `${cellProducts.on ? 1 : 0}${unitsNow ? 1 : 0}#${id}`
+}
 // GDP_TREES=0: no tree kept (each goal grown every time it is asked).
 const keepTrees = env.GDP_TREES !== '0'
 export function withTrees<T>(f: () => T): T {
   if (!keepTrees) return f()
   treeCache.on++
-  try { return f() } finally { if (--treeCache.on === 0) treeCache.trees.clear() }
+  try { return f() } finally { if (--treeCache.on === 0) treeCache.clear() }
 }
 // Each root query as it ends, for research's logs (research/query/log.ts sets it; off otherwise): the kind, the goal,
 // its wall time and counted work, its outcome, and how many queries it is inside.
 export const queryHook: {on?: (q: {kind: string, goal: Goal, ms: number, work: number, out: Outcome, depth: number}) => void, depth: number} = {depth: 0}
 export function logged(kind: string, goal: Goal, f: () => Outcome): Outcome {
-  const t0 = performance.now(), w0 = work.n
+  const t0 = traceNow(), w0 = work.n
   queryHook.depth++
-  try { const out = f(); queryHook.on?.({kind, goal, ms: performance.now() - t0, work: work.n - w0, out, depth: queryHook.depth - 1}); return out } finally { queryHook.depth-- }
+  try { const out = f(); queryHook.on?.({kind, goal, ms: traceNow() - t0, work: work.n - w0, out, depth: queryHook.depth - 1}); return out } finally { queryHook.depth-- }
 }
 function growKept(goal: Goal, path: Path, budget: {nodes: number, until?: number, units?: boolean}): Outcome {
   if (queryHook.on && !path.size && !budget.nodes && !queryHook.depth) return logged('grow', goal, () => growKept0(goal, path, budget))
@@ -319,9 +603,9 @@ function growKept(goal: Goal, path: Path, budget: {nodes: number, until?: number
 }
 function growKept0(goal: Goal, path: Path, budget: {nodes: number, until?: number, units?: boolean}): Outcome {
   if (!profile.on || path.size || budget.nodes) return growRoot(goal, path, budget)
-  const t = performance.now(), s0 = profile.solves, m0 = profile.solveMs, r0 = profile.rowsMs, n0 = profile.nodes
+  const t = traceNow(), s0 = profile.solves, m0 = profile.solveMs, r0 = profile.rowsMs, n0 = profile.nodes
   const out = growRoot(goal, path, budget)
-  profile.goals.push({name: goal.name, ms: performance.now() - t, nodes: profile.nodes - n0, solves: profile.solves - s0, solveMs: profile.solveMs - m0, rowsMs: profile.rowsMs - r0, proven: 'tree' in out})
+  profile.goals.push({name: goal.name, ms: traceNow() - t, nodes: profile.nodes - n0, solves: profile.solves - s0, solveMs: profile.solveMs - m0, rowsMs: profile.rowsMs - r0, proven: 'tree' in out})
   return out
 }
 // The share of a root goal's budget the CDCL search gets (GDP_CDCL_SHARE; 0 turns it off), and the quick search's nodes
@@ -355,11 +639,11 @@ function eprFirst(goal: Goal, budget: {nodes: number, until?: number}, whole = t
   if ('unknown' in d) return undefined
   if (d.sat) return {stuck: 'sat', witness: d.witness, diagram: d.diagram, path: new Map(), why: 'a model'}
   const last = goal.hyps.length - 1, core = d.core.includes(last) ? d.core : [...d.core, last], part: Goal = {name: goal.name, hyps: core.map(i => goal.hyps[i]!)}
-  const now = clock(), end = withinDeadline(budget.until ?? Infinity), w = fullWork()
+  const now = clock(), end = withinDeadline(budget.until ?? Infinity), w = searchWork()
   eprScope.busy = true
   try {
     const share = whole ? 0.5 : 1
-    const out = withWork(workCap === Infinity ? Infinity : w + share * (workCap - w), () => grow(part, new Map(), {nodes: 0, until: end === Infinity ? end : now + share * (end - now)}))
+    const out = withSearchWork(searchWorkCap() === Infinity ? Infinity : w + share * (searchWorkCap() - w), () => grow(part, new Map(), {nodes: 0, until: end === Infinity ? end : now + share * (end - now)}))
     if (!('tree' in out)) { eprLast.refuted = true; return undefined }
     if (!whole) return {...out, part, core}
     const tree = widen(part, goal, out.tree)
@@ -382,7 +666,14 @@ let wideBusy = false
 export const wideScope: {judge?: (w: Record<string, number>) => boolean} = {}
 export const wideStats = {goals: 0, trees: 0, models: 0, rounds: 0}
 export const wideHook: {on?: (part: Goal, out: Outcome) => void} = {}
-const cellsIn = (c: unknown): Set<string> => { const out = new Set<string>(); walkOnce(c, o => { const x = o as {op?: string, map?: string, key?: unknown}; if (x.op === 'get') out.add(`${x.map}${JSON.stringify(x.key)}`) }); return out }
+const cellsIn = (c: unknown, dag: DagInterner): Set<string> => {
+  const out = new Set<string>()
+  walkOnce(c, o => {
+    const x = o as {op?: string, map?: string, key?: unknown}
+    if (x.op === 'get') { const kid = dag.id(x.key); if (kid !== undefined) out.add(`${x.map}#${kid}`) }
+  })
+  return out
+}
 // (the hypotheses a model breaks among `ids` (all where none are given), the model read as a state, the conclusion first;
 // `first`: the first one broken alone)
 // (`defaults`: a map's cells the model leaves out read at that value, not the map's start)
@@ -422,10 +713,11 @@ export const wideFor = (goal: Goal): boolean => !wideBusy && goal.hyps.length >=
 // (`keep`: a part's tree kept as the part's, with the part and its hypotheses' indices in the whole as its core, not
 // widened: settle's, whose final proof is made over the instances its proofs read)
 export function growWide(goal: Goal, budget: {nodes: number, until?: number}, ask = (g: Goal, until: number): Outcome & {core?: number[]} => grow(g, new Map(), {nodes: 0, until}), keep = false): (Outcome & {core?: number[], part?: Goal}) | undefined {
-  const hyps = goal.hyps, last = hyps.length - 1, broken = brokenOf(goal), now = clock(), w = fullWork()
-  const end = withinDeadline(budget.until ?? Infinity), span = wideShare * (end - now), room = wideShare * (workCap - w), until = now + span
-  const part = new Set<number>([last]), near = new Set(cellsIn(hyps[last])), cells = new Map<number, Set<string>>()
-  const cellsAt = (i: number) => { let c = cells.get(i); if (!c) cells.set(i, (c = cellsIn(hyps[i]))); return c }
+  const hyps = goal.hyps, last = hyps.length - 1, broken = brokenOf(goal), now = clock(), w = searchWork()
+  const end = withinDeadline(budget.until ?? Infinity), span = wideShare * (end - now), room = wideShare * (searchWorkCap() - w), until = now + span
+  const dag = dagInterner()
+  const part = new Set<number>([last]), near = new Set(cellsIn(hyps[last], dag)), cells = new Map<number, Set<string>>()
+  const cellsAt = (i: number) => { let c = cells.get(i); if (!c) cells.set(i, (c = cellsIn(hyps[i], dag))); return c }
   const take = (i: number) => { part.add(i); for (const x of cellsAt(i)) near.add(x) }
   wideBusy = true
   wideStats.goals++
@@ -435,14 +727,14 @@ export function growWide(goal: Goal, budget: {nodes: number, until?: number}, as
       // (a part's own budget: what the whole's search spends on as many nodes, four times over (a node of the part reads
       // that much less), at least a sixteenth of the share: a part that a small budget doesn't settle leaves the goal)
       const ids = [...part].sort((a, b) => a - b), g: Goal = {name: goal.name, hyps: ids.map(i => hyps[i]!)}, f = Math.max(1 / 16, Math.min(1, 4 * part.size / hyps.length))
-      const t0 = performance.now(), at = clock()
+      const t0 = traceNow(), at = clock()
       wideScope.judge = w => !broken(w, ids, true).length
       let out: Outcome & {core?: number[]}
-      try { out = withWork(Math.min(w + room, fullWork() + f * room), () => ask(g, Math.min(until, at + f * span))) } finally { wideScope.judge = undefined }
+      try { out = withSearchWork(Math.min(w + room, searchWork() + f * room), () => ask(g, Math.min(until, at + f * span))) } finally { wideScope.judge = undefined }
       wideHook.on?.(g, out)
-      if (wideTrace) console.error(`[wide] ${goal.name.slice(0, 40)}: part ${g.hyps.length} of ${hyps.length}, ${'tree' in out ? 'tree' : out.stuck} in ${Math.round(performance.now() - t0)} ms${'tree' in out ? '' : ` ${out.why?.slice(0, 50) ?? ''}`}`)
+      if (wideTrace) console.error(`[wide] ${goal.name.slice(0, 40)}: part ${g.hyps.length} of ${hyps.length}, ${'tree' in out ? 'tree' : out.stuck} in ${Math.round(traceNow() - t0)} ms${'tree' in out ? '' : ` ${out.why?.slice(0, 50) ?? ''}`}`)
       if ('tree' in out && keep) { wideStats.trees++; return {tree: out.tree, nodes: out.nodes, part: g, core: ids} }
-      if ('tree' in out) { const tree = withWork(w + room, () => withDeadline(until, () => widen(g, goal, out.tree))); if (tree) wideStats.trees++; return tree && {tree, nodes: out.nodes} }
+      if ('tree' in out) { const tree = withSearchWork(w + room, () => withDeadline(until, () => widen(g, goal, out.tree))); if (tree) wideStats.trees++; return tree && {tree, nodes: out.nodes} }
       if (out.why === REFUTED) return {...out, ...(out.core ? {core: out.core.map(i => ids[i]!)} : {})}
       if (out.stuck !== 'sat' || !out.witness) return undefined
       const bad = broken(out.witness)
@@ -468,7 +760,51 @@ const wideEprUnits = Number(env.GDP_WIDE_EPR ?? 2_000_000), wideParts = env.GDP_
 const tupledScope = (): boolean => !!eprScope.patterns && Object.values(eprScope.patterns).some(c => c.length > 1 && c[0] === 0)
 // (a part of a wide goal by the EPR path first, its core widened to the part, else the usual search)
 const eprPart = (gp: Goal, until: number): Outcome => eprFirst(gp, {nodes: 0, until}) ?? grow(gp, new Map(), {nodes: 0, until})
+let preSplitBusy = false
 function growRoot(goal: Goal, path: Path, budget: {nodes: number, until?: number}): Outcome {
+  // Finite-model preflight can spend its whole share enumerating 16-bit digit
+  // ranges before noticing an immediate linear contradiction. Try the existing
+  // bounded plain search first for compact word goals. Only accept a proof tree
+  // (never a relaxed model); the same kernel checks it below as every other tree.
+  if (!path.size && !budget.nodes && goal.wordDivision) {
+    const local = wordDivisionCuts(goal, (g, p) => { const r = grow(g, p, budget); return 'tree' in r ? r.tree : undefined }, widen)
+    if (local) return {tree: local, nodes: budget.nodes}
+    const quick = growPlain(goal, path, {nodes: 0, until: budget.until, cap: 64})
+    if ('tree' in quick) return quick
+  }
+  // Large-DAG @step goals with a bounded action selector: pre-split per action
+  // value, simplify dead actions out of each fresh subgoal/Reader heap, and
+  // stitch the resulting subtrees into one ordinary kernel split tree.
+  if (!path.size && !budget.nodes && preSplitOn && !preSplitBusy && !wideBusy && !goal.wordDivision && Number(/@(\d+) steps/.exec(goal.name)?.[1] ?? 1) <= 1) {
+    let maxHyp = 0
+    for (let i = 0; i < goal.hyps.length; i++) {
+      const n = hypAstInfo(goal.hyps[i]!).nodes
+      if (n > maxHyp) maxHyp = n
+    }
+    if (maxHyp >= preSplitTerms) {
+      const origNodes = termsOf(goal)
+      preSplitBusy = true
+      try {
+        const out = preSplitBySelector(goal, {
+          origNodes,
+          budget,
+          clock,
+          withinDeadline,
+          pastWall,
+          late,
+          searchWork,
+          searchWorkCap,
+          withSearchWork,
+          growSub: (g, until) => grow(g, new Map(), {nodes: 0, until}),
+          growFallback: (g, p) => { const o = grow(g, p, {nodes: 0, until: budget.until}); return 'tree' in o ? o.tree : undefined },
+          brokenOf,
+        })
+        if (out) return out
+      } finally {
+        preSplitBusy = false
+      }
+    }
+  }
   const wide = !path.size && !budget.nodes && wideFor(goal), epr = !!eprScope.patterns && !eprScope.busy
   // (a wide goal's parts by the EPR path too, where the goal is EPR-shaped)
   if (wide) { const out = epr && wideParts && tupledScope() ? growWide(goal, budget, eprPart) : growWide(goal, budget); if (out) return out }
@@ -495,8 +831,8 @@ function growRoot(goal: Goal, path: Path, budget: {nodes: number, until?: number
   }
   if (root) {
     if (cdcl) {
-      const now = clock(), end = withinDeadline(budget.until ?? Infinity), w = fullWork()
-      const out = withWork(workCap === Infinity ? Infinity : w + cdclShare * (workCap - w), () => growCdcl(goal, path, {nodes: 0, until: end === Infinity ? end : now + cdclShare * (end - now)}))
+      const now = clock(), end = withinDeadline(budget.until ?? Infinity), w = searchWork()
+      const out = withSearchWork(searchWorkCap() === Infinity ? Infinity : w + cdclShare * (searchWorkCap() - w), () => growCdcl(goal, path, {nodes: 0, until: end === Infinity ? end : now + cdclShare * (end - now)}))
       // (with `realModels.on`, a model whose products don't multiply out is no model: the CDCL search reads a product as
       // a name of its own, where the plain search below multiplies rows; a goal whose products only its cases bring,
       // core/nonterm.ts's x' := x·y)
@@ -523,9 +859,12 @@ function growPlain(goal: Goal, path: Path, budget: {nodes: number, until?: numbe
   // (what it saw before term columns), renumbered to the whole leaf's when a leaf is found.
   const full = timed(() => rowsAt(goal, path), ms => { profile.rowsMs += ms })
   work.n += 1 + full.length
-  costs.plainNodes++; costs.plainRows += full.length
+  costs.plainNodes++; if (!completeWorkProfile.enabled) costs.plainRows += full.length
   const columns = [...path.values()].some(a => Object.keys(a.lin).some(key => key.startsWith('⟦')))
-  const idx = full.flatMap((r, i) => (columns || !Object.keys(r.lin).some(key => key.startsWith('⟦')) ? [i] : []))
+  const idx = full.flatMap((r, i) => {
+    if (completeWorkProfile.enabled) startWork('plainRows',1,'plain row processing')
+    return columns || !Object.keys(r.lin).some(key => key.startsWith('⟦')) ? [i] : []
+  })
   const rows = idx.map(i => full[i]!), at = (i: number) => (i < rows.length ? idx[i]! : full.length + i - rows.length)
   const leafOf = (steps0: Step[], products0?: [number, number][], squares0?: Lin[]): Tree => {
     const {steps, products, squares} = products0 || squares0 ? trimmed(rows.length, steps0, products0 ?? [], squares0 ?? []) : {steps: steps0, products: undefined, squares: undefined}
@@ -765,6 +1104,23 @@ function squareForms(rows: {lin: Lin}[]): Lin[] {
 // needs the decision.
 // A leaf's rows, by its path's decisions in order (what they are a function of): a lift reads every leaf of a subtree
 // at its own path, found when it was grown, and at the path without the split, which the next lift up reads again.
+// A single hypothesis past hugeDagTerms (not a wide conjunction of many small
+// hypotheses, where proverRows and reusing caches stay essential).
+const hugeDagTerms = Number(env.GDP_HUGE_DAG_TERMS ?? 16_000)
+const hugeGoalMemo = new WeakMap<Goal, boolean>()
+const isHugeDagGoal = (goal: Goal): boolean => {
+  let hit = hugeGoalMemo.get(goal)
+  if (hit !== undefined) return hit
+  let maxHyp = 0
+  for (let i = 0; i < goal.hyps.length; i++) {
+    const n = hypAstInfo(goal.hyps[i]!).nodes
+    if (n > maxHyp) maxHyp = n
+    if (maxHyp >= hugeDagTerms) break
+  }
+  hit = maxHyp >= hugeDagTerms && termsOf(goal) >= hugeDagTerms
+  hugeGoalMemo.set(goal, hit)
+  return hit
+}
 const rowsSeen = new WeakMap<Goal, Map<string, ReturnType<typeof leafConstraintsReusing>>>()
 export function rowsAt(goal: Goal, path: Path): ReturnType<typeof leafConstraintsReusing> {
   let byPath = rowsSeen.get(goal)
@@ -772,9 +1128,24 @@ export function rowsAt(goal: Goal, path: Path): ReturnType<typeof leafConstraint
   let id = ''
   for (const [key, a] of path) id += `${a.holds ? '+' : '-'}${key}|`
   let rows = byPath.get(id)
-  if (!rows) { if (byPath.size >= 4096) byPath.clear(); byPath.set(id, (rows = env.GDP_ROWS_SHARED === '0' ? leafConstraintsReusing(goal, path) : proverRows(goal, path))) }
+  if (!rows) {
+    if (byPath.size >= 4096) byPath.clear()
+    const direct = isHugeDagGoal(goal)
+    byPath.set(id, (rows = direct ? leafConstraints(goal, path) : env.GDP_ROWS_SHARED === '0' ? leafConstraintsReusing(goal, path) : proverRows(goal, path)))
+  }
   return rows
 }
+// Untrusted capture may reuse an existing proposal without forcing a cache
+// miss to materialize another table. Same lookup as rowsAt; no cache mutation,
+// metering, checking, or authority to accept a certificate.
+export function cachedRowsAt(goal: Goal, path: Path): ReturnType<typeof leafConstraintsReusing> | undefined {
+  const byPath = rowsSeen.get(goal)
+  if (!byPath) return undefined
+  let id = ''
+  for (const [key, a] of path) id += `${a.holds ? '+' : '-'}${key}|`
+  return byPath.get(id)
+}
+
 function lift(goal: Goal, tree: Tree, from: Path, to: Path): Tree | undefined {
   const own = to.size // the decision's row: the last of `from`'s path rows, below every later split's
   const reads = (t: Tree): boolean => ('leaf' in t ? t.leaf.some(st => st.kind === 'input' && st.index === own) || (t.products ?? []).some(([i, j]) => i === own || j === own) : reads(t.yes) || reads(t.no))
@@ -860,7 +1231,7 @@ const nearSeen = new WeakMap<Goal, boolean[]>()
 // (the names a term reads, its shared parts walked once: a witness read at each of its uses is one object)
 const namesOf = (t: unknown): Set<string> => {
   const out = new Set<string>()
-  walkOnce(t, o => { costs.goalNodes++; for (const [key, v] of Object.entries(o)) if ((key === 'name' || key === 'map') && typeof v === 'string') out.add(v) })
+  walkOnce(t, o => { if (!completeWorkProfile.enabled) costs.goalNodes++; for (const [key, v] of Object.entries(o)) if ((key === 'name' || key === 'map') && typeof v === 'string') out.add(v) }, completeWorkProfile.enabled ? () => startWork('goalNodes', 1, 'goal name traversal') : undefined)
   return out
 }
 export function nearOf(goal: Goal): boolean[] {
@@ -886,9 +1257,10 @@ function unitsOf(goal: Goal): Lin[] {
   // Forced by the root's rows without a solver: a row the atom is (or is the negation of), or the bounds the rows give
   // single variables (x <= c, x >= c) deciding it whichever way its variables go.
   const root: Path = new Map(), rows = leafConstraints(goal, root), seen = new Set<string>(), given = new Set<string>()
-  costs.unitRows += rows.length
+  if (!completeWorkProfile.enabled) costs.unitRows += rows.length
   const lo = new Map<string, number>(), hi = new Map<string, number>()
   for (const r of rows) {
+    if (completeWorkProfile.enabled) startWork('unitRows',1,'unit row processing')
     given.add(canon(r.lin))
     const vs = Object.keys(r.lin).filter(key => key !== '1')
     if (vs.length !== 1) continue
@@ -925,7 +1297,13 @@ export function openAt(goal: Goal, path: Path, rows: {lin: Lin}[]): Lin[] {
   const hyps = goal.hyps, last = hyps.length - 1
   let byHyp = openSeen.get(goal)
   if (!byHyp) openSeen.set(goal, (byHyp = new Map()))
-  const openOf = (h: C) => { let seen = byHyp.get(h); if (!seen) byHyp.set(h, (seen = {})); return reusing(seen, path, p => { const out: Lin[] = []; openH(h, p, out); return out }) }
+  const direct = isHugeDagGoal(goal)
+  const openOf = (h: C) => {
+    if (direct) { const out: Lin[] = []; openH(h, path, out); return out }
+    let seen = byHyp.get(h)
+    if (!seen) byHyp.set(h, (seen = {}))
+    return reusing(seen, path, p => { const out: Lin[] = []; openH(h, p, out); return out })
+  }
   // (pushed one by one: a k-step unrolling's lists outgrow a spread's argument limit)
   const put = (xs: Lin[]) => { for (const x of xs) open.push(x) }
   if (unitFirst && unitsNow) put(unitsOf(goal))
@@ -990,7 +1368,7 @@ function growFocused(goal: Goal, path: Path, focus: Lin[], budget: {nodes: numbe
   if (++budget.nodes > 64 || late(budget.until ?? Infinity)) return {stuck: 'unknown', path}
   // (each node reads its whole leaf, counted as growPlain counts a node's rows)
   const leaf = leafConstraints(goal, path)
-  work.n += 1 + leaf.length; costs.plainRows += leaf.length
+  work.n += 1 + leaf.length; if (!completeWorkProfile.enabled) costs.plainRows += leaf.length
   const verdict = solveNear(leaf, [...near, ...[...path.values()].slice(-1).map(a => a.lin)])
   if (verdict.kind === 'refuted') return {tree: {leaf: verdict.steps}, nodes: budget.nodes}
   const split = focus.find(l => !path.has(canon(l)) && !path.has(canonFlip(l)))
@@ -1009,7 +1387,10 @@ function growFocused(goal: Goal, path: Path, focus: Lin[], budget: {nodes: numbe
 // read (a param every step reads) joins no rows: through it every step is near every other.
 function solveNear(rows: {lin: Lin, label: string}[], seeds: Lin[]): ReturnType<typeof solve> {
   const uses = new Map<string, number>()
-  for (const r of rows) for (const key in r.lin) if (key !== '1') uses.set(key, (uses.get(key) ?? 0) + 1)
+  for (const r of rows) {
+    if(completeWorkProfile.enabled)startWork('plainRows',1,'focused row processing')
+    for (const key in r.lin) if (key !== '1') uses.set(key, (uses.get(key) ?? 0) + 1)
+  }
   const hub = (key: string) => (uses.get(key) ?? 0) > Math.max(16, rows.length / 8)
   const reach = new Set(seeds.flatMap(l => Object.keys(l).filter(key => key !== '1')))
   for (let hop = 0; hop < 2; hop++) {
@@ -1057,8 +1438,9 @@ function fractional(point: Record<string, number> | undefined, path: Path): Lin 
 // The keys a proof assumes the every-key laws at: every key the step and the laws read, and the fresh key of the goal.
 // Each map read of a term (inE) or a condition (inC) given to f, outermost first, a quantified flag's body included.
 const eachRead = (f: (e: Extract<E, {op: 'get'}>) => void) => {
-  const inE = (e: E): void => { if (e.op === 'get') { f(e); inE(e.key) } else if (e.op === 'if') (inC(e.c), inE(e.then), inE(e.else)); else if (e.op === 'mul' || e.op === 'proj') inE(e.a); else if ('b' in e) (inE(e.a), inE(e.b)) }
-  const inC = (c: C): void => (c.op === 'flag' ? undefined : c.op === 'all' ? inC(c.c) : c.op === 'not' ? inC(c.x) : c.op === 'and' || c.op === 'or' ? c.xs.forEach(inC) : (inE(c.a), inE(c.b)))
+  const seen = new Set<object>()
+  const inE = (e: E): void => { if (seen.has(e)) return; seen.add(e); if (e.op === 'get') { f(e); inE(e.key) } else if (e.op === 'if') (inC(e.c), inE(e.then), inE(e.else)); else if (e.op === 'mul' || e.op === 'proj') inE(e.a); else if ('b' in e) (inE(e.a), inE(e.b)) }
+  const inC = (c: C): void => { if (seen.has(c)) return; seen.add(c); if (c.op === 'flag') return; if (c.op === 'all') inC(c.c); else if (c.op === 'not') inC(c.x); else if (c.op === 'and' || c.op === 'or') c.xs.forEach(inC); else { inE(c.a); inE(c.b) } }
   return {inE, inC}
 }
 // A key bound by a quantified flag or a write at every key isn't one: those reads are at every key already.
@@ -1130,14 +1512,35 @@ export const keyValue = (cell: string, w: Record<string, number>): number | unde
 // the values the goal's keys take, and each tuple where one fails added, as the goal's terms with those values, to its
 // instances. None found: the model is one on every tuple of the goal's keys. Untrusted: it chooses instances only.
 export const modelRounds = 4
+export type ModelRoundPolicy = number | 'progress'
+let scopedModelRounds: ModelRoundPolicy | undefined
+export function validateModelRounds(value: unknown): ModelRoundPolicy {
+  if (value === 'progress' || typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value
+  throw new RangeError('modelRounds must be a nonnegative safe integer or progress')
+}
+export function effectiveModelRounds(): ModelRoundPolicy {
+  if (scopedModelRounds !== undefined) return scopedModelRounds
+  const value = env.GDP_MODEL_ROUNDS
+  return value === undefined ? modelRounds : validateModelRounds(/^(0|[1-9][0-9]*)$/.test(value) ? Number(value) : value)
+}
+export function withModelRounds<T>(value: ModelRoundPolicy | undefined, f: () => T): T {
+  const policy = value === undefined ? effectiveModelRounds() : validateModelRounds(value), old = scopedModelRounds
+  scopedModelRounds = policy
+  try { return f() } finally { scopedModelRounds = old }
+}
 // A condition as the disjuncts it is the or of (¬(a ∧ b) as ¬a, ¬b).
 // (GDP_MODEL_CUTS=0: every tuple evaluated whole, for comparing)
 const modelCuts = env.GDP_MODEL_CUTS !== '0'
 const disjuncts = (c: C): C[] => (c.op === 'or' ? c.xs.flatMap(disjuncts) : c.op === 'not' && c.x.op === 'and' ? c.x.xs.flatMap(y => disjuncts({op: 'not', x: y})) : c.op === 'not' && c.x.op === 'not' ? disjuncts(c.x.x) : [c])
-export function modelInstances(m: Machine, laws: Law[], inst: Instances, goal: Goal, w: Record<string, number>, most = 64, sorted = false): Instances | undefined {
+export type ModelConfirmation = {confirmed: boolean, why?: string}
+export function modelInstances(m: Machine, laws: Law[], inst: Instances, goal: Goal, w: Record<string, number>, most = 64, sorted = false, confirmation?: ModelConfirmation): Instances | undefined {
+  if (confirmation) { confirmation.confirmed = false; confirmation.why = 'model domain not checked' }
+  let incomplete: string | undefined, violated = false
+  const unfinished = (why: string) => { incomplete ??= why }
   const pm = plainOf(m), qs = Object.entries(pm.step.flags ?? {}).filter((e): e is [string, Extract<C, {op: 'all'}>] => e[1].op === 'all' && w[`?${e[0]}`] === 1)
-  const keyed = laws.filter(l => l.forall)
-  if (!keyed.length && !qs.length) return undefined
+  // Start obligations assume facts, not the invariants being established.
+  const keyed = [...(pm.facts ?? []), ...(goal.name.endsWith(' @start') ? [] : laws)].filter(l => l.forall)
+  if (!keyed.length && !qs.length) { if (confirmation) { confirmation.confirmed = true; delete confirmation.why }; return undefined }
   // (the maps a request carries read as maps too: a quantified flag over one, wo's ∀k. Q has k → Votes[src, k])
   const fns = Object.keys(pm.fns ?? {}), mm: Machine = {...pm, fns: undefined, maps: {...(pm.maps ?? {}), ...Object.fromEntries([...fns, ...(pm.inputMaps ?? []), ...Object.keys(pm.counts ?? {})].map(f => [f, 0]))}}
   const maps: Record<string, Map<number, number>> = Object.fromEntries(Object.keys(mm.maps!).map(mp => [mp, new Map<number, number>()]))
@@ -1146,6 +1549,7 @@ export function modelInstances(m: Machine, laws: Law[], inst: Instances, goal: G
     if (br < 0 || !cell.endsWith(']') || !maps[cell.slice(0, br)]) continue
     const key = keyValue(cell, w)
     if (key !== undefined) maps[cell.slice(0, br)]!.set(key, value)
+    else unfinished('model cell could not be decoded')
   }
   const st = {scalars: {}, maps}, read = (at: Record<string, number>) => new Proxy(at, {get: (t, p: string) => (p in t ? t[p] : w[p] ?? 0), has: (t, p: string) => p in t || p in w}) as Record<string, number>
   // (a count's cell the model has not: its definition, its body summed over the model's cells below its bound, so a law
@@ -1153,14 +1557,19 @@ export function modelInstances(m: Machine, laws: Law[], inst: Instances, goal: G
   for (const [c, d] of Object.entries(pm.counts ?? {})) {
     const had = maps[c]!, sum = (x: number): number => {
       const e1 = read(d.base ? {[d.j]: Math.floor(x / d.base), [d.lo!]: x % d.base} : {[d.j]: x}), n = Math.min(256, evalE(d.below, e1, st, mm))
+      if (n === 256 && evalE(d.below, e1, st, mm) > n) unfinished('model count evaluation truncated')
       let t = 0
       for (let k = 0; k < n; k++) t += evalE(d.body, read({...e1, [d.key]: k}), st, mm)
       return t
     }
     maps[c] = new (class extends Map<number, number> { override get(x: number) { if (!super.has(x)) super.set(x, 0), super.set(x, sum(x)); return super.get(x) } })(had)
   }
-  const ev = (f: () => boolean): boolean | undefined => { try { return f() } catch { return undefined } }
-  const valueOf = (e: E): number | undefined => { try { return evalE(e, read({}), st, mm) } catch { return undefined } }
+  const ev = (f: () => boolean): boolean | undefined => { try { return f() } catch { unfinished('model hypothesis evaluation incomplete'); return undefined } }
+  if (confirmation) for (const h of goal.hyps) {
+    if (pastWall()) { unfinished('model confirmation wall'); break }
+    if (ev(() => evalC(h, read({}), st, mm)) === false) violated = true
+  }
+  const valueOf = (e: E): number | undefined => { try { return evalE(e, read({}), st, mm) } catch { unfinished('model term evaluation incomplete'); return undefined } }
   // Each bound key over its own sort as the model fills it: the terms its body's map reads bind matched against the
   // goal's keys (M[x·N + y] against M[a·N + b] binds x to a), one term a value; a key no read binds (or only a
   // function's), every key of the goal.
@@ -1168,7 +1577,7 @@ export function modelInstances(m: Machine, laws: Law[], inst: Instances, goal: G
   // (a law's key read at a tuple's place is matched against that map's tuples: its sort is the place's)
   const tupled = [...byMap.values()].some(ks => ks.some(k => k.op === 'tup'))
   for (const e of keys) { const v2 = valueOf(e); if (v2 !== undefined && !all.has(v2)) all.set(v2, e) }
-  if (!all.size) return undefined
+  if (!all.size) { if (confirmation) confirmation.why = 'model has no evaluable key domain'; return undefined }
   // (each sort's witnesses first: an ∃ law's ghost, a quantified flag's witness, the terms a model most often breaks a
   // law at and no read's matching orders well)
   const witnessFirst = (p: Map<number, E>): Map<number, E> => {
@@ -1193,7 +1602,7 @@ export function modelInstances(m: Machine, laws: Law[], inst: Instances, goal: G
   // first don't leave none to those after: sharded KV's "a key in transfer has no owner", broken at the goal's own keys)
   let added = 0, evals = 0, left = 0, ineligible = false
   const each = (id: string, names: string[], body: C, atoms: boolean) => {
-    if (pastWall()) return
+    if (pastWall()) { unfinished('model confirmation wall'); return }
     const until = evals + Math.max(256, Math.floor((20_000 - evals) / Math.max(1, left--)))
     const have = new Set<string>(), had = out[id] ?? [], n = names.length, sorts = sortsOf(body, names, atoms)
     const keyNames = new Set<string>()
@@ -1205,7 +1614,7 @@ export function modelInstances(m: Machine, laws: Law[], inst: Instances, goal: G
     // Arithmetic-only naturals range over comparison boundaries, not map keys.
     // The model chooses constants; assumed/check still validate ordinary law instances.
     // (a law at one key assumed at a term of every value its sort takes already: nothing to add)
-    if (n === 1 && keyNames.has(names[0]!)) { const covered = new Set(had.map(valueOf)); if ([...sorts[0]!.keys()].every(v2 => covered.has(v2))) return }
+    if (!confirmation && n === 1 && keyNames.has(names[0]!)) { const covered = new Set(had.map(valueOf)); if ([...sorts[0]!.keys()].every(v2 => covered.has(v2))) return }
     for (let t = 0; t + n <= had.length; t += n) have.add(JSON.stringify(had.slice(t, t + n)))
     // (the body's disjuncts, each checked as soon as the keys it reads are bound: one that holds there holds the body at
     // every tuple below, so transitivity's T(t, x, y) false cuts its z; a law about four keys over ten values each, 10,000
@@ -1213,11 +1622,12 @@ export function modelInstances(m: Machine, laws: Law[], inst: Instances, goal: G
     const ready: C[][] = Array.from({length: n + 1}, () => [])
     if (modelCuts) for (const d of disjuncts(body)) { const t = JSON.stringify(d); ready[names.reduce((a, x, j) => (t.includes(`"name":${JSON.stringify(x)}`) ? j + 1 : a), 0)]!.push(d) }
     const go = (i: number, at: Record<string, number>, terms: E[]): void => {
-      if (added >= most || evals > until || (evals % 512 === 0 && pastWall())) return
+      if (added >= most || evals > until || (evals % 512 === 0 && pastWall())) { unfinished('model confirmation budget'); return }
       for (const d of ready[i]!) { evals++; if (ev(() => evalC(d, read(at), st, mm)) === true) return }
       if (i === n) {
         evals++
         if (ev(() => evalC(body, read(at), st, mm)) !== false) return
+        violated = true
         const id2 = JSON.stringify(terms)
         if (have.has(id2)) return
         // Sort-aware consumers must not count tuples they would discard after this pass.
@@ -1253,36 +1663,52 @@ export function modelInstances(m: Machine, laws: Law[], inst: Instances, goal: G
     for (const l of keyed) each(l.name, [l.forall!, ...(l.keys ?? [])], l.holds, atoms)
     for (const [f, q] of qs) each(`?${f}`, boundOf(q), q.c, atoms)
   }
-  // A rejected-only refinement is not evidence that the model satisfies every assumed law.
+  // No new tuple is not confirmation: a cap, an evaluation failure, an already
+  // assumed false instance, or a rejected tuple still leaves this model unconfirmed.
+  if (confirmation) {
+    confirmation.confirmed = !incomplete && !violated && !ineligible
+    if (confirmation.confirmed) delete confirmation.why
+    else confirmation.why = incomplete ?? (ineligible ? 'model violates an ineligible hypothesis instance' : 'model violates a hypothesis instance')
+  }
   return added || ineligible ? out : undefined
 }
-// A goal (or a law's goals) asked at some instances, and again at those its model asks for (modelInstances), up to
-// modelRounds times. `ask` is the caller's own question; `modelOf` reads a model from its answer, `settled` says it is
-// one (a proof, a model: not out of budget). The later rounds together get modelShare times the cost model's work the
-// first took (at least a second of it), so a model's tuples that make the goal one the prover can't finish cost that,
-// not the goal's usual budget again; a later round left unsettled gives back the first round's answer, so the verdict is
-// never one the model's tuples made worse. Untrusted.
+// A model of only the current instances is a proposal, never a deletion witness.
+// Refinement keeps the existing work share/round limits; failure to finish is
+// UNKNOWN, not the first SAT. Only a completed model-domain check admits SAT.
+// Untrusted: proof trees and instances still go through the unchanged checker.
 export const modelShare = 3
-// (GDP_MODELS_TRACE=1: each model round, its goal and the tuples a model adds, on stderr)
 const modelsTrace = !!env.GDP_MODELS_TRACE, modelFloor = Number(env.GDP_MODEL_FLOOR ?? 1_000)
-const costNow = (): number => (rate ? clock() : fullWork() / groundRate)
-const within = <T>(ms: number, f: () => T): T => (rate ? withDeadline(clock() + ms, f) : withWork(fullWork() + groundRate * ms, f))
+const costNow = (): number => (searchRate() ? clock() : searchWork() / groundRate)
+const within = <T>(ms: number, f: () => T): T => (searchRate() ? withDeadline(clock() + ms, f) : withSearchWork(searchWork() + groundRate * ms, f))
 export function withModels<T>(m: Machine, laws: Law[], inst: Instances, goalOf: (i: Instances) => Goal[], ask: (gs: Goal[]) => T,
-  modelOf: (t: T) => {goal: Goal, w: Record<string, number>} | undefined, settled: (t: T) => boolean): {result: T, inst: Instances} {
-  return withPatterns(m, laws, () => modelsLoop(m, laws, inst, goalOf, ask, modelOf, settled))
+  modelOf: (t: T) => {goal: Goal, w: Record<string, number>} | undefined, settled: (t: T) => boolean,
+  unknown: (t: T, why: string) => T): {result: T, inst: Instances} {
+  return withPatterns(m, laws, () => modelsLoop(m, laws, inst, goalOf, ask, modelOf, settled, unknown))
 }
 function modelsLoop<T>(m: Machine, laws: Law[], inst: Instances, goalOf: (i: Instances) => Goal[], ask: (gs: Goal[]) => T,
-  modelOf: (t: T) => {goal: Goal, w: Record<string, number>} | undefined, settled: (t: T) => boolean): {result: T, inst: Instances} {
-  let at = inst, first: {result: T, inst: Instances} | undefined, cap = 0
+  modelOf: (t: T) => {goal: Goal, w: Record<string, number>} | undefined, settled: (t: T) => boolean,
+  unknown: (t: T, why: string) => T): {result: T, inst: Instances} {
+  let at = inst, cap = 0
+  const rounds = effectiveModelRounds()
+  // Progress may use the caller's existing bounded allowance, never a new one.
+  // Without an outer endpoint, retain the old finite local work share.
+  const progressBudget = rounds === 'progress' && (inBudget() || Number.isFinite(wallAt()) || Number.isFinite(withinDeadline(Infinity)))
   for (let round = 0; ; round++) {
-    const c0 = costNow(), result = round ? within(Math.max(0, cap), () => ask(goalOf(at))) : ask(goalOf(at))
+    const c0 = costNow(), result = round && !progressBudget ? within(Math.max(0, cap), () => ask(goalOf(at))) : ask(goalOf(at))
     if (round) cap -= costNow() - c0; else cap = Math.max(modelFloor, modelShare * (costNow() - c0))
-    if (round && !settled(result)) { if (modelsTrace) console.error(`[models] round ${round} unsettled in ${Math.round(costNow() - c0)} cost`); return first! }
-    if (pastWall()) return first ?? {result, inst: at}
-    first ??= {result, inst: at}
-    const mw = modelOf(result), more = mw && round < modelRounds && cap > 0 ? modelInstances(m, laws, at, mw.goal, mw.w) : undefined
-    if (modelsTrace) console.error(`[models] round ${round} ${mw ? `model at ${mw.goal.name} (${mw.goal.hyps.length} hyps)` : settled(result) ? 'settled' : 'unsettled'} ${Math.round(costNow() - c0)} cost, cap ${Math.round(cap)}; ${more ? `+${Object.entries(more).map(([n, ks]) => `${n.slice(0, 24)}:${ks.length - (at[n]?.length ?? 0)}`).filter(x => !x.endsWith(':0')).join(' ')}` : 'no more'}`)
-    if (!more) return {result, inst: at}
+    const abandon = (why: string) => ({result: unknown(result, `unconfirmed model: ${why}`), inst: at})
+    if (!settled(result)) return abandon('refinement unsettled')
+    const mw = modelOf(result)
+    if (!mw) return {result, inst: at}
+    if (pastWall()) return abandon('wall reached')
+    if (!progressBudget && cap <= 0) return abandon('work share exhausted')
+    const confirmation: ModelConfirmation = {confirmed: false}
+    const more = modelInstances(m, laws, at, mw.goal, mw.w, undefined, false, confirmation)
+    if (modelsTrace) console.error(`[models] round ${round} ${mw.goal.name}: ${confirmation.confirmed ? 'confirmed' : confirmation.why}, cap ${Math.round(cap)}`)
+    if (confirmation.confirmed) return {result, inst: at}
+    if (pastWall()) return abandon('wall reached')
+    if (rounds !== 'progress' && round >= rounds) return abandon('round limit reached')
+    if (!more || sameInstances(at, more)) return abandon(confirmation.why ?? 'no eligible progress')
     at = more
   }
 }
@@ -1515,7 +1941,7 @@ export function instancesFor(m: Machine, laws: Law[], build: (inst: Instances) =
   let inst: Instances = opts.start ?? (seed ? {...Object.fromEntries(laws.filter(l => l.forall).map(l => [l.name, l.keys?.length ? [] : seed!])), ...flagInstances(m, seed, opts.focus)} : {})
   const reads = opts.reads ?? (!opts.seed || shifts(m) || laws.some(l => l.keys?.length) || pairFlags(m))
   for (let round = 0; round < 2 && !pastWall(); round++) {
-    if (m.facts?.length) inst = withFacts(m, inst, fnKeys(m, build(inst)))
+    if (m.facts?.length) inst = hasFunctionInstances(m) ? extendFunctionInstances(m, inst, build(inst), (rest, prior, goals) => withFacts(rest, prior, fnKeys(rest, goals))) : withFacts(m, inst, fnKeys(m, build(inst)))
     if (reads) { const {keys, byMap} = mapReads(build(inst)); inst = union(withReads(laws, inst, keys, opts.focus ?? [], byMap, Object.keys(m.fns ?? {})), flagInstances(m, keys, opts.focus), m) }
   }
   return inst
@@ -1704,7 +2130,8 @@ export function proveLaws(m: Machine, laws: Law[]): Report & {laws?: Law[], mach
   if (!laws.some(l => someKeys(l.holds).length)) return proveLawsAsGiven(m, laws)
   const out = chooseWitnesses(laws, l => l.holds, l => (l.forall ? [l.forall] : []), m, ls => { const r = proveLawsAsGiven(m, ls); return r.proven && r.checked }, (l, holds) => ({...l, holds, stated: l.stated ?? l.holds}))
   if ('stuck' in out) return {proven: false, nodes: 0, leaves: 0, failed: {goal: 'witnesses', stuck: out.stuck}, checked: false}
-  return {...proveLawsAsGiven(m, out.items), laws: out.items}
+  const result = proveLawsAsGiven(m, out.items)
+  return retainFrom({...result, laws: out.items}, [result], {kind: 'some-key', originalLaws: laws, resolvedLaws: out.items})
 }
 // One law's two goals, every law assumed (core/infer.ts adds laws one at a time and reproves only what isn't proven
 // yet); not a proof of the set, which proveLaws gives. Laws with some key go through proveLaws.
@@ -1728,21 +2155,23 @@ const pointed = <T>(laws: Law[], f: () => T): T => {
 type Decided = {proven: true, uses: string[]} | {proven: false, goal: string, stuck: 'sat', witness: Record<string, number>, diagram?: Diagram} | undefined
 // (a probe's hook: each decision with its machine, set, index and ms)
 export const decideLawHook: {on?: (m: Machine, laws: Law[], i: number, out: Decided, ms: number) => void} = {}
-export function decideLaw(m: Machine, laws: Law[], i: number, rounds = modelRounds): Decided {
-  if (!decideLawHook.on) return decideLaw0(m, laws, i, rounds)
-  const t0 = performance.now(), out = decideLaw0(m, laws, i, rounds)
-  decideLawHook.on(m, laws, i, out, performance.now() - t0)
-  return out
+export function decideLaw(m: Machine, laws: Law[], i: number, rounds = effectiveModelRounds()): Decided {
+  return withModelRounds(rounds, () => {
+    if (!decideLawHook.on) return decideLaw0(m, laws, i, rounds)
+    const t0 = traceNow(), out = decideLaw0(m, laws, i, rounds)
+    decideLawHook.on(m, laws, i, out, traceNow() - t0)
+    return out
+  })
 }
 // (why decideLaw last answered nothing: `refuted`, the abstraction refuted a goal whose core's proof didn't finish, a
 // goal the CDCL search after it would find no quicker)
 export const decideNote: {refuted: boolean, hint?: {goal: string, witness: Record<string,number>}} = {refuted: false}
-function decideLaw0(m: Machine, laws: Law[], i: number, rounds: number): Decided {
+function decideLaw0(m: Machine, laws: Law[], i: number, rounds: ModelRoundPolicy): Decided {
   decideNote.refuted = false; delete decideNote.hint
   if (!fastShape(m, laws)) return undefined
   return withPatterns(m, laws, () => {
     if (!eprScope.patterns) return undefined
-    const out = settled(m, laws, i, rounds, false)
+    const out = settled(m, laws, i, rounds, false, 'decision')
     // (a proof's support: the laws its goals' proofs read)
     return !out ? undefined : 'proofs' in out ? {proven: true, uses: [...new Set(Object.values(out.proofs).flatMap(p => [...p.uses.keys()]))]} : out.stuck === 'sat' ? {proven: false, goal: out.goal, stuck: 'sat', witness: out.witness!, ...(out.diagram ? {diagram: out.diagram} : {})} : undefined
   })
@@ -1756,22 +2185,53 @@ function decideLaw0(m: Machine, laws: Law[], i: number, rounds: number): Decided
 // - a law's model, with the set it was found in: a model of every smaller set's goal too, whose hypotheses are fewer.
 // Untrusted: proveSetFast's proof is made and checked whole at its end.
 type Proof1 = {part: Goal, tree: Tree, uses: Map<string, string>, tuples?: Map<string, Set<string>>}
-type Settled = {text: string, inst: Instances, proofs: Record<string, Proof1>}
+type MemoContext = {machine: string, laws: Map<string, string>}
+type Settled = {text: string, context: MemoContext, inst: Instances, proofs: Record<string, Proof1>}
 type Unsettled = {goal: string, stuck: string, witness?: Record<string, number>, diagram?: Diagram, why?: string}
-type Memo = {proven: Map<string, Settled>, models: Map<string, {text: string, model: Unsettled, strict: boolean, set: Map<string, string>}>}
+type MemoAttempt = {cold: Set<string>, reused: Set<string>, fresh: Map<string, Settled | Unsettled | undefined>}
+type MemoConsumer = 'decision' | 'law' | 'set'
+type Memo = {proven: Map<string, Settled>, models: Map<string, {text: string, context: MemoContext, model: Unsettled, strict: boolean, set: Map<string, string>}>}
 // (GDP_MEMO_CAP: how many machines' decisions are kept, 4 by default; the hits and misses counted for the engine's trace)
 const memoCap = Number(env.GDP_MEMO_CAP ?? 4)
 export const memoHits = {n: 0, miss: 0, setKey: '', setJson: ''}
+export const memoReuseStats = {hitChecks: 0, hitCheckFailures: 0, coldRetries: 0, proofRetries: 0, modelRetries: 0, seedRetries: 0, modelHits: 0, modelsIgnored: 0, discardedSeeds: 0, wholeRetries: 0, decisionHits: 0, lawHits: 0, setHits: 0}
 export const machineKey = (m: Machine): string => { const s = JSON.stringify(m); let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return `${s.length}:${h}` }
-const memos = new Map<string, Memo>(), machineText = new WeakMap<Machine, string>(), lawText = new WeakMap<C, string>()
+const memos = new Map<string, Memo>(), machineText = new WeakMap<Machine, {exact: string, text: string}>(), lawText = new WeakMap<Law, {exact: string, text: string}>()
+// Alpha hits are untrusted hints: non-exact proofs are checked locally; non-exact models go cold.
 // (texts up to a renaming of fresh names, x$12: a rule's machine and kinds' laws are made again with
 // fresh binders, so the same machine had another text each time and no decision was found again; GDP_MEMO_ALPHA=0 off)
 const alpha = env.GDP_MEMO_ALPHA !== '0'
 const alphaText = (s: string): string => { if (!alpha) return s; const to = new Map<string, string>(); return s.replace(/([A-Za-z_?]+)\$(\d+)/g, (w, p: string) => { let r = to.get(w); if (!r) to.set(w, (r = `${p}$_${to.size}`)); return r }) }
-const textOfLaw = (l: Law): string => { let t = lawText.get(l.holds); if (t === undefined) lawText.set(l.holds, (t = alphaText(JSON.stringify([l.holds, l.forall ?? null, l.keys ?? null])))); return t }
-function memoOf(m: Machine): Memo {
-  let key = machineText.get(m)
-  if (key === undefined) machineText.set(m, (key = alphaText(JSON.stringify(m))))
+const textsOfLaw = (l: Law): {exact: string, text: string} => { let t = lawText.get(l); if (!t) { const exact = JSON.stringify([l.holds, l.forall ?? null, l.keys ?? null]); lawText.set(l, (t = {exact, text: alphaText(exact)})) } return t }
+const textOfLaw = (l: Law): string => textsOfLaw(l).text
+const textsOfMachine = (m: Machine): {exact: string, text: string} => { let t = machineText.get(m); if (!t) { const exact = JSON.stringify(m); machineText.set(m, (t = {exact, text: alphaText(exact)})) } return t }
+// Exact query context belongs to each entry, not to a shared alpha-keyed machine slot.
+const memoContext = (m: Machine, laws: Law[]): MemoContext => ({machine: textsOfMachine(m).exact, laws: new Map(laws.map(l => [l.name, textsOfLaw(l).exact]))})
+const memoAttempt = (): MemoAttempt => ({cold: new Set(), reused: new Set(), fresh: new Map()})
+function exactMemoContext(context: MemoContext, m: Machine, laws: Law[]): boolean {
+  return context.machine === textsOfMachine(m).exact && laws.every(l => context.laws.get(l.name) === textsOfLaw(l).exact)
+}
+function discardMemo(memo: Memo, name: string, attempt: MemoAttempt, reason: 'proof' | 'model' | 'seed' = 'proof'): void {
+  memo.proven.delete(name); memo.models.delete(name)
+  if (!attempt.cold.has(name)) { attempt.cold.add(name); memoReuseStats.coldRetries++; memoReuseStats[`${reason}Retries`]++ }
+}
+function checkMemoLaw(m: Machine, laws: Law[], i: number, cached: Settled): Settled | undefined {
+  const proofs: Record<string, Proof1> = {}, byName = new Map(laws.map(l => [l.name, l]))
+  // Widen usually makes fresh leaves, but its grow fallback may return a cached tree.
+  // New tree objects drop every goal-local WeakMap annotation before source extraction.
+  const currentTree = (t: Tree): Tree => 'leaf' in t ? {...t} : {...t, yes: currentTree(t.yes), no: currentTree(t.no)}
+  for (const g of obligations(m, laws, {[laws[i]!.name]: cached.inst}, i)) {
+    const p = cached.proofs[g.name], widened = p && widen(p.part, g, p.tree)
+    const tree = widened && currentTree(widened)
+    if (!tree || !check(g, tree)) return undefined
+    // Read current row sources, never the cached support/tuple metadata.
+    const src = sourcesOf(m, laws, cached.inst, g, usedHyps(g, tree))
+    proofs[g.name] = {part: g, tree, uses: new Map((src ? [...src.keys()] : laws.map(l => l.name)).map(n => [n, textOfLaw(byName.get(n)!)])), ...(src ? {tuples: src} : {})}
+  }
+  return {text: textOfLaw(laws[i]!), context: memoContext(m, laws), inst: cached.inst, proofs}
+}
+function memoOf(m: Machine, rounds = effectiveModelRounds()): Memo {
+  const key = `${textsOfMachine(m).text}\0model-rounds:${rounds}`
   let memo = memos.get(key)
   if (!memo) { if (memos.size >= memoCap) memos.clear(); memos.set(key, (memo = {proven: new Map(), models: new Map()})) }
   return memo
@@ -1779,17 +2239,39 @@ function memoOf(m: Machine): Memo {
 const stands = (p: Proof1, byName: Map<string, Law>): boolean => [...p.uses].every(([n, t]) => { const l = byName.get(n); return !!l && textOfLaw(l) === t })
 // Law i settled, from what was kept where it still stands (a proof whose support is in the set, a model of a set holding
 // this one): else its goals settled again, those whose proofs stand kept.
-function settled(m: Machine, laws: Law[], i: number, rounds: number, usual: boolean): Settled | Unsettled | undefined {
-  const law = laws[i]!, memo = memoOf(m), byName = new Map(laws.map(l => [l.name, l])), text = textOfLaw(law)
-  const was = memo.proven.get(law.name), prev = was?.text === text ? was : undefined
-  if (prev && Object.values(prev.proofs).every(p => stands(p, byName))) { memoHits.n++; return prev }
+function settled(m: Machine, laws: Law[], i: number, rounds: ModelRoundPolicy, usual: boolean, consumer: MemoConsumer = 'decision', attempt: MemoAttempt = memoAttempt()): Settled | Unsettled | undefined {
+  const law = laws[i]!, memo = memoOf(m, rounds), byName = new Map(laws.map(l => [l.name, l])), text = textOfLaw(law)
+  if (attempt.fresh.has(law.name)) return attempt.fresh.get(law.name)
+  const was = !attempt.cold.has(law.name) ? memo.proven.get(law.name) : undefined
+  let prev = was?.text === text ? was : undefined
+  const exact = prev && exactMemoContext(prev.context, m, laws)
+  if (prev && Object.values(prev.proofs).every(p => stands(p, byName))) {
+    let valid = exact ? prev : undefined
+    if (!exact) { memoReuseStats.hitChecks++; valid = checkMemoLaw(m, laws, i, prev) }
+    if (valid) {
+      memoHits.n++; memoReuseStats[`${consumer}Hits`]++; attempt.reused.add(law.name)
+      return valid
+    }
+    memoReuseStats.hitCheckFailures++
+    discardMemo(memo, law.name, attempt); prev = undefined
+  } else if (prev && !exact) {
+    // A partial renamed proof is not a verdict: stale instances/kept goals must not end this attempt.
+    memoReuseStats.discardedSeeds++
+    discardMemo(memo, law.name, attempt, 'seed'); prev = undefined
+  }
   memoHits.miss++
-  const mo = rounds === modelRounds ? memo.models.get(law.name) : undefined
-  if (mo && (!strict(usual) || mo.strict) && mo.text === text && laws.every(l => mo.set.get(l.name) === textOfLaw(l))) return mo.model
+  const mo = !attempt.cold.has(law.name) ? memo.models.get(law.name) : undefined
+  if (mo && (!strict(usual) || mo.strict) && mo.text === text && laws.every(l => mo.set.get(l.name) === textOfLaw(l))) {
+    if (exactMemoContext(mo.context, m, laws)) { memoReuseStats.modelHits++; return mo.model }
+    // A renamed negative is only a hint. Do not let it bypass the one native cold attempt.
+    memoReuseStats.modelsIgnored++
+    discardMemo(memo, law.name, attempt, 'model'); prev = undefined
+  }
   const out = settle(m, laws, i, rounds, usual, prev)
   const cap = <T>(x: Map<string, T>) => { if (x.size >= 4096) x.clear(); return x }
   if (out && 'proofs' in out) cap(memo.proven).set(law.name, out)
-  else if (out?.stuck === 'sat' && rounds === modelRounds) cap(memo.models).set(law.name, {text, model: out, strict: strict(usual), set: new Map(laws.map(l => [l.name, textOfLaw(l)]))})
+  else if (out?.stuck === 'sat') cap(memo.models).set(law.name, {text, context: memoContext(m, laws), model: out, strict: strict(usual), set: new Map(laws.map(l => [l.name, textOfLaw(l)]))})
+  if (attempt.cold.has(law.name)) attempt.fresh.set(law.name, out)
   return out
 }
 // The fast path's machines: no history, sums or "there exists" (their goals are other machines' or need witnesses).
@@ -1825,7 +2307,7 @@ function sourcesOf(m: Machine, laws: Law[], inst: Instances, goal: Goal, used: I
 // again (the instances only grow). From `prev`, its instances (unless a law about keys is new since) and the proofs that
 // still stand. The proofs with their support, or the goal not proven (a model with its diagram, or unknown), or
 // undefined where the EPR path alone can't say (not `usual`).
-function settle(m: Machine, laws: Law[], i: number, rounds: number, usual: boolean, prev?: Settled): Settled | Unsettled | undefined {
+function settle(m: Machine, laws: Law[], i: number, rounds: ModelRoundPolicy, usual: boolean, prev?: Settled): Settled | Unsettled | undefined {
   const law = laws[i]!, byName = new Map(laws.map(l => [l.name, l]))
   // (decideLaw's and the fast set proof's: each law's keys of its sort alone, `bySort`; proveLaw's and the join's as they
   // were. The fast set proof is checked over the tuples its proofs read, and the usual proof follows where it fails)
@@ -1836,16 +2318,14 @@ function settle(m: Machine, laws: Law[], i: number, rounds: number, usual: boole
   if (!reuse && (Object.keys(m.relations ?? {}).length ? env.GDP_DLTRIG !== '0' : !usual && env.GDP_DLTRIG === '1')) inst = triggered(plainOf(m), laws, inst, i2 => obligations(m, laws, {[law.name]: i2}, i), law.forall ? [`${law.forall}#`] : [])
   const proofs: Record<string, Proof1> = Object.fromEntries(Object.entries(prev?.proofs ?? {}).filter(([, p]) => stands(p, byName)))
   const unknown = (g: Goal, why = 'past the search\'s end'): Unsettled | undefined => (usual ? {goal: g.name, stuck: 'unknown', why} : undefined)
-  // (past the `rounds` model rounds, each round within the caller's deadline, its model the answer where the round can't
-  // finish: a model of fewer instances is still one of the goal as it was asked)
+  // No model of fewer instances survives an unfinished refinement round.
   const end = withinDeadline(Infinity)
-  let last: Unsettled | undefined
   for (let round = 0; ; round++) {
     let more: Instances | undefined
-    const late = round > rounds ? () => pastWall() || pastEprCap() || clock() > end : () => pastWall() || pastEprCap()
+    const late = rounds !== 'progress' && round > rounds ? () => pastWall() || pastEprCap() || clock() > end : () => pastWall() || pastEprCap()
     for (const g of obligations(m, laws, {[law.name]: inst}, i)) {
       if (proofs[g.name]) continue
-      if (late()) return strict(usual) ? unknown(g) : last ?? unknown(g)
+      if (late()) return unknown(g, 'unconfirmed model: search end reached')
       // (a wide goal decided over parts (growWide), each part by the EPR path: the abstraction of the whole is quadratic in
       // its cells, i4's engine set's step goal of 7,590 hypotheses ran 19M units past its caller's end and 10 GB)
       let o: (Outcome & {part?: Goal, core?: number[]}) | undefined = !eprScope.patterns ? undefined : wideFor(g) && tupledScope() ? eprWide(g, late) ?? withEprCap(wideEprUnits, () => eprFirst(g, {nodes: 0, until: clock() + 4_000}, false, late)) : eprFirst(g, {nodes: 0, until: clock() + 4_000}, false, late)
@@ -1854,7 +2334,7 @@ function settle(m: Machine, laws: Law[], i: number, rounds: number, usual: boole
       if (!o && g.name.endsWith(' @start') && !late()) o = grow(g, new Map(), {nodes: 0, until: end})
       // (a refutation whose core's proof didn't finish: a model from fewer instances, which these refute, is no answer;
       // decideLaw's unknown, the usual search's next)
-      if (!o && eprLast.refuted) { if (!usual) { decideNote.refuted = true; return undefined } } else if (!o && (last || !usual)) return strict(usual) ? undefined : last
+      if (!o && eprLast.refuted) { if (!usual) { decideNote.refuted = true; return undefined } } else if (!o && !usual) return undefined
       // (the usual search, the EPR path not asked again)
       if (!o) { const busy = eprScope.busy; eprScope.busy = true; try { o = grow(g) } finally { eprScope.busy = busy } }
       if ('tree' in o) {
@@ -1863,21 +2343,23 @@ function settle(m: Machine, laws: Law[], i: number, rounds: number, usual: boole
         proofs[g.name] = {part: o.part ?? g, tree: o.tree, uses: new Map((src ? [...src.keys()] : laws.map(l => l.name)).map(n => [n, textOfLaw(byName.get(n)!)])), ...(src ? {tuples: src} : {})}
         continue
       }
-      if (o.stuck !== 'sat' || !o.witness) return strict(usual) ? unknown(g, o.why) : last ?? unknown(g, o.why)
-      last = {goal: g.name, stuck: 'sat', witness: o.witness, ...(o.diagram ? {diagram: o.diagram} : {}), why: 'a model'}
-      // (strict, decideLaw's: a model is returned only where confirmed, no assumed law broken at it over its own domain;
-      // one that breaks only instances of another sort, or that the rounds or the wall cut off, is no answer)
-      const capped = !(round < rounds || (round < 4 * rounds && end !== Infinity && clock() < end)), raw = capped ? undefined : modelInstances(m, laws, inst, g, o.witness, undefined, true)
-      if (!capped && !raw) return last
+      if (o.stuck !== 'sat' || !o.witness) return unknown(g, o.why)
+      const unconfirmed = (why: string) => {
+        decideNote.hint = {goal: g.name, witness: o.witness!}
+        return unknown(g, `unconfirmed model: ${why}`)
+      }
+      const capped = rounds !== 'progress' && !(round < rounds || (round < 4 * rounds && end !== Infinity && clock() < end))
+      if (capped || pastWall()) return unconfirmed(capped ? 'round limit reached' : 'wall reached')
+      const confirmation: ModelConfirmation = {confirmed: false}
+      const raw = modelInstances(m, laws, inst, g, o.witness, undefined, true, confirmation)
+      if (modelsTrace) console.error(`[models] settle round ${round} ${g.name}: ${confirmation.confirmed ? 'confirmed' : confirmation.why}`)
+      if (confirmation.confirmed) return {goal: g.name, stuck: 'sat', witness: o.witness, ...(o.diagram ? {diagram: o.diagram} : {}), why: 'a confirmed model'}
       more = raw && bySort(m, laws, raw)
-      const count = (x: Instances) => Object.values(x).reduce((s2, ks) => s2 + ks.length, 0)
-      if (strict(usual) && (capped || pastWall() || !more || count(more) <= count(inst))) { decideNote.hint = {goal: g.name, witness: o.witness}; return undefined }
-      // (the model's only broken instances another sort's: the next round would find it again; decideLaw's no answer)
-      if (more && count(more) <= count(inst)) return usual ? last : undefined
-      if (!more || pastWall()) return last
+      if (pastWall()) return unconfirmed('wall reached')
+      if (!more || sameInstances(more, inst)) return unconfirmed(confirmation.why ?? 'no eligible progress')
       break
     }
-    if (!more) return {text: textOfLaw(law), inst, proofs}
+    if (!more) return {text: textOfLaw(law), context: memoContext(m, laws), inst, proofs}
     inst = more
   }
 }
@@ -1901,9 +2383,11 @@ export function proveSetFast(m: Machine, laws: Law[]): Report & {proof?: {instan
   // (laws with "there exists": proveSome's witnesses, its whole set this fast proof over the ghosted machine)
   if (!fastShape(m, laws)) return someLaws(laws) && fastShape(m, laws.map(l => ({name: l.name, holds: l.holds}))) ? proveSome(m, laws, {whole: proveSetFast}) as ReturnType<typeof proveSetFast> : proveLaws(m, laws)
   return withPatterns(m, laws, () => pointed(laws, () => {
+    const attempt = memoAttempt()
+    const run = (): ReturnType<typeof proveSetFast> => {
     const at: Settled[] = []
     for (let i = 0; i < laws.length; i++) {
-      const out = settled(m, laws, i, modelRounds, true)!
+      const out = settled(m, laws, i, effectiveModelRounds(), true, 'set', attempt)!
       if (!('proofs' in out)) return {proven: false, nodes: 0, leaves: 0, checked: false, failed: {goal: out.goal, stuck: out.stuck, ...(out.witness ? {witness: out.witness} : {}), ...(out.why ? {why: out.why} : {}), ...(out.diagram ? {diagram: out.diagram} : {})}}
       at.push(out)
     }
@@ -1926,26 +2410,35 @@ export function proveSetFast(m: Machine, laws: Law[]): Report & {proof?: {instan
       }
     }
     const proof = {instances, trees}
-    return {proven: true, nodes, leaves, checked: checkLaws(m, laws, proof), proof}
+    return retainFamily({proven: true, nodes, leaves, checked: checkLaws(m, laws, proof), proof}, m, laws, proof)
+    }
+    const out = run(), retry = [...attempt.reused].filter(name => !attempt.cold.has(name))
+    if ((!out.proven || !out.checked) && retry.length) {
+      memoReuseStats.wholeRetries++
+      const memo = memoOf(m)
+      for (const name of retry) discardMemo(memo, name, attempt)
+      return run()
+    }
+    return out
   }))
 }
-export function proveLaw(m: Machine, laws: Law[], i: number): {proven: true} | {proven: false, goal: string, stuck: string, witness?: Record<string, number>, diagram?: Diagram} {
+export function proveLaw(m: Machine, laws: Law[], i: number): {proven: true} | {proven: false, goal: string, stuck: string, witness?: Record<string, number>, diagram?: Diagram, why?: string} {
   if (laws.some(l => someKeys(l.holds).length) || someLaws(laws)) {
     const r = proveLaws(m, laws)
-    return r.proven ? {proven: true} : {proven: false, goal: r.failed!.goal, stuck: r.failed!.stuck, ...(r.failed!.witness ? {witness: r.failed!.witness} : {})}
+    return r.proven ? {proven: true} : {proven: false, goal: r.failed!.goal, stuck: r.failed!.stuck, ...(r.failed!.witness ? {witness: r.failed!.witness} : {}), ...(r.failed!.why ? {why: r.failed!.why} : {})}
   }
   // (the thinned goals too by the EPR path where the rule's keys are composed: withModels' scope, entered here; first
   // the law settled by the EPR path as decideLaw settles it, kept where it stands: a caller's verdict rests on its final
   // proof, which widens and checks; wo's "a leader has the voting quorum's votes" from its 40-law set, 0.45 s there
   // against 25 s to unknown here)
   return withPatterns(m, laws, () => {
-    const out = eprScope.patterns && fastShape(m, laws) ? settled(m, laws, i, modelRounds, false) : undefined
+    const out = eprScope.patterns && fastShape(m, laws) ? settled(m, laws, i, effectiveModelRounds(), false, 'law') : undefined
     if (out && 'proofs' in out) return {proven: true}
     if (out?.stuck === 'sat') return {proven: false, goal: out.goal, stuck: 'sat', ...(out.witness ? {witness: out.witness} : {}), ...(out.diagram ? {diagram: out.diagram} : {})}
     return pointed(laws, () => proveOne(m, laws, i))
   })
 }
-function proveOne(m: Machine, laws: Law[], i: number): {proven: true} | {proven: false, goal: string, stuck: string, witness?: Record<string, number>, diagram?: Diagram} {
+function proveOne(m: Machine, laws: Law[], i: number): {proven: true} | {proven: false, goal: string, stuck: string, witness?: Record<string, number>, diagram?: Diagram, why?: string} {
   const law = laws[i]!, pm = plainOf(m), inst = lawInstances(m, laws, i)
   // Keep the ordinary fallback's actual trees too. A local proof can use a
   // ghost value as a key where EPR's sorted instances were insufficient. The
@@ -1961,7 +2454,7 @@ function proveOne(m: Machine, laws: Law[], i: number): {proven: true} | {proven:
     }
     const memo = memoOf(m)
     if (memo.proven.size >= 4096) memo.proven.clear()
-    memo.proven.set(law.name, {text: textOfLaw(law), inst: at, proofs})
+    memo.proven.set(law.name, {text: textOfLaw(law), context: memoContext(m, laws), inst: at, proofs})
   }
   const few = triggered(pm, laws, inst, i2 => obligations(m, laws, {[law.name]: i2}, i), law.forall ? [`${law.forall}#`] : [])
   if (!sameInstances(few, inst)) {
@@ -1978,9 +2471,9 @@ function proveOne(m: Machine, laws: Law[], i: number): {proven: true} | {proven:
     if (proven) { remember(few, done); return {proven: true} }
   }
   // (a model breaking a law at a tuple of the goal's keys: those added, the law asked again)
-  const {result: a, inst: at} = withModels(m, laws, inst, i2 => obligations(m, laws, {[law.name]: i2}, i), growAll, grownModel, grownSettled)
+  const {result: a, inst: at} = withModels(m, laws, inst, i2 => obligations(m, laws, {[law.name]: i2}, i), growAll, grownModel, grownSettled, grownUnknown)
   if (!a.out) remember(at, a.done)
-  return a.out ? {proven: false, goal: a.goal!.name, stuck: a.out.stuck, ...(a.out.witness ? {witness: a.out.witness} : {}), ...(a.out.diagram ? {diagram: a.out.diagram} : {})} : {proven: true}
+  return a.out ? {proven: false, goal: a.goal!.name, stuck: a.out.stuck, ...(a.out.witness ? {witness: a.out.witness} : {}), ...(a.out.diagram ? {diagram: a.out.diagram} : {}), ...(a.out.why ? {why: a.out.why} : {})} : {proven: true}
 }
 // Goals grown in turn up to the first one unproven (withModels' question in proveLaw and proveThinned): the trees, their
 // nodes and leaves, and the goal it stopped at with its outcome, whose model asks for more instances.
@@ -1996,7 +2489,8 @@ function growAll(gs: Goal[]): Grown {
   return {done, n, lv}
 }
 const grownModel = (x: Grown) => (x.out?.stuck === 'sat' && x.out.witness ? {goal: x.goal!, w: x.out.witness} : undefined)
-const grownSettled = (x: Grown) => !x.out || x.out.stuck === 'sat'
+const grownSettled = (x: Grown) => !x.out || (x.out.stuck === 'sat' && !!x.out.witness)
+const grownUnknown = (x: Grown, why: string): Grown => ({...x, out: {stuck: 'unknown', path: x.out?.path ?? new Map(), why}})
 // Each law's keys only at keys of their sort (Ivy's sorts; untrusted: an instance left out only weakens a goal, and a
 // set's proof is checked over its own instances). A sort is a class of a union-find over places: each part of a map's
 // key (by its pattern, `M:map:i`), a map's whole key where a law's key is the whole key (`K:map`), a function's
@@ -2006,16 +2500,13 @@ const grownSettled = (x: Grown) => !x.out || x.out.stuck === 'sat'
 // anchored sort is left out of the law's tuples there; a composed term is a whole key, of the map whose pattern its
 // factors are. GDP_SORTED=0 keeps every instance.
 const sortedOn = env.GDP_SORTED !== '0'
-// decideLaw's models confirmed only (GDP_STRICT=1; off by default: decentralized lock's rounds then lean on the proof
-// path where an unconfirmed model used to answer, 27-36 s against 13-17 s): a model is returned where no assumed law is
-// broken at it over its own domain, else nothing (research/protocols/engine/DESIGN.md, gen/ring)
-let strictOn = false
-// (decideLaw's models are confirmed ones only, always: an unconfirmed one, at the deadline or past the model rounds, was
-// wrong against Z3 on 43 of wo's 143 top-down goals; GDP_STRICT=0 gives the old answer)
-const strict = (usual: boolean) => !usual && (strictOn || env.GDP_STRICT !== '0')
-// (strict models for a caller's own decisions: the engine's top-down phase, whose drops an unconfirmed model would make wrong)
-export const withStrict = <T>(f: () => T): T => { const o = strictOn; strictOn = true; try { return f() } finally { strictOn = o } }
-// (by machine and by the law set's names: one machine is asked with many sets)
+// SAT admission is always strict, including the usual fallback and cached models.
+// GDP_STRICT=0 must not turn an unfinished refinement into a deletion witness.
+const strict = (_usual: boolean) => true
+// Compatibility scope: all callers now have this conservative admission policy.
+export const withStrict = <T>(f: () => T): T => f()
+// By immutable machine and ordered, exact law context, including all binding metadata.
+export const sortMemoStats = {hits: 0, misses: 0}
 const sortsMemo = new WeakMap<Machine, Map<string, {key: (law: string, k: string) => string, of: (e: E) => string | undefined, find: (a: string) => string, anchored: (a: string) => boolean}>>()
 const sortPlacesOn = env.GDP_SORT_PLACES !== '0'
 function sortsOf(m: Machine, laws: Law[]) {
@@ -2086,9 +2577,9 @@ function instanceSortGuard(m: Machine, laws: Law[]): (name: string, index: numbe
   if (!sortedOn) return () => true
   let byLaws = sortsMemo.get(m)
   if (!byLaws) sortsMemo.set(m, (byLaws = new Map()))
-  const lk = laws.map(l => l.name).join('\u0001')
+  const lk = JSON.stringify(laws.map(l => [l.name, textsOfLaw(l).exact]))
   let s = byLaws.get(lk)
-  if (!s) { if (byLaws.size >= 64) byLaws.clear(); byLaws.set(lk, (s = sortsOf(m, laws))) }
+  if (!s) { sortMemoStats.misses++; if (byLaws.size >= 64) byLaws.clear(); byLaws.set(lk, (s = sortsOf(m, laws))) } else sortMemoStats.hits++
   const S = s
   const keysOf = (n: string): string[] | undefined => {
     if (n.startsWith('?')) { const c = m.step.flags?.[n.slice(1)]; return c?.op === 'all' ? boundOf(c).map(k => `Q:${n.slice(1)}:${k}`) : undefined }
@@ -2164,7 +2655,7 @@ function proveLawsAsGiven(m: Machine, laws: Law[], defer?: (finish: () => void) 
   const modes = cyclicOn() || certOn(), hist = modes && m.history ? historyMachine(m) : undefined, mc = hist ? hist.machine : m
   const why = modes ? (sumsWhy(m) ?? uncoveredWhy(mc, laws)) : undefined, cert = certOn() && !why
   usualCheck.on = !cert && !defer
-  const t0 = performance.now(), out = fast ?? (() => { try { return proveThinned(m, laws, {...instances}) } finally { usualCheck.on = true } })(), usualMs = performance.now() - t0
+  const t0 = traceNow(), out = fast ?? (() => { try { return proveThinned(m, laws, {...instances}) } finally { usualCheck.on = true } })(), usualMs = traceNow() - t0
   if (out.proof) usualProof.last = {m, laws, proof: out.proof}
   const inst = out.proof?.instances ?? instances
   const searched = () => { const {facts, specs} = machineNodes(mc, laws, inst); return proveCyclic(facts, specs) }
@@ -2196,6 +2687,7 @@ function proveLawsAsGiven(m: Machine, laws: Law[], defer?: (finish: () => void) 
   }
   if (defer) defer(finish)
   else finish()
+  if (!defer) retainFamily(out, m, laws, out.proof)
   return out
 }
 // Whether the usual proof's trees are checked (off while GDP_CERT=cyclic makes the certificate a cyclic proof).
@@ -2217,7 +2709,7 @@ function thinned(m: Machine, laws: Law[], instances: Record<string, Instances>):
     if (modelsTrace) console.error(`[models] law ${law.name}: ${Object.values(full).reduce((a, ks) => a + ks.length, 0)} keys, ${Object.values(few).reduce((a, ks) => a + ks.length, 0)} triggered`)
     // (thinned instances first, then the full ones; each asked again at the tuples its models ask for)
     for (const inst of sameInstances(few, full) ? [full] : [few, full]) {
-      const {result: a, inst: at} = withModels(m, laws, inst, i2 => obligations(m, laws, {...instances, [law.name]: i2}, i), growAll, grownModel, grownSettled)
+      const {result: a, inst: at} = withModels(m, laws, inst, i2 => obligations(m, laws, {...instances, [law.name]: i2}, i), growAll, grownModel, grownSettled, grownUnknown)
       instances[law.name] = at
       if (inst === full) fulls[law.name] = at
       // (one that ran out past the wall: the next instances can't be tried, and the goal that ran out is the verdict's, not
@@ -2297,7 +2789,7 @@ export function stepLawInstances(m: Machine, laws: Law[]): (sl: StepLaw) => Inst
 }
 function proveStepLawsAsGiven(m: Machine, laws: Law[], stepLaws: StepLaw[], base: Report & {proof?: {instances: Record<string, Instances>, trees: Record<string, Tree>}}, ready: () => void = () => {}): Report & {proof?: StepProof, uncovered?: string[]} {
   if (!base.proof) return {proven: false, nodes: base.nodes, leaves: base.leaves, checked: false}
-  const t0 = performance.now()
+  const t0 = traceNow()
   const plain = plainOf(m)
   // Each step law its own instances, from its own goal: the keys the step and the laws read, and its own (a k-step
   // law's later frames read keys no other step law has); where positions shift or a law is about several keys, the
@@ -2312,7 +2804,7 @@ function proveStepLawsAsGiven(m: Machine, laws: Law[], stepLaws: StepLaw[], base
   // (each step law's own time, its share of the usual proof: what its certificate alone may take, stepCertFloor)
   const ownMs: Record<string, number> = {}
   for (const sl of stepLaws) for (const goal of stepLawObligations(m, laws, perStep[sl.name] ?? instances, sl)) {
-    const g0 = performance.now()
+    const g0 = traceNow()
     const full = perStep[sl.name] ?? instances, few = triggered(plain, laws, full, inst => stepLawObligations(m, laws, inst, sl), [sl.forall, ...(sl.keys ?? [])].flatMap(k => (k ? [k] : [])))
     let out = sameInstances(few, full) ? grow(goal) : grow(stepLawObligations(m, laws, few, sl).find(g => g.name === goal.name) ?? goal)
     if ('tree' in out && !sameInstances(few, full)) perStep[sl.name] = few
@@ -2335,12 +2827,12 @@ function proveStepLawsAsGiven(m: Machine, laws: Law[], stepLaws: StepLaw[], base
     trees[goal.name] = out.tree
     nodes += out.nodes
     leaves += countLeaves(out.tree)
-    ownMs[sl.name] = (ownMs[sl.name] ?? 0) + performance.now() - g0
+    ownMs[sl.name] = (ownMs[sl.name] ?? 0) + traceNow() - g0
   }
   // (every step law proven: the laws' certificate, or their check, as proveLaws makes it; its time not the step laws')
-  const r0 = performance.now()
+  const r0 = traceNow()
   ready()
-  const usual0 = t0 + performance.now() - r0
+  const usual0 = t0 + traceNow() - r0
   const proof = {laws: base.proof, instances, ...(Object.keys(perStep).length ? {perStep} : {}), trees}
   // Step laws of a machine the cyclic instances cover (one step, or several over no map) are translated with the laws
   // (core/cyclic.ts); the rest are counted as no instance's.
@@ -2360,7 +2852,7 @@ function proveStepLawsAsGiven(m: Machine, laws: Law[], stepLaws: StepLaw[], base
     const all = one.map(sl => { const inst = perStep[sl.name] ?? instances, goal = stepLawObligations(m, laws, inst, sl)[0]!; return {sl, inst, goal, tree: trees[goal.name]!} })
     const translatedOf = (steps: typeof all) => (st: TStats) => translatedProof(() => JSON.stringify(['steps', plain, laws, base.proof!.instances, steps.map(x => [x.sl, x.inst])]), reused => timedKind('instance', 0, () => machineNodes(plain, laws, base.proof!.instances, {trees: base.proof!.trees, steps, lawsMade: reused}, st)), st,
       () => JSON.stringify(['machine', plain, laws, base.proof!.instances]))
-    const usualMs = performance.now() - usual0
+    const usualMs = traceNow() - usual0
     if (cyclicOn()) crossCyclic('step law', m.name, true, undefined, usualMs, translatedOf(all))
     // (where the step laws' proof together isn't made, each step law's alone: one the translation misses leaves the
     // others theirs; and the usual trees, unchecked where the certificate was to be the verdict, are checked)
@@ -2388,7 +2880,7 @@ function proveStepLawsAsGiven(m: Machine, laws: Law[], stepLaws: StepLaw[], base
       const b = machineNodes(plain, laws, base.proof!.instances)
       return proveCyclic(b.facts, [...b.specs, ...searchedStepNodes(plain, laws, rest.map(sl => ({law: sl, instances: perStep[sl.name] ?? instances})), b.facts, b.specs)])
     }
-    const c = certCyclic('step law', m.name, undefined, searchedSteps, performance.now() - usual0)
+    const c = certCyclic('step law', m.name, undefined, searchedSteps, traceNow() - usual0)
     for (const sl of c.checked ? [] : rest) miss(sl, `${restWhy(sl)}: ${c.why}`)
   } else if (cyclicOn() || certOn()) for (const sl of rest) miss(sl, restWhy(sl))
   return out
@@ -2396,7 +2888,7 @@ function proveStepLawsAsGiven(m: Machine, laws: Law[], stepLaws: StepLaw[], base
 // Progress (kernel.ts's progressObligations): the laws proven first, then each goal, the every-key laws assumed at every
 // key the goals read a map at.
 export function proveProgress(m: Machine, laws: Law[], p: {name: string, when: C, then: C, request: Record<string, E>}): Report & {instances?: Instances, trees?: Record<string, Tree>, uncovered?: string} {
-  const t0 = performance.now(), base = proveLaws(m, laws)
+  const t0 = traceNow(), base = proveLaws(m, laws)
   if (!base.proven || !base.checked) return {proven: false, nodes: base.nodes, leaves: base.leaves, ...(base.failed ? {failed: base.failed} : {}), checked: false}
   const ls = base.laws ?? laws
   const instances = instancesFor(plainOf(m), ls, inst => progressObligations(m, ls, inst, p))
@@ -2436,7 +2928,7 @@ export function proveProgress(m: Machine, laws: Law[], p: {name: string, when: C
       })
       return found?.out ?? last
     }
-    const c = certCyclic('progress', m.name, translated, certSearch() ? allowed : undefined, performance.now() - t0)
+    const c = certCyclic('progress', m.name, translated, certSearch() ? allowed : undefined, traceNow() - t0)
     if (!c.checked) { const why = `a request allowed: ${c.why}`; uncovered('progress', m.name, why); return {proven: true, nodes, leaves, checked, instances, trees, uncovered: why} }
   } else if (cyclicOn() || certOn()) {
     const why = alone ? 'a request allowed' : 'a request allowed and a claim after it'

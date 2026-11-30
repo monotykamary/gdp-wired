@@ -1,3 +1,4 @@
+import {traceNow as countedTraceNow} from './wall.ts'
 // Cycles found: cyclic proofs (kernel/cyclic.ts) whose shape nobody wrote. core/cyclic.ts's builders fix each node's
 // rank (x, t, n) and its back-edges (x − 1, t − 1, the children); here they are searched for, untrusted, and the kernel
 // checks the proof as it checks any. From claims (sequents over the facts: hypotheses and a conclusion, no rank, no
@@ -33,6 +34,7 @@ import {type NodeSpec, and, proveCyclic, vars as vs} from './cyclic.ts'
 import {type Lin, canon, env, gcd, konst, pivot, plus, ratioRow, refuteFast, solve, subst, times, vars, work} from './solver.ts'
 import {clock, grow, proveLaws, proveLiveness, proveStepLaws, withDeadline} from '../kernel/prove.ts'
 import {inferLaws} from './infer.ts'
+import {withStageDeadline} from './dsl-deadline.ts'
 import {bgcd} from './q.ts'
 import {type Generators, type Relation, generators, houdini, relationOf, tightBounds} from './relation.ts'
 import type {StepLaw} from '../kernel/kernel.ts'
@@ -479,9 +481,9 @@ const holdsExactly = (rows: Lin[], w: Record<string, number>): boolean => rows.e
 function exactSolve(rows: Lin[], until: number): Record<string, number> | undefined {
   // (the rows scaled to their largest entry first, then as they are: either way the tolerance may hide what a row of a
   // vertex at 2^31 says, a coefficient 2^−31 read as 0 or 0 as 2^−31; infeasible where both say so)
-  const t0 = performance.now(), first = floatSolve(rows, until), second = first && first !== 'infeasible' ? first : floatSolve(rows, until, false)
+  const t0 = countedTraceNow(), first = floatSolve(rows, until), second = first && first !== 'infeasible' ? first : floatSolve(rows, until, false)
   const fast = second && second !== 'infeasible' ? second : first === 'infeasible' && second === 'infeasible' ? 'infeasible' : undefined
-  if (lpTrace) console.error(`[lp] ${rows.length} rows ${new Set(rows.flatMap(l => Object.keys(l))).size} unknowns: ${fast === undefined ? 'undefined' : fast === 'infeasible' ? 'infeasible' : 'found'} ${Math.round(performance.now() - t0)} ms`)
+  if (lpTrace) console.error(`[lp] ${rows.length} rows ${new Set(rows.flatMap(l => Object.keys(l))).size} unknowns: ${fast === undefined ? 'undefined' : fast === 'infeasible' ? 'infeasible' : 'found'} ${Math.round(countedTraceNow() - t0)} ms`)
   if (fast === 'infeasible') return undefined
   if (fast) return fast
   // (no point read back, or the two disagree: a refutation over the rationals, Farkas' rows picked by the floats and
@@ -1300,8 +1302,8 @@ export function findRank(l: Loop, laws: Law[] = [], opts: {ms?: number} = {}): R
   let relWhy = 'rank' in rel ? `the kernel refused ${rel.text}` : rel.why
   if (trace) console.error(`[cycles] ${l.name}: the relation's rank ${'rank' in rel ? rel.text : rel.why} (from ${Math.round(relT0 - t0)} ms to ${Math.round(clock() - t0)} ms)`)
   if ('rank' in rel) {
-    const k0 = performance.now(), verdict = withDeadline(until, () => goalsProven(loopObligations(l, laws, rel.rank)))
-    if (trace) console.error(`[cycles] ${l.name}: the kernel on the relation's rank, ${Math.round(performance.now() - k0)} ms: ${'trees' in verdict ? 'proven' : `${verdict.goal} ${verdict.stuck}`}`)
+    const k0 = countedTraceNow(), verdict = withDeadline(until, () => goalsProven(loopObligations(l, laws, rel.rank)))
+    if (trace) console.error(`[cycles] ${l.name}: the kernel on the relation's rank, ${Math.round(countedTraceNow() - k0)} ms: ${'trees' in verdict ? 'proven' : `${verdict.goal} ${verdict.stuck}`}`)
     if ('trees' in verdict) return done(rel.rank, verdict.trees)
     relWhy = `the kernel refused ${rel.text.slice(0, 300)} at ${verdict.goal}`
   }
@@ -1354,7 +1356,7 @@ export function findRank(l: Loop, laws: Law[] = [], opts: {ms?: number} = {}): R
 // (proveLiveness), with the invariants inferLaws finds where they need some. Nothing new is trusted.
 // (`rule`: the rule the machine is, where there is one: the invariant search draws its runs and states by its kinds)
 export type Sampler = {params: (rand: (n: number) => number, bound: number) => Record<string, number>, input: (rand: (n: number) => number, bound: number, ps: Record<string, number>) => Request, rule?: Parameters<typeof inferLaws>[0]}
-export type LeadsVerdict = {proven: boolean, checked: boolean, rank?: E[], laws?: Law[], found?: {rank: string, laws: string[]}, goal?: string, stuck?: string, witness?: Record<string, number>, why?: string}
+export type LeadsVerdict = {proven: boolean, checked: boolean, evidence?: import('./proof-output.ts').LiveProofPacket, rank?: E[], levels?: number[], laws?: Law[], found?: {rank: string, laws: string[]}, goal?: string, stuck?: string, witness?: Record<string, number>, why?: string}
 export function findLeadsTo(m: Machine, laws: Law[], l: Liveness, sample: Sampler, opts: {ms?: number} = {}): LeadsVerdict {
   const t0 = clock(), until = t0 + (opts.ms ?? 10_000), rand = seeded(29), run = interpret(m)
   const names = [...Object.keys(m.state), ...m.params].sort(), helpful = livenessHelpful(l), fair = strongly(l)
@@ -1418,8 +1420,9 @@ export function findLeadsTo(m: Machine, laws: Law[], l: Liveness, sample: Sample
   for (const [i, rank] of trivial.entries()) {
     const ms = until - clock()
     if (ms < 200) break
-    const v = withDeadline(clock() + ms * (i === 0 && !strong.size ? 0.5 : 0.25), () => proveLiveness(m, laws, {...l, rank}))
-    if (v.proven && v.checked) return {proven: true, checked: true, rank, laws: [], found: {rank: rankText(rank), laws: []}}
+    const v = withStageDeadline(clock() + ms * (i === 0 && !strong.size ? 0.5 : 0.25), () => proveLiveness(m, laws, {...l, rank}), () => undefined)
+    if (!v) continue
+    if (v.proven && v.checked) return {proven: true, checked: true, rank, levels: v.levels, laws: [], evidence: {machine: m, laws, liveness: {...l, rank, ...(v.levels ? {levels: v.levels} : {})}, report: v}, found: {rank: rankText(rank), laws: []}}
     tried.set(id(rank), v)
   }
   const samples: Sampled[][] = [[...points.values()].map(env => ({env, calls: new Set()}))]
@@ -1430,19 +1433,19 @@ export function findLeadsTo(m: Machine, laws: Law[], l: Liveness, sample: Sample
   const rank = fitted ?? (strong.size ? undefined : [zero])
   if (!rank) return {proven: false, checked: false, why: noRank}
   const text = rankText(rank), lv: Liveness = {...l, rank}
-  const first = tried.get(id(rank)) ?? withDeadline(until, () => proveLiveness(m, laws, lv))
-  if (first.proven && first.checked) return {proven: true, checked: true, rank, laws: [], found: {rank: text, laws: []}}
+  const first = tried.get(id(rank)) ?? withStageDeadline(until, () => proveLiveness(m, laws, lv), () => undefined)
+  if (first?.proven && first.checked) return {proven: true, checked: true, rank, levels: first.levels, laws: [], evidence: {machine: m, laws, liveness: {...lv, ...(first.levels ? {levels: first.levels} : {})}, report: first}, found: {rank: text, laws: []}}
   const ms = until - clock()
   if (ms > 300) {
     const {stay, cover, helps} = livenessParts(m, lv), inf = inferLaws(sample.rule ?? m, laws, [stay, cover, ...helps], {ms})
     // (laws about every key too: a liveness about every key needs those of its key's cells)
     const kept = inf.found.filter(f => !f.law.some?.length), more = kept.map(f => f.law)
     if (inf.proven && more.length) {
-      const again = withDeadline(until + 5000, () => proveLiveness(m, [...laws, ...more], lv))
-      if (again.proven && again.checked) return {proven: true, checked: true, rank, laws: more, found: {rank: text, laws: kept.map(f => f.text)}}
+      const again = withStageDeadline(until, () => proveLiveness(m, [...laws, ...more], lv), () => undefined)
+      if (again?.proven && again.checked) return {proven: true, checked: true, rank, levels: again.levels, laws: more, evidence: {machine: m, laws: [...laws, ...more], liveness: {...lv, ...(again.levels ? {levels: again.levels} : {})}, report: again}, found: {rank: text, laws: kept.map(f => f.text)}}
     }
   }
-  const failed = first.failed ? {goal: first.failed.goal, stuck: first.failed.stuck, ...(first.failed.witness ? {witness: first.failed.witness} : {})} : {}
+  const failed = first?.failed ? {goal: first.failed.goal, stuck: first.failed.stuck, ...(first.failed.witness ? {witness: first.failed.witness} : {})} : {}
   if (!fitted) return {proven: false, checked: false, ...failed, why: `${noRank}; rank ${text}, which the runs allow, not proven, nor with the invariants found`}
   return {proven: false, checked: false, rank, found: {rank: text, laws: []}, ...failed, why: `rank ${text} from the runs; the kernel's goals not proven with it`}
 }

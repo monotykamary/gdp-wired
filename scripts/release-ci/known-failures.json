@@ -1,0 +1,80 @@
+{
+  "schema": "gdp-known-failures/v1",
+  "baselineCommit": "c08bb385bbb1afc8dbf6ce1fc8aa8d838b9eb3a5",
+  "evidence": {
+    "triageSha256": "a0047e5d0af8f0fcaed2e9fc31434ff6f5e3c8ff0066cc93e4925309ac0e6140",
+    "comparisonSha256": "e430d95e6f9beca91201a442ec93c148302bea3322dfe33119a2375451f63325"
+  },
+  "entries": [
+    {
+      "job": "extract-swift",
+      "definitionSha256": "c93783131ba1782a7febd1f84dffbfa4cd23e47a0f017581510dad4db763aa25",
+      "exitCode": 1,
+      "signature": {
+        "failedTests": [
+          "extract-swift.test.ts :: a struct: + traps past UInt8 (a crash, the failure), &+ wraps, an Optional set, an enum's raw value, a throw",
+          "extract-swift.test.ts :: an actor: its methods each one step",
+          "extract-swift.test.ts :: the boundary inferred: an injected store by its keys, an answer over a protocol's declared result, the entry"
+        ],
+        "diagnostics": [
+          "error: expect(received).toBe(expected)",
+          "error: expect(received).toBe(expected)",
+          "error: expect(received).toBe(expected)"
+        ]
+      }
+    },
+    {
+      "job": "extract-rs",
+      "definitionSha256": "1b2161abb82c552697e0445600fa2a09cc24eff1a83e081c20d611493f17d135",
+      "exitCode": 1,
+      "signature": {
+        "failedTests": [
+          "extract-rs.test.ts :: Rust atomic ordering: typed load and store retain invalid-order failures",
+          "extract-rs.test.ts :: a C-like enum, its discriminant, an Err returned, an atomic counter",
+          "extract-rs.test.ts :: integers of a width: + traps past it (the failure), wrapping_add wraps, checked_add is an Option",
+          "extract-rs.test.ts :: the boundary inferred: other crates' calls left out or answered (tagged: their types aren't read), the entry"
+        ],
+        "diagnostics": [
+          "error: expect(received).toBe(expected)",
+          "error: expect(received).toBe(expected)",
+          "error: expect(received).toBe(expected)",
+          "error: expect(received).toMatchObject(expected)"
+        ]
+      }
+    },
+    {
+      "job": "lean-protocols-wo",
+      "definitionSha256": "d8e4ed060eacc0cd03321bba0365b03d58029996ebc5ad8ba0a7b8732fc2b52e",
+      "exitCode": 1,
+      "signature": {
+        "failedTests": [],
+        "diagnostics": [
+          "not-exported",
+          "{\"id\":\"consensus_wo_decide\",\"tries\":2,\"search\":{\"verdict\":\"unknown\",\"ms\":0,\"found\":0,\"some\":0,\"facts\":0,\"lemmas\":0}}"
+        ]
+      }
+    }
+  ],
+  "requiredPass": [
+    "exists",
+    "lean-package-0",
+    "lean-package-1",
+    "lean-package-2",
+    "lean-package-3",
+    "lean-cyclic",
+    "lean-cycles",
+    "lean-cycles-loops",
+    "lean-protocols-sync",
+    "lean-jev-fabric",
+    "lean-ksteps",
+    "lean-keyed",
+    "trading",
+    "extract-rb",
+    "extract-ex",
+    "extract-c",
+    "extract-jvm",
+    "extract-orm",
+    "extract-go",
+    "runner-cli-c-jvm"
+  ]
+}
