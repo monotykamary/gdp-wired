@@ -754,15 +754,17 @@ test('Phase 1.4: chart deeper reachability, runtime deadlock detection, DOT expo
   expect(orderDl.dot).toContain('shape=doublecircle')
 
   // 3. research/protocols/ic3syn/tlc.py no-JVM everystate mode (runs directly without Java!).
+  const repoRoot = new URL('../', import.meta.url).pathname
+  const ic3synDir = new URL('../research/protocols/ic3syn', import.meta.url).pathname
   const pyOut = execFileSync('python3', ['-c', `
 import json, pathlib, sys, tempfile
-sys.path.insert(0, 'research/protocols/ic3syn')
+sys.path.insert(0, ${JSON.stringify(ic3synDir)})
 import tlc
 with tempfile.TemporaryDirectory() as d:
     p = pathlib.Path(d)
     (p / 'Ring.tla').write_text("---- MODULE Ring ----\\nEXTENDS Naturals\\nVARIABLE x\\nInit == x = 0\\nNext == x' = (x + 1) % 4\\nSafe == x < 4\\n====\\n")
     (p / 'Ring.cfg').write_text("INIT Init\\nNEXT Next\\nINVARIANT Safe\\n")
-    res = tlc.run_everystate(d, 'Ring', str(p / 'Ring.cfg'), '.', dot_prefix=str(p / 'g'))
+    res = tlc.run_everystate(d, 'Ring', str(p / 'Ring.cfg'), ${JSON.stringify(repoRoot)}, dot_prefix=str(p / 'g'))
     print(json.dumps(res))
 `], {encoding: 'utf8'})
   const parsed = JSON.parse(pyOut.trim()) as {states: number, depth: number, edges: number, violated: boolean, exit: number}

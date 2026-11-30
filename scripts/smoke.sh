@@ -99,6 +99,17 @@ if (noSw.ok || !noSw.refusals.length) throw new Error(`gdp-wired/extract-swift w
 const rsx = await import('gdp-wired/extract-rs')
 const noRs = rsx.extractRust('absent-crate', {entry: 'X', cargo: 'gdp-no-such-cargo'})
 if (noRs.ok || !noRs.refusals.length) throw new Error(`gdp-wired/extract-rs without cargo: ${JSON.stringify(noRs)}`)
+// The TLA+/Everystate, browser, and worker subpaths load with everystate absent (zero runtime deps).
+let everystateThere = true
+try { await import('everystate') } catch { everystateThere = false }
+if (everystateThere) throw new Error('everystate is installed here: the smoke runs without it')
+const tla = await import('gdp-wired/tla')
+const emitted = tla.toTla(budget, {params: {b: 5, m: 2}, laws: [budget.law('within', ({s, b, m}) => s.atMost(b.plus(m)))]})
+if (!emitted.tla.includes('MODULE budget')) throw new Error('gdp-wired/tla: failed to emit TLA+')
+const browserCore = await import('gdp-wired/browser')
+const workerCore = await import('gdp-wired/worker')
+const asyncVerdict = await workerCore.proveMachineAsync(budget, [budget.law('within', ({s, b, m}) => s.atMost(b.plus(m)))])
+if (!asyncVerdict.proven || !asyncVerdict.checked || typeof browserCore.rule !== 'function') throw new Error('gdp-wired/browser or /worker failed')
 console.log(`node ${process.version}: proven, kernel accepts; compiled spend 110; Lean project of ${Object.keys(project).length} files; a gate minted once; a recurrence's lemma used`)
 JS
 node smoke.mjs
@@ -131,6 +142,9 @@ import {defineProof} from '@gdp-ts/core'
 import {type EffectOptions, type Service, extractEffect} from 'gdp-wired/effect'
 import {type PyOptions, extractPython} from 'gdp-wired/extract-py'
 import {type GoOptions, extractGo} from 'gdp-wired/extract-go'
+import {type EverystateHook, toTla} from 'gdp-wired/tla'
+import {type GdpWorkerClient, proveMachineAsync} from 'gdp-wired/worker'
+import {proveRule as proveBrowserRule} from 'gdp-wired/browser'
 const goRead: (dir: string, o: GoOptions) => boolean = (dir, o) => extractGo(dir, o).ok
 const pyRead: (file: string, o: PyOptions) => boolean = (file, o) => extractPython(file, o).ok
 const effectRead: (code: string, o: EffectOptions) => boolean = (code, o) => extractEffect(code, o).ok
@@ -149,7 +163,10 @@ const pay = fun('pay').inputs({p: variant({card: {amount: nat}, cash: {}}), who:
   .returns(({p, who}) => ({ok: p.match({card: c => c.amount.atMost(who.limit), cash: () => p.is('cash')})}))
 const ok: boolean = pay.run({p: {tag: 'card', amount: 3}, who: {limit: 5}}).ok
 const steps = recur('steps', {zero: 0, next: (_, y) => y.plus(1)}, {'at most x': (x, y) => y.atMost(x)})
-export {v, s, m, check, text, mint, ok, steps, effectRead, service, pyRead, goRead}
+const tlaSpec = toTla(caps, {params: {d: 2}})
+const evHook: EverystateHook | undefined = undefined
+const workerClient: GdpWorkerClient | undefined = undefined
+export {v, s, m, check, text, mint, ok, steps, effectRead, service, pyRead, goRead, tlaSpec, evHook, workerClient, proveMachineAsync, proveBrowserRule}
 TS
 printf '{"compilerOptions":{"strict":true,"noEmit":true,"module":"nodenext","moduleResolution":"nodenext","target":"es2022","lib":["es2022"],"types":[],"skipLibCheck":false},"files":["consumer.ts"]}\n' > tsconfig.json
 npx tsc -p tsconfig.json
