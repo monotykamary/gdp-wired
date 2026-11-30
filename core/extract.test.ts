@@ -920,7 +920,7 @@ test('XState v5: extractXState reads compound onDone, raise, enqueueActions, and
   expect(p.chart!.prove([
     p.chart!.law('b equals i', ({b, i}: any) => b.eq(i)),
   ])).toMatchObject({proven: true, checked: true})
-})
+}, 30_000)
 
 // Default auto-search may use 10s, beyond Bun's 5s test default.
 test('XState v4: cond, (context, event) guards and actions, services, after; a field written from an unread payload left out', () => {

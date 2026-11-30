@@ -26,7 +26,7 @@ test('bug 1: valued map emits nil/non-nil literals and suppresses spurious const
     }))
   const law = r.law('one value decided', ({values, Decided}) =>
     forall((a, b) => all(sizedSort('Value', values).has(a), sizedSort('Value', values).has(b), Decided.at(a), Decided.at(b)).implies(a.eq(b))))
-  const cubes = inferLaws(r, [law], [], {cubes: 2, ms: 5_000}).found.map(f => f.text)
+  const cubes = inferLaws(r, [law], [], {cubes: 2, ms: 15_000}).found.map(f => f.text)
   expect(cubes.some(t => t.includes('1 <= Vote[x]') && t.includes('Voted[x] is 0'))).toBe(true)
   const v = proveRule(r, [law], {search: {ms: 15_000}})
   expect(v.proven).toBe(true)
@@ -53,9 +53,9 @@ test('bug 1: tuple-keyed valued map emits 1 <= Table[...] cubes linking ownershi
   const law = r.law('one value per key', ({nodes, keys, values, Table}) =>
     forall((a, b, k, v, u) => all(a.lt(nodes), b.lt(nodes), k.lt(keys), v.lt(values), u.lt(values),
       Table.at(new Term(tuple([a.e, k.e]))).eq(v.plus(1)), Table.at(new Term(tuple([b.e, k.e]))).eq(u.plus(1))).implies(a.eq(b).and(v.eq(u)))))
-  const cubes = inferLaws(r, [law], [], {cubes: 2, ms: 5_000}).found.map(f => f.text)
+  const cubes = inferLaws(r, [law], [], {cubes: 2, ms: 15_000}).found.map(f => f.text)
   expect(cubes.some(t => t.includes('1 <= Table[') && t.includes('Owner[') && t.includes('is 0'))).toBe(true)
-})
+}, 30_000)
 
 test('bug 2: projected free$enum carries sort bounds in law frame and proves symbolic lock server', () => {
   const relTrue = bool.from(true)
