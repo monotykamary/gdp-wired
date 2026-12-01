@@ -3,6 +3,19 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.65.1
+
+### Fixed
+
+- **TLA+ multi-`when` step-law parenthesization (`core/tla.ts`, `core/tla.test.ts`):** preserve parentheses around each
+  conjunct when joining multiple `when` clauses on a 1-step `StepLaw` with `/\` in both monitor-invariant and
+  action-property modes, preventing left-to-right misgrouping of disjunctions (`\/`), quantifier scope leaks (`\A`),
+  and SANY infix precedence conflicts in Java TLC and `everystate` `>= 0.4.6`.
+
+### Changed
+
+- **Dependencies (`package.json`, `bun.lock`):** bump devDependency `everystate` from `0.4.4` to `0.4.5`.
+
 ## 0.65.0
 
 ### Added
