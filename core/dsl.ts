@@ -35,7 +35,7 @@ import {proveCountedCandidateSeeds} from './counted-candidate-seeds.ts'
 import {stepSeedFamilies, tryStepSeed} from './step-seeds.ts'
 import {type TranslationFields, bindSourceMachine, inheritSource, isSourceBound, translationVerdict} from './source-check.ts'
 import {env as knobs} from './solver.ts'
-import {type BigRequest, type BigState, type C, type CompiledBig, type E, type Fn, argsKey, bigConstE, bigDivisor, bigDivisorsIn, bigMulE, bindDirect, directOf, type Law, type Least, type Recurrence, type Machine, type MapUpdate, type Rand, type Request, type State, type Sum, machineTerms, part, tuple, carriedView, compileFunction, divName, divisor, divisorsIn, evalC, evalCBig, evalE, exactMapSum, fnCall, hasFinite, interpret, interpretBig, isArithmetic, loadBigJs, loadJs, modName, numbersOf, pairedArgs, seeded, sourceFreeFn, walk, withArithmetic} from './machine.ts'
+import {type BigRequest, type BigState, type C, type E, type Fn, argsKey, bigConstE, bigDivisor, bigDivisorsIn, bigMulE, bindDirect, directOf, type Law, type Least, type Recurrence, type Machine, type MapUpdate, type Rand, type Request, type State, type Sum, machineTerms, part, tuple, carriedView, compileFunction, divName, divisor, divisorsIn, evalC, evalCBig, evalE, exactMapSum, fnCall, hasFinite, interpret, interpretBig, isArithmetic, loadBigJs, loadJs, modName, numbersOf, pairedArgs, seeded, sourceFreeFn, walk, withArithmetic} from './machine.ts'
 import {WatchUndecided, allowed, keysOf, requestEnv, watch, watchWork} from './watch.ts'
 import {ghostOf, proveSome, skolemOf, smallOfChecked, someHolds, substVars, substVarsE, witnessSupport} from './exists.ts'
 import {type BigTree, type Fold, type Ghosted, type Goal, type Liveness, type Loop, type Recur, type StepLaw, type Tree, check, checkBig, mapArities, checkRecur, foldObligations, ghostedMachine, loopObligations, sideGoals, someOfGhostsOk, substC, sumMachine} from '../kernel/kernel.ts'
@@ -177,8 +177,6 @@ export const max = (a: TermLike, b: TermLike): Term => new Term({op: 'max', a: t
 // By cases. For a value made of several (an integer, a decimal, a choice, a string, an optional value, a condition)
 // each part goes by the same case.
 export function when(c: Cond, then: TermLike, otherwise: TermLike): Term
-export function when<R extends DecimalRepr>(c: Cond, then: Decimal<R>, otherwise: DecimalLike): Decimal<R>
-export function when<R extends DecimalRepr>(c: Cond, then: DecimalLike, otherwise: Decimal<R>): Decimal<R>
 export function when(c: Cond, then: IntLike, otherwise: IntLike): Int
 export function when<K extends string>(c: Cond, then: Choice<K> | NoInfer<K>, otherwise: Choice<K>): Choice<K>
 export function when<K extends string>(c: Cond, then: Choice<K>, otherwise: Choice<K> | NoInfer<K>): Choice<K>
@@ -187,6 +185,8 @@ export function when(c: Cond, then: string, otherwise: Str): Str
 export function when<V>(c: Cond, then: Maybe<V>, otherwise: Maybe<V>): Maybe<V>
 export function when(c: Cond, then: FixedWord, otherwise: FixedWord): FixedWord
 export function when(c: Cond, then: Cond, otherwise: Cond): Cond
+export function when<R extends DecimalRepr>(c: Cond, then: Decimal<R>, otherwise: DecimalLike): Decimal<R>
+export function when<R extends DecimalRepr>(c: Cond, then: DecimalLike, otherwise: Decimal<R>): Decimal<R>
 export function when<C extends Cases, T extends string>(c: Cond, then: Variant<C, T>, otherwise: Variant<C, T>): Variant<C, T>
 export function when<T extends Record<string, unknown>>(c: Cond, then: T, otherwise: T): T
 export function when(c: Cond, then: unknown, otherwise: unknown): unknown {
@@ -2043,18 +2043,6 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     return this.state(Object.fromEntries(Object.entries(init).map(([n, x]) => [n, int.from(x as Raw)]))) as never
   }
   // Decimals with `places` places (Decimal), each starting at a number, a string ("12.50"), a bigint (for repr: 'bigint'), or one over the params.
-  decimals<T extends Record<string, number | string | bigint | ((p: P) => DecimalLike)>, DR extends DecimalRepr>(
-    places: number, init: T, opts: {readonly round?: DecimalRound, readonly repr: DR}
-  ): Rule<P, I, S & {[k in keyof T]: Decimal<DR>}, M, F, R, Su, Q>
-  decimals<T extends Record<string, number | string | bigint | ((p: P) => DecimalLike)>>(
-    places: SmallPlaces, init: T, opts?: {readonly round?: DecimalRound}
-  ): Rule<P, I, S & {[k in keyof T]: Decimal<'number'>}, M, F, R, Su, Q>
-  decimals<T extends Record<string, number | string | bigint | ((p: P) => DecimalLike)>>(
-    places: BigPlaces, init: T, opts?: {readonly round?: DecimalRound}
-  ): Rule<P, I, S & {[k in keyof T]: Decimal<'string'>}, M, F, R, Su, Q>
-  decimals<T extends Record<string, number | string | bigint | ((p: P) => DecimalLike)>>(
-    places: number, init: T, opts?: DecimalOptions
-  ): Rule<P, I, S & {[k in keyof T]: Decimal}, M, F, R, Su, Q>
   decimals<T extends Record<string, number | string | bigint | ((p: P) => DecimalLike)>>(places: number, init: T, opts?: DecimalOptions): Rule<P, I, S & {[k in keyof T]: Decimal}, M, F, R, Su, Q> {
     const kind = decimal(places, opts)
     return this.state(Object.fromEntries(Object.entries(init).map(([n, x]) => [n, kind.from(x as Raw)]))) as never
@@ -2564,7 +2552,7 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     // (each sum a state variable from 0 the step never sets: sumMachine sets it, exact)
     const sums = withSumResets(m, sumsIn(machineTerms(m), s.sumsRead ?? []))
     const out = withArithmetic(sums ? {...m, state: {...m.state, ...Object.fromEntries(Object.keys(sums).map(n => [n, {op: 'const', value: 0} as E]))}, sums} : m, [], s.arith ?? [], s.bigArith ?? [])
-    if (this.usesBigInt || bigDivisorsIn(machineTerms(out)).size > 0 || machineNeedsBig(out, [])) out.bigint = true
+    if (ruleUsesBigInt(s) || bigDivisorsIn(machineTerms(out)).size > 0 || machineNeedsBig(out, [])) out.bigint = true
     const encoded = encodeBinders(out, this.names().map(([n]) => n))
     const machine = s.ghost ? s.ghost(encoded) : encoded
     bindSourceMachine(this, machine)
@@ -2755,26 +2743,10 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
   }
 
   // --- running it -----------------------------------------------------------------------------------------------------
-  // Whether this rule requires arbitrary-precision bigint encoding/runtime (e.g. decimal(9..38) or repr: 'bigint').
-  get usesBigInt(): boolean {
-    const s = this.spec
-    return s.params.some(([, k]) => k.usesBigInt())
-      || s.inputs.some(([, k]) => k.usesBigInt())
-      || (s.kinded ?? []).some(([, k]) => k.usesBigInt())
-      || (s.cells ?? []).some(([, k]) => k.usesBigInt())
-      || (s.items ?? []).some(([, k]) => k.usesBigInt())
-      || (s.nodes ?? []).some(([, k]) => k.usesBigInt())
-      || (s.lists2 ?? []).some(([, k]) => k.usesBigInt())
-      || (s.bigArith?.size ?? 0) > 0
-      || s.state.some(([, init]) => typeof init === 'bigint' && init > SAFE_BIG)
-  }
   // Runtime values (numbers, booleans, choice names, null for a missing value) to the variables the machine reads.
   encodeParams(values: {[k in keyof P]: Raw}): Record<string, number> {
-    if (this.usesBigInt) return this.encodeParamsBig(values) as unknown as Record<string, number>
+    if (ruleUsesBigInt(this.spec)) return encodeBig(this.spec.params, values as Record<string, Raw>) as unknown as Record<string, number>
     return this.withSkolems('params', encode(this.spec.params, values as Record<string, Raw>))
-  }
-  encodeParamsBig(values: {[k in keyof P]: Raw}): Record<string, bigint> {
-    return encodeBig(this.spec.params, values as Record<string, Raw>)
   }
   // The values the params or a request bring for the existentials of a precondition or the assumption: each a witness
   // found (exact for one natural or integer read linearly), or 0 where none is (the precondition or the assumption then
@@ -2796,7 +2768,7 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
   // folds that read the params are computed with.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   encodeInput(values: {[k in keyof I]: I[k] extends MapRef ? ReadonlySet<number> | readonly number[] | ReadonlyMap<number, number> : I[k] extends SeqRef ? readonly number[] : I[k] extends SeqTable ? readonly (readonly number[])[] : I[k] extends CarriedList<any, any> ? readonly Raw[] : Raw}, params?: {[k in keyof P]: Raw}): Request {
-    if (this.usesBigInt) return this.encodeInputBig(values) as unknown as Request
+    if (ruleUsesBigInt(this.spec)) return encodeInputBigSpec(this.spec, values as Record<string, unknown>) as unknown as Request
     const at = params && this.paramValues(this.encodeParams(params))
     const lists = Object.fromEntries((this.spec.lists2 ?? []).map(([n, k, fs]) => [n, new CarriedList(n, k, v(`${n}_len`), fs, part => new MapRef(part, 0), {}, at).encode((values as Record<string, Raw>)[n])]))
     // A sequence: its values at their positions (no 0 cell), its length; a table: the rows one after another in one map,
@@ -2821,22 +2793,6 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
       out[n] = given instanceof Map ? new Map(given as Map<number, number>) : new Map([...(given as Iterable<number>)].map(key => [key, 1] as const))
     }
     return this.withSkolems('inputs', out, params && this.encodeParams(params))
-  }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  encodeInputBig(values: {[k in keyof I]: I[k] extends MapRef ? ReadonlySet<number> | readonly number[] | ReadonlyMap<number, number | bigint> : I[k] extends SeqRef ? readonly number[] : I[k] extends SeqTable ? readonly (readonly number[])[] : I[k] extends CarriedList<any, any> ? readonly Raw[] : Raw}): BigRequest {
-    const out: BigRequest = encodeBig(this.spec.inputs, values as Record<string, Raw>)
-    for (const n of this.spec.carried ?? []) {
-      if (n in out) continue
-      const given = (values as Record<string, unknown>)[n]
-      if (given instanceof Map) {
-        const mp = new Map<number, bigint>()
-        for (const [k, val] of given as Map<number | bigint, number | bigint>) mp.set(Number(k), BigInt(val))
-        out[n] = mp
-      } else {
-        out[n] = new Map([...(given as Iterable<number | bigint>)].map(key => [Number(key), 1n] as const))
-      }
-    }
-    return out
   }
   // Each carried list's folds at its end (what `L.fold.<f>` reads), computed from its items as encodeInput computes
   // them, without running the rule: `foldsOf({Lines: [...]})` → {Lines: {total: 30}}. Only the lists given.
@@ -2916,7 +2872,7 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
   // The state's scalars as runtime values: each kinded variable as its kind decodes it (an integer as one signed
   // number, a decimal as its number/string/bigint, a choice by name, a string as itself, none as null).
   decode(st: State | BigState): Record<string, Raw> {
-    const isBig = this.usesBigInt || Object.values(st.scalars).some(x => typeof x === 'bigint')
+    const isBig = ruleUsesBigInt(this.spec) || Object.values(st.scalars).some(x => typeof x === 'bigint')
     if (isBig) {
       const bst = st as BigState
       const out: Record<string, Raw> = {...bst.scalars}
@@ -2958,19 +2914,38 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     if (m.bigint) return interpretBig(m) as unknown as ReturnType<typeof interpret>
     return interpret(m)
   }
-  interpreterBig(options: {compileHelpers?: boolean} = {}): ReturnType<typeof interpretBig> {
-    if (this.spec.fns?.some(([, d]) => !sourceFreeDef(d)) && !options.compileHelpers) throw new Error(`${this.name}: interpreterBig() does not compile declared helper source; use compiledBig() or explicitly pass {compileHelpers: true}`)
-    return interpretBig(this.machine)
-  }
   compiled(): {init: (params: object) => State & {head?: number}, fork: (st: State) => State, step: (params: object, st: State, input: object) => State & {head?: number}} {
     const m = this.machine
     if (m.bigint) return loadBigJs(m) as unknown as ReturnType<typeof loadJs>
     return loadJs(m)
   }
-  compiledBig(): CompiledBig {
-    return loadBigJs(this.machine)
-  }
   emit(opts?: EmitRuleOptions): EmitResult { return emitRule(this as never, opts) }
+}
+function ruleUsesBigInt(s: Spec): boolean {
+  return s.params.some(([, k]) => k.usesBigInt())
+    || s.inputs.some(([, k]) => k.usesBigInt())
+    || (s.kinded ?? []).some(([, k]) => k.usesBigInt())
+    || (s.cells ?? []).some(([, k]) => k.usesBigInt())
+    || (s.items ?? []).some(([, k]) => k.usesBigInt())
+    || (s.nodes ?? []).some(([, k]) => k.usesBigInt())
+    || (s.lists2 ?? []).some(([, k]) => k.usesBigInt())
+    || (s.bigArith?.size ?? 0) > 0
+    || s.state.some(([, init]) => typeof init === 'bigint' && init > SAFE_BIG)
+}
+function encodeInputBigSpec(s: Spec, values: Record<string, unknown>): BigRequest {
+  const out: BigRequest = encodeBig(s.inputs, values as Record<string, Raw>)
+  for (const n of s.carried ?? []) {
+    if (n in out) continue
+    const given = values[n]
+    if (given instanceof Map) {
+      const mp = new Map<number, bigint>()
+      for (const [k, val] of given as Map<number | bigint, number | bigint>) mp.set(Number(k), BigInt(val))
+      out[n] = mp
+    } else {
+      out[n] = new Map([...(given as Iterable<number | bigint>)].map(key => [Number(key), 1n] as const))
+    }
+  }
+  return out
 }
 // A step's writes to maps and lists of a kind, as the writes to their parts' maps.
 const expandParts = <T extends Record<string, unknown>>(updates: T): T => {
@@ -3005,7 +2980,8 @@ const quantifiedIn = (c: C): boolean => c.op === 'all' || (c.op === 'not' ? quan
 // (A field of no known kind, `any`, is a term.)
 type ResultOf<V> = 0 extends 1 & V ? Term : [V] extends [Cond] ? Cond : [V] extends [Decimal<infer R>] ? Decimal<R> : [V] extends [Int] ? Int : [V] extends [Choice<infer K>] ? Choice<K> : [V] extends [Str] ? Str : [V] extends [Variant<infer C, infer T>] ? Variant<C, T> : [V] extends [Maybe<infer W>] ? Maybe<ResultOf<W>> : [V] extends [Term | number] ? Term : [V] extends [Record<string, unknown>] ? {[f in keyof V]: ResultOf<V[f]>} : Term
 type Result<T> = {[k in keyof T]: ResultOf<T[k]>}
-type ValueOf<V> = 0 extends 1 & V ? number : [V] extends [Cond] ? boolean : [V] extends [Choice<infer K>] ? K : [V] extends [Str] ? string : [V] extends [Variant<infer C, infer T>] ? CaseRaw<C, T> : [V] extends [Maybe<infer W>] ? ValueOf<W> | null : [V] extends [Decimal<'string'>] ? string : [V] extends [Decimal<'bigint'>] ? bigint : [V] extends [Decimal<'number'>] ? number : [V] extends [Decimal<infer R>] ? (R extends 'string' ? string : R extends 'bigint' ? bigint : number) : [V] extends [Term | number | Int] ? number : [V] extends [Record<string, unknown>] ? {[f in keyof V]: ValueOf<V[f]>} : number
+type DecimalVal<R extends DecimalRepr> = {number: number, string: string, bigint: bigint}[R]
+type ValueOf<V> = 0 extends 1 & V ? number : [V] extends [Cond] ? boolean : [V] extends [Choice<infer K>] ? K : [V] extends [Str] ? string : [V] extends [Variant<infer C, infer T>] ? CaseRaw<C, T> : [V] extends [Maybe<infer W>] ? ValueOf<W> | null : [V] extends [Decimal<infer R>] ? DecimalVal<R> : [V] extends [Term | number | Int] ? number : [V] extends [Record<string, unknown>] ? {[f in keyof V]: ValueOf<V[f]>} : number
 type CaseRaw<C extends Cases, T extends string = 'tag'> = {[k in keyof C]: {[t in T]: k} & {[f in keyof C[k]]: C[k][f] extends Kind<infer V> ? ValueOf<V> : never}}[keyof C]
 type Value<T> = {[k in keyof T]: ValueOf<T[k]>}
 // A request's runtime values: a carried map as a set of keys (or an array of them, or a map of key to natural), a carried
@@ -4535,7 +4511,7 @@ export function refuteLeadsTo(r: Rule<Obj, Obj, Obj, Obj, Obj, Obj, Obj, Obj>, l
 // `ms`: the budget (the prover's own per goal, 20 s or a second a hypothesis, where none is given), on the clock the
 // prover reads (the counted one inside a counted search): past it the verdict is unknown.
 export const proveDecision = (d: Decision, opts: {ms?: number} = {}): Verdict => {
-  const go = () => (d.steps ? proveSteps(d.steps.rule as never, [], [d.steps.law], {search: false}) : goalsVerdict([d.goal], true, d.rule.usesBigInt))
+  const go = () => (d.steps ? proveSteps(d.steps.rule as never, [], [d.steps.law], {search: false}) : goalsVerdict([d.goal], true, ruleUsesBigInt((d.rule as unknown as {spec: Spec}).spec)))
   return translationVerdict(d.rule, [d.goal], opts.ms === undefined ? go() : withStageDeadline(clock() + opts.ms, go, () => ({proven: false, checked: false, stuck: 'unknown'})))
 }
 // A decision's callbacks against its condition, on random params and requests: `given` and `then` each run with every
