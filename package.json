@@ -263,7 +263,7 @@
     "@xstate/graph": "3.0.4",
     "effect": "4.0.7",
     "effect3": "npm:effect@3.22.4",
-    "everystate": "0.4.4",
+    "everystate": "0.4.5",
     "oxlint": "1.88.0",
     "oxlint-tsgolint": "7.0.2004",
     "typescript": "5.9.3",
