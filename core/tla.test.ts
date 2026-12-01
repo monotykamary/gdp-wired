@@ -2,6 +2,7 @@
 import {expect, test} from 'bun:test'
 import {execFileSync} from 'node:child_process'
 import {check, conform} from 'everystate'
+import type {StepLaw} from '../kernel/kernel.ts'
 import {type Term, bool, everyKey, fn, forall, loop, min, nat, no, oneOf, proveLeadsTo, proveNeverEnds, proveRule, proveSteps, recur, refuteLeadsTo, rule, when, yes} from './dsl.ts'
 import {chart} from './chart.ts'
 import {bmcFits} from './bmc.ts'
@@ -977,4 +978,76 @@ test('input-reading and flag-reading stepLaws: monitor invariant (default, 0 sta
   const ps = proveSteps(mapAdd, [], [badMapStep], {everystate: {check, keys: 2, bound: 2}, search: false})
   expect(ps.proven).toBe(false)
   expect(ps.run).toBeDefined()
+})
+
+test('multi-when stepLaws preserve parentheses around disjunctions and quantifiers (no SANY precedence conflicts)', () => {
+  const stepRule = rule('multi-when')
+    .inputs({x: nat})
+    .state({s: 0})
+    .step(({s, x}) => ({s: when(s.lt(3), s.plus(x), s)}))
+
+  // True semantics: (s = 1) /\ ((x = 0) \/ (x = 2)) => (s' = 1 \/ s' = 3).
+  // Without parentheses around the disjunction, `(s = 1 /\ (x = 0) \/ (x = 2))` misgroups left-to-right as
+  // `((s = 1 /\ x = 0) \/ x = 2)` (falsely failing at s = 0, x = 2 -> s' = 2) and is a SANY precedence conflict.
+  const multiOrInput: StepLaw = {
+    name: 'from s=1 with x in {0, 2}',
+    when: [
+      {op: '=', a: {op: 'var', name: 's'}, b: {op: 'const', value: 1}},
+      {op: 'or', xs: [
+        {op: '=', a: {op: 'var', name: 'x'}, b: {op: 'const', value: 0}},
+        {op: '=', a: {op: 'var', name: 'x'}, b: {op: 'const', value: 2}},
+      ]},
+    ],
+    then: {op: 'or', xs: [
+      {op: '=', a: {op: 'var', name: "s'"}, b: {op: 'const', value: 1}},
+      {op: '=', a: {op: 'var', name: "s'"}, b: {op: 'const', value: 3}},
+    ]},
+  }
+
+  const monRes = checkWithEverystate(stepRule, check, {inputs: {x: 2}, stepLaws: [multiOrInput], stepLawMode: 'monitor', deadlock: false})
+  expect(monRes.ok).toBe(true)
+  expect(monRes.emitted.tla).toContain('(((s = 1) /\\ ((x = 0) \\/ (x = 2))) =>')
+
+  const propRes = checkWithEverystate(stepRule, check, {inputs: {x: 2}, stepLaws: [multiOrInput], stepLawMode: 'action-property', deadlock: false})
+  expect(propRes.ok).toBe(true)
+  expect(propRes.emitted.tla).toContain("[][(((s = 1) /\\ ((gdp_in_x' = 0) \\/ (gdp_in_x' = 2))) =>")
+
+  // State-only multi-when with disjunction first (auto emits `[][P]_vars`) and universal quantifier in `when`.
+  const mapRule = rule('multi-when map')
+    .inputs({k: nat})
+    .assume(({k}) => k.lt(2))
+    .state({s: 0})
+    .maps({M: 0})
+    .step(({k, s, M}) => ({
+      s: when(s.lt(2), s.plus(1), s),
+      M: M.set(k, when(s.eq(0), 1, M.at(k))),
+    }))
+  const multiStateOr: StepLaw = {
+    name: 'state-only or before eq',
+    when: [
+      {op: 'or', xs: [
+        {op: '=', a: {op: 'var', name: 's'}, b: {op: 'const', value: 0}},
+        {op: '=', a: {op: 'var', name: 's'}, b: {op: 'const', value: 1}},
+      ]},
+      {op: '<=', a: {op: 'var', name: 's'}, b: {op: 'const', value: 1}},
+    ],
+    then: {op: '<=', a: {op: 'var', name: "s'"}, b: {op: 'const', value: 2}},
+  }
+  const multiAll: StepLaw = {
+    name: 'quantified when before eq',
+    when: [
+      {op: 'all', key: 'j', c: {op: '=', a: {op: 'get', map: 'M', key: {op: 'var', name: 'j'}}, b: {op: 'const', value: 0}}},
+      {op: '=', a: {op: 'var', name: 's'}, b: {op: 'const', value: 0}},
+    ],
+    then: {op: '=', a: {op: 'var', name: "s'"}, b: {op: 'const', value: 1}},
+  }
+
+  const stateRes = checkWithEverystate(mapRule, check, {keys: 2, stepLaws: [multiStateOr, multiAll], deadlock: false})
+  expect(stateRes.ok).toBe(true)
+  expect(stateRes.emitted.tla).toContain('[][((((s = 0) \\/ (s = 1)) /\\ (s <= 1)) =>')
+  expect(stateRes.emitted.tla).toContain('[][(((\\A j \\in 0..1 : GdpGet(M, j, 0) = 0) /\\ (s = 0)) =>')
+
+  const monMapRes = checkWithEverystate(mapRule, check, {keys: 2, stepLaws: [multiAll], stepLawMode: 'monitor', deadlock: false})
+  expect(monMapRes.ok).toBe(true)
+  expect(monMapRes.emitted.tla).toContain('(((\\A j \\in 0..1 : GdpGet(M, j, 0) = 0) /\\ (s = 0)) =>')
 })

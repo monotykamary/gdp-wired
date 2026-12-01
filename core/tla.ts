@@ -1589,6 +1589,16 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     return {op: 'or', xs: [{op: 'not', x: activeWhens.length === 1 ? activeWhens[0]! : {op: 'and', xs: activeWhens}}, simThen]}
   }
 
+  // Join step-law `when` clauses into a single-line `/\` conjunction, keeping parentheses around each
+  // conjunct when there are multiple so disjunctions (`\/`) and quantifiers (`\A`) never misgroup or
+  // trigger SANY infix precedence conflicts.
+  const emitWhenConj = (conds: readonly C[], bound: Record<string, string>, mapRemap?: Record<string, string>): string => {
+    const flat = conds.flatMap(flatAnd)
+    return flat.length === 1
+      ? stripOuterParens(emitC(flat[0]!, bound, false, mapRemap))
+      : flat.map(w => emitC(w, bound, false, mapRemap)).join(' /\\ ')
+  }
+
   const emitStepLawMonitorExpr = (sl: StepLaw, env: PeEnv, bound: Record<string, string>): string | undefined => {
     const whens = sl.when === undefined ? [] : Array.isArray(sl.when) ? sl.when : [sl.when]
     const keys = [...(sl.forall ? [sl.forall] : []), ...(sl.keys ?? [])]
@@ -1603,7 +1613,7 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     const slBound = {...bound}
     const qAll = keys.map(k => { const kid = namer.fresh(k, 'k'); slBound[k] = kid; return kid })
     const thenTla = emitC(simThen, slBound)
-    let body = activeWhens.length ? `((${activeWhens.map(w => stripOuterParens(emitC(w, slBound))).join(' /\\ ')}) => ${thenTla})` : thenTla
+    let body = activeWhens.length ? `((${emitWhenConj(activeWhens, slBound)}) => ${thenTla})` : thenTla
     if (qAll.length) body = `(\\A ${qAll.join(', ')} \\in 0..${quantKeys - 1} : ${stripOuterParens(body)})`
     return body
   }
@@ -2186,9 +2196,10 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     const qAll = keys.map(k => { const kid = namer.fresh(k, 'k'); bound[k] = kid; return kid })
     const peEnv: PeEnv = {vars: {}, flags: readsAction ? inlinedFlagsEnv : {}}
     const simWhens = whens.map(w => peC(w, peEnv))
+    const activeWhens = simWhens.filter(w => !isTrueC(w))
     const simThen = peC(sl.then, peEnv)
     const thenTla = emitC(simThen, bound, false, mapRemap)
-    let body = simWhens.length ? `((${simWhens.map(w => stripOuterParens(emitC(w, bound, false, mapRemap))).join(' /\\ ')}) => ${thenTla})` : stripOuterParens(thenTla)
+    let body = activeWhens.length ? `((${emitWhenConj(activeWhens, bound, mapRemap)}) => ${thenTla})` : stripOuterParens(thenTla)
     if (qAll.length) body = `\\A ${qAll.join(', ')} \\in 0..${quantKeys - 1} : ${stripOuterParens(body)}`
     propDefs.push(`\\* ${sl.name}\n${id} == [][${body}]_vars`)
   }
