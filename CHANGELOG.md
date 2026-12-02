@@ -3,6 +3,18 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.65.2
+
+### Fixed
+
+- **Everystate conformance type forward-compatibility (`core/tla.ts`, `core/tla.test.ts`):** add `'property'` to
+  `EverystateConformResult['status']` so callers passing `everystate >= 0.4.7`'s `conform` remain assignable to
+  `EverystateConformFn` without breaking compatibility with `0.4.4–0.4.6`.
+
+### Changed
+
+- **Dependencies (`package.json`, `bun.lock`):** bump devDependency `everystate` from `0.4.5` to `0.4.6`.
+
 ## 0.65.1
 
 ### Fixed
