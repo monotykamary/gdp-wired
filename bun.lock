@@ -12,7 +12,7 @@
         "@xstate/graph": "3.0.4",
         "effect": "4.0.7",
         "effect3": "npm:effect@3.22.4",
-        "everystate": "0.4.5",
+        "everystate": "0.4.6",
         "oxlint": "1.88.0",
         "oxlint-tsgolint": "7.0.2004",
         "typescript": "5.9.3",
@@ -106,7 +106,7 @@
 
     "effect3": ["effect@3.22.4", "", { "dependencies": { "@standard-schema/spec": "^1.0.0", "fast-check": "^3.23.1" } }, "sha512-RNshu7AXVxxDh6aS4lothhJ+QoZ4xSykbWNaaVdvDN72RMyVwhCGdALkyl1TbEydgAmRIdD1eTyJqBUGwSBGDA=="],
 
-    "everystate": ["everystate@0.4.5", "", { "bin": { "everystate": "bin/everystate.mjs" } }, "sha512-DYPqLGguFx5U8xXGPr9NgiHvXv2r5AcxHFz1ngqEJ5xgvqextKRjbF7+tU0K3x+KlWdsoYkNtkF93DQelTLfmQ=="],
+    "everystate": ["everystate@0.4.6", "", { "bin": { "everystate": "bin/everystate.mjs" } }, "sha512-F3hYKL4Bwme4twBvSo5rJQMqZGMjXxG8Ov7jO9Qhirvgi8qJ6Ugp3cGcG4oTlRqR1qr3EQZU0XMMq8OIVVQlqw=="],
 
     "fast-check": ["fast-check@3.23.2", "", { "dependencies": { "pure-rand": "^6.1.0" } }, "sha512-h5+1OzzfCC3Ef7VbtKdcv7zsstUQwUDlYpUTvjeUsJAssPgLn7QzbboPtL5ro04Mq0rPOsMzl7q5hIbRs2wD1A=="],
 
