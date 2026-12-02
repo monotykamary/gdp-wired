@@ -1051,3 +1051,24 @@ test('multi-when stepLaws preserve parentheses around disjunctions and quantifie
   expect(monMapRes.ok).toBe(true)
   expect(monMapRes.emitted.tla).toContain('(((\\A j \\in 0..1 : GdpGet(M, j, 0) = 0) /\\ (s = 0)) =>')
 })
+
+test('conformWithEverystate accepts property-violation status (everystate >= 0.4.7)', () => {
+  const simple = rule('conform property status')
+    .state({s: 0})
+    .step(({s}) => ({s: when(s.lt(2), s.plus(1), s)}))
+  const fakeConform047 = () => ({
+    status: 'property' as const,
+    name: 'Step_mono',
+    line: 2,
+    message: 'Action property Step_mono is violated.',
+    observations: 2,
+    ignored: 0,
+    matched: 1,
+    candidates: 1,
+  })
+  const res = conformLogWithEverystate(simple, fakeConform047, [{state: {s: 0}}, {state: {s: 1}}])
+  expect(res.ok).toBe(false)
+  expect(res.result.status).toBe('property')
+  expect(res.failure).toContain('property at line 2')
+  expect(res.failure).toContain('Step_mono')
+})

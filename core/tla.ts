@@ -81,7 +81,7 @@ export interface EverystateConformInput {
 }
 
 export interface EverystateConformResult {
-  status: 'conforms' | 'mismatch' | 'invariant' | 'limit' | 'trace-error' | 'assumption' | 'error'
+  status: 'conforms' | 'mismatch' | 'invariant' | 'property' | 'limit' | 'trace-error' | 'assumption' | 'error'
   message?: string
   name?: string
   line?: number
