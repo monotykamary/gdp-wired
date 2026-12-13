@@ -1,0 +1,82 @@
+[
+  {
+    "left": ["square", "zero", "not"],
+    "right": ["square", "not", "zero"],
+    "expected": "different"
+  },
+  {
+    "left": ["square", "zero", "one"],
+    "right": ["reverseCopy", "one", "zero"],
+    "expected": "different"
+  },
+  {
+    "left": ["square", "reverse", "not"],
+    "right": ["reverseCopy", "not", "reverse"],
+    "expected": "equivalent"
+  },
+  {
+    "left": ["square", "id", "not", "reverse", "not"],
+    "right": ["reverseCopy", "reverse", "id", "reverse", "reverse"],
+    "expected": "equivalent"
+  },
+  {
+    "left": ["square", "zero", "reverse"],
+    "right": ["square", "zero"],
+    "expected": "equivalent"
+  },
+  {
+    "left": ["square", "reverse", "not", "zero", "reverse", "not"],
+    "right": ["reverseCopy", "one", "reverse"],
+    "expected": "equivalent"
+  },
+  {
+    "left": ["square", "not", "zero", "not", "not"],
+    "right": ["reverseCopy", "one", "not"],
+    "expected": "equivalent"
+  },
+  {
+    "left": ["square"],
+    "right": ["square", "reverse"],
+    "expected": "different"
+  },
+  {
+    "left": ["reverseCopy", "not"],
+    "right": ["square", "reverse", "not"],
+    "expected": "different"
+  },
+  {
+    "left": ["square"],
+    "right": ["reverseCopy", "not", "reverse"],
+    "expected": "different"
+  },
+  {
+    "left": [],
+    "right": [],
+    "expected": "unsupported"
+  },
+  {
+    "left": "square",
+    "right": ["square"],
+    "expected": "unsupported"
+  },
+  {
+    "left": ["square", ["not"]],
+    "right": ["square", "not"],
+    "expected": "unsupported"
+  },
+  {
+    "left": ["not", "square"],
+    "right": ["square", "not"],
+    "expected": "unsupported"
+  },
+  {
+    "left": ["square", "one"],
+    "right": ["reverseCopy", "zero", "id", "reverse", "square"],
+    "expected": "unsupported"
+  },
+  {
+    "left": ["square", "id", "not", "reverse", "not", "zero", "shift"],
+    "right": ["square", "id", "not", "reverse", "not", "zero", "shift"],
+    "expected": "unsupported"
+  }
+]

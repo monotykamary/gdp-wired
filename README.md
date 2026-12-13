@@ -9,6 +9,10 @@ Use gdp-wired **as a dev dependency, in tests and CI; ship plain application cod
 rules—budgets, caps, rate limits, workflows, access policies—with no proof to write, checks proof trees in its
 kernel, and can export them for Lean to check again. A false law can be refuted by a real run.
 
+The experimental [Boolean array comparison API](docs/polyregular.md) checks whether two TypeScript
+copying pipelines agree for every finite Boolean list. It emits a replayable certificate and a Lean theorem
+about the extracted operations. The TypeScript translation remains unchecked.
+
 For supported TypeScript decisions, put `// gdp: law ...` comments on the plain source and check it directly:
 **no duplicate model and no runtime dependency are needed**. For code outside the reader's subset, keep the model
 in tests and compare it with the implementation. [The CI-only guide](docs/ci-only.md) covers direct source checks,

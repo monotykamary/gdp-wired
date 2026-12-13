@@ -1,0 +1,16 @@
+[
+  {
+    "name": "source",
+    "cmd": "bash research/polyregular/source.sh",
+    "cpu": 4,
+    "memory": 6500,
+    "timeout": 600
+  },
+  {
+    "name": "typescript",
+    "cmd": "set -eo pipefail; { bun install --frozen-lockfile && /opt/node/bin/node node_modules/typescript/bin/tsc --target ESNext --module ESNext --moduleResolution bundler --types bun --strict --noUncheckedIndexedAccess --skipLibCheck --noEmit --allowImportingTsExtensions research/polyregular/*.ts; } 2>&1 | tee \"$SUPERCOMPUTER_OUTPUT_DIR/typecheck.log\"",
+    "cpu": 3,
+    "memory": 5500,
+    "timeout": 240
+  }
+]

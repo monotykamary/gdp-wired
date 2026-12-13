@@ -1,0 +1,1 @@
+[{"name":"replay","cmd":"bash research/polyregular/check.sh","cpu":8,"memory":14500,"timeout":1200}]

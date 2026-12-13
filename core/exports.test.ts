@@ -271,6 +271,8 @@ test('the packed tarball holds every export, the bin and every runtime asset the
   const {leanLibraries} = await import('../lean-kernel/lean-aggregate/assets.ts')
   const leanFiles = [...new Set(Object.values(leanLibraries).flat())].map(f =>
     f.startsWith('../') ? `dist/lean-kernel/${f.slice(3)}` : `dist/lean-kernel/lean-aggregate/${f.slice(2)}`)
+  expect(missing(['docs/polyregular.md', 'dist/research/polyregular/source-cli.js',
+    ...['Square', 'Pipeline', 'Lowering'].map(m => 'dist/research/polyregular/' + m + '.lean')])).toEqual([])
   expect(missing(['docs/lean-aggregate.md', 'docs/minimize.md', 'docs/xstate.md', 'dist/lean-kernel/lean-aggregate/worker.js', ...leanFiles])).toEqual([])
   const assets = runtimeAssets()
   for (const dir of ['py', 'rb', 'ex', 'jvm', 'rs', 'go', 'swift', 'sol']) expect(assets.some(f => f.startsWith(`${dir}/`))).toBe(true)

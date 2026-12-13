@@ -22,6 +22,11 @@ for (const f of runtimeAssets(join(root, 'core'))) {
   mkdirSync(dirname(join(dist, 'core', f)), {recursive: true})
   copyFileSync(join(root, 'core', f), join(dist, 'core', f))
 }
+// The experimental source checker emits proofs importing this standalone Lean library.
+for (const name of ['Square', 'Pipeline', 'Lowering']) {
+  const src = join('research', 'polyregular', name + '.lean')
+  copyFileSync(join(root, src), join(dist, src))
+}
 // The opt-in aggregate entry compiles these .lean sources itself when invoked.
 for (const f of new Set(Object.values(leanLibraries).flat())) {
   const src = join('lean-kernel', 'lean-aggregate', f), dst = join(dist, src)

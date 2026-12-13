@@ -1,6 +1,6 @@
 {
   "name": "gdp-wired",
-  "version": "0.66.0",
+  "version": "0.67.0",
   "description": "An automatic prover for stateful rules (budgets, caps, windows, workflows, policies): laws proven with no proof to write, checked again in Lean, counterexamples found on the GPU, the rule shipped as code",
   "keywords": [
     "verification",
@@ -124,6 +124,10 @@
       "types": "./dist/core/security.d.ts",
       "default": "./dist/core/security.js"
     },
+    "./polyregular": {
+      "types": "./dist/research/polyregular/typescript.d.ts",
+      "default": "./dist/research/polyregular/typescript.js"
+    },
     "./extract": {
       "types": "./dist/core/extract.d.ts",
       "default": "./dist/core/extract.js"
@@ -216,6 +220,7 @@
   },
   "bin": {
     "gdp-wired": "dist/core/cli.js",
+    "gdp-wired-polyregular": "dist/research/polyregular/source-cli.js",
     "gdp-wired-check": "dist/interchange/cli.js",
     "gdp-wired-agent-consult": "dist/core/agent-consult/cli.js"
   },
@@ -226,6 +231,7 @@
     "docs/agent-consult.md",
     "docs/lean-aggregate.md",
     "docs/minimize.md",
+    "docs/polyregular.md",
     "docs/xstate.md",
     "docs/agent-consult-workspace-check.md",
     "examples/agent-consult.json"

@@ -1,0 +1,1 @@
+[{"name":"square","cmd":"set -eo pipefail; { /opt/node/bin/node --version; /opt/node/bin/node research/polyregular/square.mjs && /opt/node/bin/node --experimental-transform-types research/polyregular/compare.mjs && lean +leanprover/lean4:v4.34.0 research/polyregular/Square.lean; } 2>&1 | tee \"$SUPERCOMPUTER_OUTPUT_DIR/square.log\"","timeout":180}]

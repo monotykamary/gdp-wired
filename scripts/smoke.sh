@@ -28,6 +28,14 @@ import {interpret} from 'gdp-wired/machine'
 import {minimizeRunDetailed} from 'gdp-wired/minimize'
 import {emitFactObligation, leanProject, toLean} from 'gdp-wired/lean'
 import {specSha256, verifyFactProof} from 'gdp-wired/lean-handoff'
+import {proveEquivalent, checkEquivalent, emitEquivalentLean} from 'gdp-wired/polyregular'
+const bits = {code: 'function a(xs: boolean[]) { return xs.flatMap(() => xs).map(x => !x) }\n' +
+  'function b(xs: boolean[]) { return xs.map(x => !x).flatMap((_, i, ys) => ys) }'}
+const lhs = {source: bits, entry: 'a'}, rhs = {source: bits, entry: 'b'}
+const certificate = JSON.stringify(proveEquivalent(lhs, rhs))
+const replay = checkEquivalent(lhs, rhs, certificate)
+if (replay?.kind !== 'equivalent' || replay.translation !== 'unchecked' || checkEquivalent(rhs, lhs, certificate) ||
+    !emitEquivalentLean(lhs, rhs, certificate).includes('theorem sourceResult')) throw new Error('polyregular replay failed')
 import {lift} from 'gdp-wired/lift'
 if (typeof lift !== 'function') throw new Error('gdp-wired/lift: missing product entry point')
 const budget = rule('budget').params({b: nat, m: nat}).inputs({c: nat}).state({s: 0})
@@ -140,6 +148,15 @@ if (refusedEmpty.kind !== 'refused' || refusedEmpty.reason !== 'proof') throw ne
 console.log(`node ${process.version}: proven, kernel accepts; compiled spend 110; Lean project of ${Object.keys(project).length} files; a gate minted once; a recurrence's lemma used`)
 JS
 node smoke.mjs
+cat > copy.ts <<'TS'
+export function a(xs: boolean[]) { return xs.flatMap(() => xs) }
+export function b(xs: boolean[]) { return xs.flatMap(() => xs).toReversed() }
+TS
+node_modules/.bin/gdp-wired-polyregular prove copy.ts#a copy.ts#b > copy.json
+node_modules/.bin/gdp-wired-polyregular check copy.ts#a copy.ts#b copy.json > verdict.json
+node -e "const v = require('./verdict.json'); if (v.kind !== 'different' || v.translation !== 'unchecked') process.exit(1)"
+node_modules/.bin/gdp-wired-polyregular lean copy.ts#a copy.ts#b copy.json > Result.lean
+grep -q 'theorem sourceResult' Result.lean
 # The installed Node CLI consumes only data. The tiny fixture uses hand-built
 # constant-contradiction certificates, never invariant discovery or search.
 mkdir "$work/lift-input"
@@ -186,6 +203,9 @@ import {minimizeRun as minimizeSubpath} from 'gdp-wired/minimize'
 import type {Machine} from 'gdp-wired/machine'
 import {check} from 'gdp-wired/kernel'
 import {type FactObligationBundle, type LeanItem, emitFactObligation, toLean} from 'gdp-wired/lean'
+import {proveEquivalent, type Target} from 'gdp-wired/polyregular'
+const target: Target = {source: {code: ''}, entry: 'a'}
+proveEquivalent(target, target)
 import {type FactHandoffVerdict, specSha256, verifyFactProof} from 'gdp-wired/lean-handoff'
 import {lift, type LiftManifest} from 'gdp-wired/lift'
 const liftAPI: (capsule: string, source: string, out: string) => LiftManifest = lift

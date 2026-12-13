@@ -1,0 +1,1 @@
+[{"name":"bridge","cmd":"bash research/polyregular/check.sh bridge","cpu":8,"memory":14500,"timeout":600}]

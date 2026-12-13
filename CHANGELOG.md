@@ -3,6 +3,12 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.67.0
+
+### Added
+
+- Experimental `gdp-wired/polyregular` and `gdp-wired-polyregular` compare a restricted class of TypeScript Boolean-array transformations. Certificates bind both source files and named entries. Replay checks the extracted plans and either establishes equality or returns a distinguishing input. The included Lean 4.34 library checks the operation order and the three-probe completeness theorem. TypeScript extraction remains unchecked. See [the supported subset](docs/polyregular.md).
+
 ## 0.66.0
 
 ### Added
