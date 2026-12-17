@@ -1,6 +1,6 @@
 {
   "name": "gdp-wired",
-  "version": "0.67.0",
+  "version": "0.67.1",
   "description": "An automatic prover for stateful rules (budgets, caps, windows, workflows, policies): laws proven with no proof to write, checked again in Lean, counterexamples found on the GPU, the rule shipped as code",
   "keywords": [
     "verification",
@@ -273,7 +273,7 @@
     "@xstate/graph": "3.0.4",
     "effect": "4.0.7",
     "effect3": "npm:effect@3.22.4",
-    "everystate": "0.4.6",
+    "everystate": "0.4.13",
     "oxlint": "1.88.0",
     "oxlint-tsgolint": "7.0.2004",
     "typescript": "5.9.3",

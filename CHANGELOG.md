@@ -3,6 +3,12 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.67.1
+
+### Changed
+
+- Updated the development dependency `everystate` from 0.4.6 to 0.4.13 for TLA+ integration tests and examples. Applications still supply their own `check` and `conform` functions.
+
 ## 0.67.0
 
 ### Added
