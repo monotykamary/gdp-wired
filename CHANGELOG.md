@@ -3,6 +3,16 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.68.0
+
+### Added
+
+- **Source proof scope and verdict summaries (`core/cli.ts`, `core/dsl.ts`):** CLI JSON output adds `scope` (`decision`, `reachable`, or `any`) on proven stated laws alongside separate `source translation` counts; `explainVerdict` summarizes kernel proof status, discovered invariants, assumptions, and translation coverage without conflating failed induction steps with reachable refutations.
+- **Native TypeScript regression emission (`--emit-test`, `core/regression-test.ts`, `core/source-check.ts`):** `gdp-wired-cli check --emit-test` writes a standalone `node:test` regression next to the source for supported broken scalar comparisons (including 0-call initial-state invariant failures, shadowed state fields, const fields, and named `export { ... }` lists) using the shortest clean native failing prefix, skipping safely on `EEXIST` without overwriting existing files.
+- **Standalone `Math.min`/`Math.max` and automatic standalone fallback (`core/extract-standalone.ts`, `core/cli.ts`, `examples/billing.ts`):** Closed standalone TypeScript decisions now accept built-in two-argument `Math.min`/`Math.max` (refusing shadowed `Math`), and `check` automatically tries standalone mode for exported functions owning a stated law when the default reducer reader finds no initial state.
+- **Optional `tla-ts` integration and backend comparison (`core/tla.ts`, `core/browser.ts`, `compare/tla/`):** Added `checkWithTlaTs` (dependency-injected, serialized per process, forwarding `onPrint` and `tlaOptions`, never supplying proof-kernel evidence), hygienic binder allocation for emitted TLA+ helpers/functions/views, and a 12-case comparison harness across `gdp-wired`, Everystate, and `tla-ts`.
+- **Four-term conservation candidates in `inferLaws` (`core/infer.ts`):** Includes capped four-term unit directions for small scalar ledgers even when affine joins are disabled.
+
 ## 0.67.1
 
 ### Changed
