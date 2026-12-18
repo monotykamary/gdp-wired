@@ -1,1808 +1,1808 @@
 [
-{
-"name": "fuzz-12345",
-"cmd": "FUZZ_SEED=12345 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-1",
-"cmd": "FUZZ_SEED=1 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-2",
-"cmd": "FUZZ_SEED=2 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-3",
-"cmd": "FUZZ_SEED=3 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-4",
-"cmd": "FUZZ_SEED=4 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-5",
-"cmd": "FUZZ_SEED=5 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-6",
-"cmd": "FUZZ_SEED=6 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-7",
-"cmd": "FUZZ_SEED=7 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-8",
-"cmd": "FUZZ_SEED=8 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-9",
-"cmd": "FUZZ_SEED=9 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-10",
-"cmd": "FUZZ_SEED=10 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-11",
-"cmd": "FUZZ_SEED=11 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-12",
-"cmd": "FUZZ_SEED=12 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-13",
-"cmd": "FUZZ_SEED=13 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-14",
-"cmd": "FUZZ_SEED=14 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-15",
-"cmd": "FUZZ_SEED=15 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-16",
-"cmd": "FUZZ_SEED=16 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-17",
-"cmd": "FUZZ_SEED=17 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-18",
-"cmd": "FUZZ_SEED=18 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-19",
-"cmd": "FUZZ_SEED=19 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-20",
-"cmd": "FUZZ_SEED=20 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-21",
-"cmd": "FUZZ_SEED=21 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-22",
-"cmd": "FUZZ_SEED=22 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-23",
-"cmd": "FUZZ_SEED=23 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-24",
-"cmd": "FUZZ_SEED=24 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-25",
-"cmd": "FUZZ_SEED=25 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-26",
-"cmd": "FUZZ_SEED=26 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-27",
-"cmd": "FUZZ_SEED=27 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-28",
-"cmd": "FUZZ_SEED=28 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-29",
-"cmd": "FUZZ_SEED=29 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-30",
-"cmd": "FUZZ_SEED=30 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "fuzz-31",
-"cmd": "FUZZ_SEED=31 bun test kernel.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "cdcl-fuzz-1",
-"cmd": "FUZZ_SEED=1 FUZZ_SCALE=4 GDP_CDCL_VERIFY=1 bun test cdcl.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "cdcl-fuzz-2",
-"cmd": "FUZZ_SEED=2 FUZZ_SCALE=4 GDP_CDCL_VERIFY=1 bun test cdcl.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "cdcl-fuzz-3",
-"cmd": "FUZZ_SEED=3 FUZZ_SCALE=4 GDP_CDCL_VERIFY=1 bun test cdcl.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "cdcl-fuzz-4",
-"cmd": "FUZZ_SEED=4 FUZZ_SCALE=4 GDP_CDCL_VERIFY=1 bun test cdcl.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "run-kernel",
-"cmd": "bun run-kernel.ts 2>&1",
-"cwd": "kernel"
-},
-{
-"name": "run-more",
-"cmd": "bun run-more.ts 2>&1",
-"cwd": "kernel"
-},
-{
-"name": "run-progress",
-"cmd": "bun run-progress.ts 2>&1",
-"cwd": "kernel"
-},
-{
-"name": "probe-products",
-"cmd": "bun probe-products.ts 2>&1",
-"cwd": "kernel"
-},
-{
-"name": "probe-pugh",
-"cmd": "bun probe-pugh.ts 2>&1",
-"cwd": "kernel"
-},
-{
-"name": "run-proofs",
-"cmd": "bun run-proofs.ts 2>&1",
-"cwd": "core"
-},
-{
-"name": "run-strengthen",
-"cmd": "bun run-strengthen.ts 2>&1",
-"cwd": "core"
-},
-{
-"name": "run-relational",
-"cmd": "bun run-relational.ts 2>&1",
-"cwd": "research/next"
-},
-{
-"name": "run-isolation",
-"cmd": "bun run-isolation.ts 2>&1",
-"cwd": "research/next"
-},
-{
-"name": "check-cpu",
-"cmd": "bun check-cpu.ts 2>&1",
-"cwd": "research/search"
-},
-{
-"name": "core-solver-test",
-"cmd": "bun test solver.test.ts rand.test.ts 2>&1",
-"cwd": "core"
-},
-{
-"name": "sat-tests",
-"cmd": "bun test solver.test.ts 2>&1",
-"cwd": "research/sat",
-"cpu": 2.0
-},
-{
-"name": "lean-trees",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && lean Trees.lean 2>&1 | tail -3; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"timeout": 1800
-},
-{
-"name": "history-11",
-"cmd": "FUZZ_SEED=11 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0
-},
-{
-"name": "history-22",
-"cmd": "FUZZ_SEED=22 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0
-},
-{
-"name": "history-33",
-"cmd": "FUZZ_SEED=33 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0
-},
-{
-"name": "history-44",
-"cmd": "FUZZ_SEED=44 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0
-},
-{
-"name": "history-55",
-"cmd": "FUZZ_SEED=55 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0
-},
-{
-"name": "history-66",
-"cmd": "FUZZ_SEED=66 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0
-},
-{
-"name": "history-77",
-"cmd": "FUZZ_SEED=77 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0
-},
-{
-"name": "history-88",
-"cmd": "FUZZ_SEED=88 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0
-},
-{
-"name": "compile-11",
-"cmd": "FUZZ_SEED=11 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "compile-22",
-"cmd": "FUZZ_SEED=22 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "compile-33",
-"cmd": "FUZZ_SEED=33 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "compile-44",
-"cmd": "FUZZ_SEED=44 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "compile-55",
-"cmd": "FUZZ_SEED=55 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "compile-66",
-"cmd": "FUZZ_SEED=66 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "compile-77",
-"cmd": "FUZZ_SEED=77 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "compile-88",
-"cmd": "FUZZ_SEED=88 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "runtime-11",
-"cmd": "FUZZ_SEED=11 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "runtime-22",
-"cmd": "FUZZ_SEED=22 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "runtime-33",
-"cmd": "FUZZ_SEED=33 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "runtime-44",
-"cmd": "FUZZ_SEED=44 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "runtime-55",
-"cmd": "FUZZ_SEED=55 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "runtime-66",
-"cmd": "FUZZ_SEED=66 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "runtime-77",
-"cmd": "FUZZ_SEED=77 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "runtime-88",
-"cmd": "FUZZ_SEED=88 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "fits",
-"cmd": "bun test fits.test.ts 2>&1",
-"cwd": "research/search",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "hw-check-cpu",
-"cmd": "bun check-cpu.ts 2>&1",
-"cwd": "research/hw",
-"cpu": 2.0,
-"timeout": 900
-},
-{
-"name": "hw-check-more",
-"cmd": "bun check-more.ts 2>&1",
-"cwd": "research/hw",
-"cpu": 2.0,
-"timeout": 900
-},
-{
-"name": "hw-check-steps",
-"cmd": "PART=steps bun check-steps.ts 2>&1",
-"cwd": "research/hw",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "hw-check-histories",
-"cmd": "PART=histories bun check-steps.ts 2>&1",
-"cwd": "research/hw",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "hw-check-sets",
-"cmd": "PART=sets bun check-steps.ts 2>&1",
-"cwd": "research/hw",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "lean-big",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && lean TreesBig.lean 2>&1 | tail -3; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s"
-},
-{
-"name": "lean-history",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && lean HistoryTrees.lean 2>&1 | tail -3; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s"
-},
-{
-"name": "check",
-"cmd": "if [ -n \"${SUPERCOMPUTER_OUTPUT_DIR:-}\" ]; then out=\"$SUPERCOMPUTER_OUTPUT_DIR\"; mkdir -p \"$out\" || exit $?; else out=$(mktemp -d) || exit $?; trap 'rm -rf \"$out\"' EXIT; fi; run() { local log=\"$1\"; shift; \"$@\" 2>&1 | tee \"$log\"; local p=(\"${PIPESTATUS[@]}\"); [ \"${p[0]}\" -ne 0 ] && return \"${p[0]}\"; return \"${p[1]}\"; }; echo INSTALL; run \"$out/check-install.log\" bun install; i=$?; echo TSC; run \"$out/check-tsc.log\" env NODE_OPTIONS=--max-old-space-size=8192 bunx tsc -p .; t=$?; echo BUILD; run \"$out/check-build.log\" bunx tsc -p tsconfig.build.json --noEmit; b=$?; echo LINT; run \"$out/check-lint.log\" bunx oxlint --type-aware --deny-warnings --disable-nested-config; l=$?; echo \"install=$i tsc=$t build=$b lint=$l\"; for rc in \"$i\" \"$t\" \"$b\" \"$l\"; do [ \"$rc\" = 0 ] || exit \"$rc\"; done; bun test scripts/release-ci/*.test.ts",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 15360,
-"timeout": 600
-},
-{
-"name": "lean-conformance",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && bun conformance.ts 600 > Conformance.lean && lean Conformance.lean 2>&1 | tail -20; s=${PIPESTATUS[0]}; grep -c '^example' Conformance.lean; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "dsl",
-"cmd": "bun test dsl.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "conformance-1",
-"cmd": "FUZZ_SEED=1 bun test conformance.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "conformance-2",
-"cmd": "FUZZ_SEED=2 bun test conformance.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "conformance-3",
-"cmd": "FUZZ_SEED=3 bun test conformance.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "conformance-4",
-"cmd": "FUZZ_SEED=4 bun test conformance.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "conformance-5",
-"cmd": "FUZZ_SEED=5 bun test conformance.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "conformance-6",
-"cmd": "FUZZ_SEED=6 bun test conformance.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "conformance-7",
-"cmd": "FUZZ_SEED=7 bun test conformance.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "conformance-8",
-"cmd": "FUZZ_SEED=8 bun test conformance.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "examples-access",
-"cmd": "DOMAIN=access bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "lean-examples-access",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples access > Examples-access.lean && lean Examples-access.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "examples-commerce",
-"cmd": "DOMAIN=commerce bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "lean-examples-commerce",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples commerce > Examples-commerce.lean && lean Examples-commerce.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "examples-education",
-"cmd": "DOMAIN=education bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "lean-examples-education",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples education > Examples-education.lean && lean Examples-education.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "examples-finance",
-"cmd": "DOMAIN=finance bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "lean-examples-finance",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples finance > Examples-finance.lean && lean Examples-finance.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "examples-games",
-"cmd": "DOMAIN=games bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "lean-examples-games",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples games > Examples-games.lean && lean Examples-games.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "examples-operations",
-"cmd": "DOMAIN=operations bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "lean-examples-operations",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples operations > Examples-operations.lean && lean Examples-operations.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "examples-protocols",
-"cmd": "DOMAIN=protocols bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "lean-examples-protocols",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples protocols > Examples-protocols.lean && lean Examples-protocols.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "examples-public",
-"cmd": "DOMAIN=public bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "lean-examples-public",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples public > Examples-public.lean && lean Examples-public.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "examples-supply",
-"cmd": "DOMAIN=supply bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "lean-examples-supply",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples supply > Examples-supply.lean && lean Examples-supply.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "readme",
-"cmd": "bun examples/readme.ts && bun examples/budget.ts",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 600
-},
-{
-"name": "tamper-refusals",
-"cmd": "bun test tamper.test.ts refusals.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 2.0,
-"timeout": 900
-},
-{
-"name": "steplaw",
-"cmd": "bun test steplaw.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "lean-steplaw",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && lean StepLaw.lean 2>&1 | tail -3; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s"
-},
-{
-"name": "lean-steps",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && lean Steps.lean 2>&1 | tail -3; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s"
-},
-{
-"name": "lean-sets",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && (lean -o Sets.olean Sets.lean > sets0.out 2>&1 || (grep -v -e 'depends on axioms' sets0.out | grep -A14 error | head -150; echo sets-lean-failed; exit 1)) && ! grep -q \"declaration uses 'sorry'\" sets0.out && bun export-kernel.ts --sets > SetsTrees.lean && (time lean SetsTrees.lean) > sets.out 2>&1; s=$?; grep -v -e linter -e Hint -e Omit -e 'unused' sets.out | head -80; echo lean-exit $s; exit $s"
-},
-{
-"name": "lean-package-0",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "R=$PWD; bun scripts/gen-lean-library.ts --check && SHARD=0/4 bun lean-kernel/package-check.ts /tmp/leanpkg && cd /tmp/leanpkg && lake build 2>&1 | tee lake.out | grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' | tail -25; s=${PIPESTATUS[0]}; bun $R/scripts/lean-gate/gate.ts lake.out $(find . -name '*.lean' -not -path './.lake/*') || s=1; [ $s -eq 0 ] && lake env leanchecker --fresh Proofs || s=1; echo lake-exit $s; exit $s"
-},
-{
-"name": "lean-package-1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; SHARD=1/4 bash scripts/lean-items.sh 2>&1"
-},
-{
-"name": "lean-package-2",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; SHARD=2/4 bash scripts/lean-items.sh 2>&1"
-},
-{
-"name": "lean-package-3",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; SHARD=3/4 bash scripts/lean-items.sh 2>&1"
-},
-{
-"name": "lean-nodes",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=searchtree,sheet bash scripts/lean-items.sh 2>&1"
-},
-{
-"name": "lean-groups-0",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=groups0 bash scripts/lean-items.sh 2>&1"
-},
-{
-"name": "lean-groups-1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=groups1 bash scripts/lean-items.sh 2>&1"
-},
-{
-"name": "lean-groups-2",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=groups2 bash scripts/lean-items.sh 2>&1"
-},
-{
-"name": "lean-groups-3",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=groups3 bash scripts/lean-items.sh 2>&1"
-},
-{
-"name": "compose",
-"cmd": "bun test compose.test.ts 2>&1 && cd .. && bun examples/composition.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "relational",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test relational.test.ts 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "steplaw-k",
-"cmd": "FUZZ_SCALE=10 bun test steplaw.test.ts -t 'k steps' 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "seqs",
-"cmd": "bun test seqs.test.ts 2>&1 && cd .. && bun examples/scopes.ts 2>&1",
-"cwd": "core",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "sets",
-"cmd": "bun test sets.test.ts 2>&1 && cd .. && bun examples/sets.ts 2>&1",
-"cwd": "kernel",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "quantifiers",
-"cmd": "bun test quantifiers.test.ts 2>&1 && cd .. && bun examples/quantifiers.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "exists",
-"cmd": "bun test exists.test.ts 2>&1 && cd .. && bun examples/exists.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "functions",
-"cmd": "bun test functions.test.ts 2>&1 && cd .. && bun examples/functions.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "datatypes",
-"cmd": "bun test datatypes.test.ts 2>&1 && cd .. && bun examples/datatypes.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "invoices",
-"cmd": "bun test invoices.test.ts 2>&1 && cd .. && bun examples/invoices.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "folds",
-"cmd": "bun test folds.test.ts 2>&1 && cd .. && bun examples/folds.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "trees",
-"cmd": "bun test trees.test.ts 2>&1 && cd .. && bun examples/trees.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "pairs",
-"cmd": "cd .. && bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test pairs.test.ts chart.test.ts xstate.test.ts 2>&1 && cd .. && bun examples/pairs.ts 2>&1 && bun examples/groups.ts 2>&1 && bun examples/charts.ts 2>&1 && bun examples/xstate.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "infer",
-"cmd": "cd .. && bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test infer.test.ts search.test.ts verification.test.ts 2>&1 && cd .. && bun examples/infer.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "arith",
-"cmd": "bun test arith.test.ts 2>&1 && cd .. && bun examples/arith.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "cyclic",
-"cmd": "bun test cyclic.test.ts 2>&1 && cd .. && bun examples/cyclic.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "interp",
-"cmd": "bun test interp.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 600
-},
-{
-"name": "cycles",
-"cmd": "bun test cycles.test.ts 2>&1 && cd .. && bun examples/cycles.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "term-adversarial",
-"cmd": "bun test adversarial.test.ts 2>&1",
-"cwd": "compare/term",
-"cpu": 2.0,
-"timeout": 900
-},
-{
-"name": "term-c2ari",
-"cmd": "{ python3 -c 'import pycparser' 2>/dev/null || pip install -q pycparser==3.0 2>/dev/null || pip3 install -q --break-system-packages pycparser==3.0; } && python3 c2ari_test.py 2>&1",
-"cwd": "compare/term",
-"cpu": 2.0,
-"timeout": 600
-},
-{
-"name": "data",
-"cmd": "bun test data.test.ts 2>&1 && cd .. && bun examples/data.ts -bstInsert 2>&1",
-"cwd": "core",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "guarded",
-"cmd": "bun test guarded.test.ts 2>&1",
-"cwd": "core",
-"cpu": 2.0,
-"timeout": 900
-},
-{
-"name": "hypothesis",
-"cmd": "bun test hypothesis.test.ts 2>&1",
-"cwd": "core",
-"cpu": 2.0,
-"timeout": 600
-},
-{
-"name": "data-bst",
-"cmd": "bun examples/data.ts bstInsert 2>&1",
-"cwd": ".",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "frontier-datatype-0",
-"cmd": "bun research/frontier/score.ts --track datatype --shard 0/6 --limit 180 2>&1",
-"cwd": ".",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "frontier-datatype-1",
-"cmd": "bun research/frontier/score.ts --track datatype --shard 1/6 --limit 180 2>&1",
-"cwd": ".",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "frontier-datatype-2",
-"cmd": "bun research/frontier/score.ts --track datatype --shard 2/6 --limit 180 2>&1",
-"cwd": ".",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "frontier-datatype-3",
-"cmd": "bun research/frontier/score.ts --track datatype --shard 3/6 --limit 180 2>&1",
-"cwd": ".",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "frontier-datatype-4",
-"cmd": "bun research/frontier/score.ts --track datatype --shard 4/6 --limit 180 2>&1",
-"cwd": ".",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "frontier-datatype-5",
-"cmd": "bun research/frontier/score.ts --track datatype --shard 5/6 --limit 180 2>&1",
-"cwd": ".",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "lemmas",
-"cmd": "bun test lemmas.test.ts 2>&1 && cd .. && bun examples/lemmas.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "nonlinear",
-"cmd": "bun research/frontier/nonlinear.ts 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "discover",
-"cmd": "bun test discover.test.ts 2>&1 && cd .. && bun examples/discover.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "frontier-score",
-"cmd": "bun research/frontier/score.ts --limit 120 --not datatype 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 1800
-},
-{
-"name": "keyterms",
-"cmd": "bun test keyterms.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "lists",
-"cmd": "bun test lists.test.ts 2>&1 && cd .. && bun examples/lists.ts 2>&1",
-"cwd": "core",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "system",
-"cmd": "bun test system.test.ts 2>&1",
-"cwd": "core",
-"cpu": 2.0,
-"timeout": 900
-},
-{
-"name": "liveness",
-"cmd": "bun test liveness.test.ts 2>&1 && cd .. && bun examples/liveness.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "live",
-"cmd": "bun test live.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "nonterm",
-"cwd": "core",
-"cpu": 2.0,
-"timeout": 900,
-"cmd": "bun test nonterm.test.ts 2>&1 && cd .. && bun examples/nonterm.ts 2>&1"
-},
-{
-"name": "rationals",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900,
-"cmd": "bun test rationals.test.ts 2>&1 && cd .. && bun examples/rationals.ts 2>&1"
-},
-{
-"name": "lean-rationals",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; lean -o Rationals.olean Rationals.lean > rationals.out 2>&1 || { grep -B2 -A25 error rationals.out | head -80; echo build-failed Rationals; exit 1; }; if grep -q -e sorry -e sorryAx rationals.out; then echo sorry-in Rationals; exit 1; fi; grep Q. rationals.out; bun conformance.ts --rationals 150 > RatConformance.lean && bun qlean-examples.ts > RatExamples.lean && (time lean RatConformance.lean) > rc.out 2>&1; s=$?; tail -20 rc.out; grep -c '^example' RatConformance.lean; sed -n 4,5p RatConformance.lean; (time lean RatExamples.lean) > re.out 2>&1; t=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' re.out | tail -20; grep -c 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' re.out; [ $s -eq 0 ] && s=$t; echo lean-exit $s; exit $s"
-},
-{
-"name": "lean-nonterm",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets Live; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; lean -o NonTerm.olean NonTerm.lean > nonterm.out 2>&1 || { grep -B2 -A25 error nonterm.out | head -80; echo build-failed NonTerm; exit 1; }; if grep -q -e sorry -e sorryAx nonterm.out; then echo sorry-in NonTerm; exit 1; fi; grep Kern. nonterm.out; bun conformance.ts --nonterm 40 > NonTermConformance.lean && (time lean NonTermConformance.lean) > ntc.out 2>&1; s=$?; tail -20 ntc.out; grep -c '^example' NonTermConformance.lean; md5sum NonTermConformance.lean; head -6 NonTermConformance.lean | tail -2; echo lean-exit $s; exit $s"
-},
-{
-"name": "lean-live-ghost-refine",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; for f in Live Ghost Refine; do lean -o $f.olean $f.lean > $f.out 2>&1 || { grep -B2 -A25 error $f.out | head -80; echo build-failed $f; exit 1; }; if grep -q -e sorry -e sorryAx $f.out; then echo sorry-in $f; exit 1; fi; grep -e 'Kern.leads' -e 'Kern.sleads' -e 'Kern.loop' -e 'Kern.ghost' -e 'Kern.ever' -e 'Kern.refine' -e 'Kern.srefine' -e 'Kern.some_of' $f.out; done"
-},
-{
-"name": "lean-exists",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Cyclic Progress StepLaw Steps Sets History Live Ghost Refine Bridge BridgeRules Data; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; bun exists-tamper.ts . && lean Exists.lean > exists.out 2>&1; s=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' exists.out | grep -v -e linter -e Hint -e unused -e '^  ' -e '^$' | tail -20; if grep -q -e sorry -e sorryAx exists.out; then echo sorry; exit 1; fi; [ $s -eq 0 ] || { echo lean-exit $s; exit $s; }; for t in ExistsGhost ExistsTerm; do if lean $t.lean > $t.out 2>&1; then echo tampered-$t-accepted; exit 1; fi; echo tampered-$t-refused: $(grep -m1 -o 'error: [^.]*' $t.out | head -c 160); done; echo lean-exit 0"
-},
-{
-"name": "sizes",
-"cmd": "bun test sizes.test.ts 2>&1 && cd .. && bun examples/sizes.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "steps",
-"cmd": "bun examples/steps.ts 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "lean-ksteps",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Cyclic Progress StepLaw Steps Sets History Live NonTerm Ghost Sums Refine Bridge BridgeRules Data; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; lean $f.lean 2>&1 | grep -A20 error | head -60; exit 1; }; done; bun ../examples/steps.ts --lean > KSteps.lean && grep -c '^theorem' KSteps.lean && lean KSteps.lean 2>&1 | grep -v -e linter -e Hint -e unused | tail -20; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s"
-},
-{
-"name": "kinduction",
-"cmd": "bun examples/kinduction.ts 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "lean-kind",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets History Live; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; lean -o KInd.olean KInd.lean > kind.out 2>&1 || { grep -B2 -A25 error kind.out | head -80; echo build-failed KInd; exit 1; }; if grep -q -e sorry -e sorryAx kind.out; then echo sorry-in KInd; exit 1; fi; grep Kern. kind.out; bun conformance.ts --kind 24 > KindConformance.lean && (time lean KindConformance.lean) > kc.out 2>&1; s=$?; grep -v -e linter -e Hint -e unused kc.out | tail -20; grep -c '^example' KindConformance.lean; grep -c '_kind_check :' KindConformance.lean; sed -n 4,5p KindConformance.lean; bun ../examples/kinduction.ts --lean > KindExamples.lean && (time lean KindExamples.lean) > ke.out 2>&1; t=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' ke.out | tail -20; grep -c 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' ke.out; [ $s -eq 0 ] && s=$t; echo lean-exit $s; exit $s"
-},
-{
-"name": "sums",
-"cmd": "bun test sums.test.ts 2>&1 && cd .. && bun examples/sums.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "lean-keyed",
-"cwd": "lean-kernel",
-"cpu": 2.0,
-"timeout": 900,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets History Live Cyclic Bridge Ghost Refine BridgeRules; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } || exit 3; done; bun ../research/distributed/lean.ts > Keyed.lean 2> keyed.err || { grep -v '^cyclic:' keyed.err; exit 4; }; grep -v '^cyclic:' keyed.err; lean Keyed.lean 2>&1 | grep -v linter | tail -8; s=${PIPESTATUS[0]}; grep -c '_live0_holds' Keyed.lean; echo lean-exit $s; exit $s"
-},
-{
-"name": "lean-sums",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets History Live Ghost; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; lean -o Sums.olean Sums.lean > sums.out 2>&1 || { grep -B2 -A25 error sums.out | head -80; echo build-failed Sums; exit 1; }; if grep -q -e sorry -e sorryAx sums.out; then echo sorry-in Sums; exit 1; fi; grep Kern. sums.out; lean Live.lean 2>&1 | grep Kern.sleads_sf; bun conformance.ts --sums 16 > SumConformance.lean && (time lean SumConformance.lean) > sc.out 2>&1; s=$?; grep -v -e linter -e Hint -e unused -e warning sc.out | tail -20; grep -c '^example' SumConformance.lean; sed -n 6,6p SumConformance.lean; bun conformance.ts --fair 8 > FairConformance.lean && (time lean FairConformance.lean) > fc.out 2>&1; t=$?; grep -v -e linter -e Hint -e unused -e warning fc.out | tail -20; grep -c '^example' FairConformance.lean; sed -n 6,6p FairConformance.lean; [ $s -eq 0 ] && s=$t; bun ../examples/sums.ts --lean > SumsExamples.lean && (time lean SumsExamples.lean) > se.out 2>&1; t=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' se.out | grep -v warning | tail -20; grep -c 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' se.out; [ $s -eq 0 ] && s=$t; echo lean-exit $s; exit $s"
-},
-{
-"name": "values-builders",
-"cmd": "bun test values.test.ts builders.test.ts 2>&1",
-"cwd": "core",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "gdp",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test gdp.test.ts 2>&1 && cd .. && bun examples/gdp.ts 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "protocol-refusal-contract",
- "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && bun test core/protocol-refusal.test.ts 2>&1",
- "cwd": ".",
- "cpu": 1.0,
- "memory": 8192,
- "timeout": 180
- },
- {
- "name": "native-observation-controls",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/jvm/jvm-setup.sh && bun test --timeout 180000 core/extract-step-native.test.ts core/extract-jvm-native.test.ts core/native-wire.test.ts core/jvm-observations.test.ts 2>&1",
-"cwd": ".",
-"cpu": 2.0,
-"memory": 4096,
-"timeout": 600
-},
-{
-"name": "native-observation-context",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/ruby/ruby-setup.sh && export ERL_FLAGS='+S 2:2' && . research/langs/elixir/elixir-setup.sh && bun test --timeout 40000 core/native-observation-context.test.ts 2>&1",
-"cwd": ".",
-"cpu": 2.0,
-"memory": 4096,
-"timeout": 900
-},
-{
-"name": "surface-lowering",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; bun install --frozen-lockfile >/dev/null 2>&1 && bun test research/security/surface-lowering.test.ts research/security/ordered-source-refusal.test.ts core/native-wire.test.ts lean-kernel/source-translation.test.ts 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "extract",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test extract.test.ts 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "effect",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test effect.test.ts 2>&1 && cd .. && bun examples/effect.ts 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "extract-orm",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && python3 -m venv /tmp/gdp-orm-venv && . /tmp/gdp-orm-venv/bin/activate && pip install -q django sqlalchemy python-dateutil && bun test core/extract-py-orm.test.ts core/extract-orm.test.ts",
-"cwd": ".",
-"cpu": 2.0,
-"memory": 8192,
-"timeout": 600
-},
-{
-"name": "extract-py",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && (python3 -m pip install -q fastapi >/dev/null 2>&1 || true) && cd core && bun test extract-py.test.ts 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 600
-},
-{
-"name": "trading",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/jvm/jvm-setup.sh >/dev/null 2>&1; cd core && bun test --timeout 600000 orderbook.test.ts ordered.test.ts rounding.test.ts ticks.test.ts loops.test.ts 2>&1 && cd .. && bun examples/orderbook.ts 2>&1",
-"cwd": ".",
-"cpu": 2.0,
-"timeout": 900
-},
-{
-"name": "extract-rs",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/rust/rust-setup.sh && cd core && bun test --timeout 600000 extract-rs.test.ts 2>&1",
-"cwd": ".",
-"cpu": 2.0,
-"timeout": 1500
-},
-{
-"name": "extract-rb",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/ruby/ruby-setup.sh && cd core && bun test extract-rb.test.ts 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "extract-ex",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/elixir/elixir-setup.sh && cd core && bun test extract-ex.test.ts 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "extract-c",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/c/clang-setup.sh && cd core && bun test extract-c.test.ts extract-c-safety.test.ts 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "extract-jvm",
-"cmd": "bun install --frozen-lockfile > /tmp/bun-install.log 2>&1 || { echo bun install failed; tail -20 /tmp/bun-install.log; exit 1; }; . research/langs/jvm/jvm-setup.sh && cd core && bun test extract-jvm.test.ts 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "extract-swift",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/swift/swift-setup.sh && cd core && bun test --timeout 900000 extract-swift.test.ts 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "extract-go",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/extract/go-setup.sh && cd core && bun test extract-go.test.ts 2>&1",
-"cwd": ".",
-"cpu": 2.0,
-"timeout": 1200
-},
-{
-"name": "cli",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test exports.test.ts cli.test.ts 2>&1",
-"cwd": ".",
-"cpu": 2.0,
-"timeout": 600
-},
-{
-"name": "runner-cli-c-jvm",
-"cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && clang --version | head -1 && javac -version 2>&1 && cd core && bun test --timeout 300000 exports.test.ts cli.test.ts extract-c.test.ts extract-jvm.test.ts 2>&1",
-"cwd": ".",
-"cpu": 2.0,
-"timeout": 1200,
-"image": "runner"
-},
-{
-"name": "jev-fabric",
-"cmd": "bun examples/jev-fabric/run.ts 2>&1",
-"cwd": ".",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "lean-jev-fabric",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400,
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets History Live Cyclic Bridge Ghost Refine BridgeRules; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; bun ../examples/jev-fabric/run.ts --lean > JevFabric.lean && grep -c '^theorem' JevFabric.lean && lean JevFabric.lean 2>&1 | grep -v -e linter -e Hint -e unused | tail -20; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s"
-},
-{
-"name": "synth-fns",
-"cmd": "bun run.ts --cpu --small --only metered 2>&1 | tee /tmp/s.out; grep -q PROVEN /tmp/s.out",
-"cwd": "research/synth",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "lean-examples-healthcare",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'healthcare' > Examples-healthcare.lean && lean Examples-healthcare.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "lean-examples-energy",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'energy' > Examples-energy.lean && lean Examples-energy.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "lean-examples-networking",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'networking' > Examples-networking.lean && lean Examples-networking.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "lean-examples-ai-agents",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'ai agents' > Examples-ai-agents.lean && lean Examples-ai-agents.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "lean-examples-cloud",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'cloud' > Examples-cloud.lean && lean Examples-cloud.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "lean-examples-ad-tech",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'ad tech' > Examples-ad-tech.lean && lean Examples-ad-tech.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "lean-examples-governance",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'governance' > Examples-governance.lean && lean Examples-governance.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "lean-examples-insurance",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'insurance' > Examples-insurance.lean && lean Examples-insurance.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "lean-examples-bookings",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'bookings' > Examples-bookings.lean && lean Examples-bookings.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "lean-examples-safety-and-iot",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'safety and iot' > Examples-safety-and-iot.lean && lean Examples-safety-and-iot.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "lean-examples-mobility",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'mobility' > Examples-mobility.lean && lean Examples-mobility.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "lean-examples-media",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'media' > Examples-media.lean && lean Examples-media.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "examples-health",
-"cmd": "DOMAIN=health bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "examples-energy",
-"cmd": "DOMAIN=energy bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "examples-network",
-"cmd": "DOMAIN=network bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "examples-agents",
-"cmd": "DOMAIN=agents bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "examples-cloud",
-"cmd": "DOMAIN=cloud bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "examples-ads",
-"cmd": "DOMAIN=ads bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "examples-governance",
-"cmd": "DOMAIN=governance bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "examples-insurance",
-"cmd": "DOMAIN=insurance bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "examples-bookings",
-"cmd": "DOMAIN=bookings bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "examples-safety",
-"cmd": "DOMAIN=safety bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "examples-mobility",
-"cmd": "DOMAIN=mobility bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "examples-media",
-"cmd": "DOMAIN=media bun test examples.test.ts 2>&1",
-"cwd": "examples",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "lean-bridge",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Cyclic Progress StepLaw Steps Sets History Live Ghost Refine; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; for f in Bridge BridgeRules; do lean -o $f.olean $f.lean > $f.out 2>&1 || { grep -B2 -A25 error $f.out | head -80; echo build-failed $f; exit 1; }; if grep -q -e sorry -e sorryAx $f.out; then echo sorry-in $f; exit 1; fi; done; printf 'import BridgeRules\\n#print axioms Kern.cyc_machine_sound\\n#print axioms Kern.cyc_machine_holds\\n#print axioms Kern.cyc_recur_sound\\n#print axioms Kern.cyc_fold_sound\\n#print axioms Kern.cyc_kstep_sound\\n#print axioms Kern.sleads_of_holds\\n#print axioms Kern.hreach_plain\\n#print axioms Kern.cyc_ghost_holds\\n#print axioms Kern.cyc_allow_sound\\n#print axioms Kern.sleads_wf_of_holds\\n#print axioms Kern.srefines_of_holds\\n#print axioms Kern.cyc_qmachine_sound\\n#print axioms Kern.cyc_qkstep_sound\\n#print axioms Kern.cyc_qallow_sound\\n' > ax.lean; lean ax.lean",
-"cwd": "lean-kernel",
-"cpu": 2.0,
-"memory": 4096,
-"timeout": 900
-},
-{
-"name": "lean-bridge-sweep",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; bun scripts/gen-lean-library.ts --check && cd lean-kernel && export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean && for f in Cert Kernel Cyclic Progress StepLaw Steps Sets Bridge; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done && cd .. && bun research/cyclic/bridge.ts /tmp/sweep --lean 2>&1",
-"cwd": ".",
-"cpu": 8.0,
-"memory": 15360,
-"timeout": 1800
-},
-{
-"name": "lean-cyclic",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=mccarthy,mutual,cycgrowing,cycfilled,cyccounter,cycrollup,cyccaps,cycfill,cyctally,cycbudget bash scripts/lean-items.sh 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "lean-cycles",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=cycmc91,cycack,cycgcd,cycacc,cycacc2,cycring,cycthrough,cycexchange,cycsquare,rule91,rule91lemma,ruledouble,ruledoublelemma,rulefill,rulefilllemma bash scripts/lean-items.sh 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "lean-cycles-loops",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=loopphases,loopphases3,loopother,loopeuclid,looptriangle,loopexchange,loopproduct,livebatches,livepipeline bash scripts/lean-items.sh 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 1800
-},
-{
-"name": "lean-data-0",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=datalen,datamaplen,datasorted bash research/data/lean-data.sh 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400
-},
-{
-"name": "lean-data-1",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=dataassoc,datamirror,datacount bash research/data/lean-data.sh 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400
-},
-{
-"name": "lean-data-2",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=datarev,datamirrorsize,datainslen bash research/data/lean-data.sh 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400
-},
-{
-"name": "lean-data-3",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=datafusion,dataflatten bash research/data/lean-data.sh 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400
-},
-{
-"name": "lean-data-4",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=databst,dataroseflat,datarosemirror bash research/data/lean-data.sh 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400
-},
-{
-"name": "lean-data-5",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=databag,datarep,datatakedrop,datadroplen bash research/data/lean-data.sh 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400
-},
-{
-"name": "lean-data-6",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=databridge,datainline,dataoccurs,datacases bash research/data/lean-data.sh 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400
-},
-{
-"name": "lean-data-7",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=datamerge,datainterleave,dataadd3acc,datamergestated,dataqsort bash research/data/lean-data.sh 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400
-},
-{
-"name": "lean-data-8",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=dataintfirst,datainttwice,dataeuclid,dataevensum bash research/data/lean-data.sh 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400
-},
-{
-"name": "lean-rings",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Cyclic Data; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; bun conformance.ts --rings 24 > RingConformance.lean && lean RingConformance.lean 2>&1 | tail -20; s=${PIPESTATUS[0]}; grep -c '^mutual' RingConformance.lean; head -5 RingConformance.lean | tail -1; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 2.0,
-"memory": 4096,
-"timeout": 1200
-},
-{
-"name": "lean-data-9",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=dataring,dataruns bash research/data/lean-data.sh 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400
-},
-{
-"name": "abstract",
-"cmd": "bun test abstract.test.ts 2>&1 && cd .. && bun test compare/tip/translate.test.ts 2>&1 && bun examples/abstract.ts 2>&1",
-"cwd": "core",
-"cpu": 2.0,
-"timeout": 1800
-},
-{
-"name": "lean-edges",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=catAssoc,countCat,firstCons,bindReturn,mapLength bash research/edges/lean-edges.sh 2>&1",
-"cwd": ".",
-"cpu": 4.0,
-"memory": 8192,
-"timeout": 2400
-},
-{
-"name": "interchange",
-"cmd": "bun test interchange.test.ts 2>&1",
-"cwd": "interchange",
-"cpu": 2.0,
-"timeout": 900
-},
-{
-"name": "lean-protocols-sync",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; LEAN10_TRIES=2 bun research/protocols/lean10.ts lock_server_sync 60000 $PWD/lean-kernel/P_lock_server_sync.lean > /tmp/o.json 2>/tmp/e.log; cat /tmp/o.json; grep -q '\"export\":{\"ok\":true' /tmp/o.json || { echo not-exported; tail -5 /tmp/e.log; exit 1; }; cd lean-kernel && export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Cyclic Progress StepLaw Steps Sets History Live Ghost Refine Bridge BridgeRules; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; lean P_lock_server_sync.lean > p.out 2>&1; s=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' p.out | grep -v -e linter -e Hint -e unused -e Note -e 'simp only' -e '^  ' -e '^$' | tail -20; if grep -q -e sorry -e sorryAx p.out P_lock_server_sync.lean; then echo sorry; exit 1; fi; grep -c 'depends on axioms' p.out; [ $s -eq 0 ] || { echo lean-exit $s; exit $s; }; echo lean-exit 0",
-"cwd": ".",
-"cpu": 2.0,
-"memory": 8192,
-"timeout": 600
-},
-{
-"name": "lean-protocols-wo",
-"cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; LEAN10_TRIES=2 bun research/protocols/lean10.ts consensus_wo_decide 60000 $PWD/lean-kernel/P_consensus_wo_decide.lean > /tmp/o.json 2>/tmp/e.log; cat /tmp/o.json; grep -q '\"export\":{\"ok\":true' /tmp/o.json || { echo not-exported; tail -5 /tmp/e.log; exit 1; }; cd lean-kernel && export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Cyclic Progress StepLaw Steps Sets History Live Ghost Refine Bridge BridgeRules; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; lean P_consensus_wo_decide.lean > p.out 2>&1; s=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' p.out | grep -v -e linter -e Hint -e unused -e Note -e 'simp only' -e '^  ' -e '^$' | tail -20; if grep -q -e sorry -e sorryAx p.out P_consensus_wo_decide.lean; then echo sorry; exit 1; fi; grep -c 'depends on axioms' p.out; [ $s -eq 0 ] || { echo lean-exit $s; exit $s; }; echo lean-exit 0",
-"cwd": ".",
-"cpu": 2.0,
-"memory": 8192,
-"timeout": 1200
-},
-{
-"name": "count",
-"cmd": "bun test count.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 600
-},
-{
-"name": "countmachine",
-"cmd": "bun test ./countmachine.test.ts 2>&1",
-"cwd": "kernel",
-"cpu": 1.0,
-"timeout": 900
-},
-{
-"name": "lean-count",
-"cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets Live Ghost; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; for f in Count CountMachine GhostMap QAlpha; do lean -o $f.olean $f.lean > $f.out 2>&1 || { grep -B2 -A25 error $f.out | head -80; echo build-failed $f; exit 1; }; if grep -q -e sorry -e sorryAx $f.out; then echo sorry-in $f; exit 1; fi; grep 'Kern\\.' $f.out; done; bun count-examples.ts . && lean CountExamples.lean > ce.out 2>&1; s=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' ce.out | grep -v -e linter -e warning -e Hint -e '^  ' -e '^$' | tail -20; if grep -q -e sorry -e sorryAx ce.out; then echo sorry; exit 1; fi; grep -c 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' ce.out; echo lean-exit $s; exit $s",
-"cwd": "lean-kernel",
-"cpu": 2.0,
-"timeout": 1200
-},
-{
-  "name": "agent-consult-release",
-  "cmd": "set -euo pipefail; export GDP_WORK_FULL=1; timeout -k 10s 300s bunx tsc -p core/agent-consult/tsconfig.json --noEmit > \"$SUPERCOMPUTER_OUTPUT_DIR/agent-typecheck.log\" 2>&1; timeout -k 10s 240s bun scripts/build.ts > \"$SUPERCOMPUTER_OUTPUT_DIR/agent-build.log\" 2>&1; timeout -k 10s 300s bun test core/agent-consult/workspace.test.ts core/agent-consult.test.ts research/agent-tools/protocol.test.ts research/agent-tools/service.test.ts > \"$SUPERCOMPUTER_OUTPUT_DIR/agent-focused.log\" 2>&1; timeout -k 15s 900s bash scripts/release-ci/agent-consult-packed.sh",
-  "cwd": ".",
-  "cpu": 4,
-  "memory": 8192,
-  "timeout": 1800,
-  "required_agent_capabilities": {
-    "output_files_protocol": 1,
-    "result_files_protocol": 1
+  {
+    "name": "extract-c",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/c/clang-setup.sh && cd core && bun test extract-c.test.ts extract-c-safety.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "runner-cli-c-jvm",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && clang --version | head -1 && javac -version 2>&1 && cd core && bun test --timeout 300000 exports.test.ts cli.test.ts extract-c.test.ts extract-jvm.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 2,
+    "timeout": 1200,
+    "image": "runner"
+  },
+  {
+    "name": "data",
+    "cmd": "bun test data.test.ts 2>&1 && cd .. && bun examples/data.ts -bstInsert 2>&1",
+    "cwd": "core",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-package-0",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "R=$PWD; bun scripts/gen-lean-library.ts --check && SHARD=0/4 bun lean-kernel/package-check.ts /tmp/leanpkg && cd /tmp/leanpkg && lake build 2>&1 | tee lake.out | grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' | tail -25; s=${PIPESTATUS[0]}; bun $R/scripts/lean-gate/gate.ts lake.out $(find . -name '*.lean' -not -path './.lake/*') || s=1; [ $s -eq 0 ] && lake env leanchecker --fresh Proofs || s=1; echo lake-exit $s; exit $s"
+  },
+  {
+    "name": "cli",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test exports.test.ts cli.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 2,
+    "timeout": 600
+  },
+  {
+    "name": "frontier-datatype-1",
+    "cmd": "bun research/frontier/score.ts --track datatype --shard 1/6 --limit 180 2>&1",
+    "cwd": ".",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-protocols-wo",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; LEAN10_TRIES=2 bun research/protocols/lean10.ts consensus_wo_decide 60000 $PWD/lean-kernel/P_consensus_wo_decide.lean > /tmp/o.json 2>/tmp/e.log; cat /tmp/o.json; grep -q '\"export\":{\"ok\":true' /tmp/o.json || { echo not-exported; tail -5 /tmp/e.log; exit 1; }; cd lean-kernel && export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Cyclic Progress StepLaw Steps Sets History Live Ghost Refine Bridge BridgeRules; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; lean P_consensus_wo_decide.lean > p.out 2>&1; s=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' p.out | grep -v -e linter -e Hint -e unused -e Note -e 'simp only' -e '^  ' -e '^$' | tail -20; if grep -q -e sorry -e sorryAx p.out P_consensus_wo_decide.lean; then echo sorry; exit 1; fi; grep -c 'depends on axioms' p.out; [ $s -eq 0 ] || { echo lean-exit $s; exit $s; }; echo lean-exit 0",
+    "cwd": ".",
+    "cpu": 2,
+    "memory": 8192,
+    "timeout": 1200
+  },
+  {
+    "name": "lean-package-3",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; SHARD=3/4 bash scripts/lean-items.sh 2>&1"
+  },
+  {
+    "name": "term-c2ari",
+    "cmd": "{ python3 -c 'import pycparser' 2>/dev/null || pip install -q pycparser==3.0 2>/dev/null || pip3 install -q --break-system-packages pycparser==3.0; } && python3 c2ari_test.py 2>&1",
+    "cwd": "compare/term",
+    "cpu": 2,
+    "timeout": 600
+  },
+  {
+    "name": "python-litellm-regression",
+    "cmd": "bash scripts/release-ci/python-litellm-regression.sh",
+    "cwd": ".",
+    "cpu": 2,
+    "memory": 8192,
+    "timeout": 1200,
+    "required_agent_capabilities": {
+      "output_files_protocol": 1,
+      "result_files_protocol": 1
+    }
+  },
+  {
+    "name": "lean-keyed",
+    "cwd": "lean-kernel",
+    "cpu": 2,
+    "timeout": 900,
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets History Live Cyclic Bridge Ghost Refine BridgeRules; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } || exit 3; done; bun ../research/distributed/lean.ts > Keyed.lean 2> keyed.err || { grep -v '^cyclic:' keyed.err; exit 4; }; grep -v '^cyclic:' keyed.err; lean Keyed.lean 2>&1 | grep -v linter | tail -8; s=${PIPESTATUS[0]}; grep -c '_live0_holds' Keyed.lean; echo lean-exit $s; exit $s"
+  },
+  {
+    "name": "check",
+    "cmd": "if [ -n \"${SUPERCOMPUTER_OUTPUT_DIR:-}\" ]; then out=\"$SUPERCOMPUTER_OUTPUT_DIR\"; mkdir -p \"$out\" || exit $?; else out=$(mktemp -d) || exit $?; trap 'rm -rf \"$out\"' EXIT; fi; run() { local log=\"$1\"; shift; \"$@\" 2>&1 | tee \"$log\"; local p=(\"${PIPESTATUS[@]}\"); [ \"${p[0]}\" -ne 0 ] && return \"${p[0]}\"; return \"${p[1]}\"; }; echo INSTALL; run \"$out/check-install.log\" bun install; i=$?; echo TSC; run \"$out/check-tsc.log\" env NODE_OPTIONS=--max-old-space-size=8192 bunx tsc -p .; t=$?; echo BUILD; run \"$out/check-build.log\" bunx tsc -p tsconfig.build.json --noEmit; b=$?; echo LINT; run \"$out/check-lint.log\" bunx oxlint --type-aware --deny-warnings --disable-nested-config; l=$?; echo \"install=$i tsc=$t build=$b lint=$l\"; for rc in \"$i\" \"$t\" \"$b\" \"$l\"; do [ \"$rc\" = 0 ] || exit \"$rc\"; done; bun test scripts/release-ci/*.test.ts",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 15360,
+    "timeout": 600
+  },
+  {
+    "name": "trading",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/jvm/jvm-setup.sh >/dev/null 2>&1; cd core && bun test --timeout 600000 orderbook.test.ts ordered.test.ts rounding.test.ts ticks.test.ts loops.test.ts 2>&1 && cd .. && bun examples/orderbook.ts 2>&1",
+    "cwd": ".",
+    "cpu": 2,
+    "timeout": 900
+  },
+  {
+    "name": "lean-data-4",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=databst,dataroseflat,datarosemirror bash research/data/lean-data.sh 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400
+  },
+  {
+    "name": "hw-check-histories",
+    "cmd": "PART=histories bun check-steps.ts 2>&1",
+    "cwd": "research/hw",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "agent-consult-release",
+    "cmd": "set -euo pipefail; export GDP_WORK_FULL=1; timeout -k 10s 300s bunx tsc -p core/agent-consult/tsconfig.json --noEmit > \"$SUPERCOMPUTER_OUTPUT_DIR/agent-typecheck.log\" 2>&1; timeout -k 10s 240s bun scripts/build.ts > \"$SUPERCOMPUTER_OUTPUT_DIR/agent-build.log\" 2>&1; timeout -k 10s 300s bun test core/agent-consult/workspace.test.ts core/agent-consult.test.ts research/agent-tools/protocol.test.ts research/agent-tools/service.test.ts > \"$SUPERCOMPUTER_OUTPUT_DIR/agent-focused.log\" 2>&1; timeout -k 15s 900s bash scripts/release-ci/agent-consult-packed.sh",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "required_agent_capabilities": {
+      "output_files_protocol": 1,
+      "result_files_protocol": 1
+    }
+  },
+  {
+    "name": "frontier-datatype-3",
+    "cmd": "bun research/frontier/score.ts --track datatype --shard 3/6 --limit 180 2>&1",
+    "cwd": ".",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "frontier-score",
+    "cmd": "bun research/frontier/score.ts --limit 120 --not datatype 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "frontier-datatype-0",
+    "cmd": "bun research/frontier/score.ts --track datatype --shard 0/6 --limit 180 2>&1",
+    "cwd": ".",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "nonterm",
+    "cwd": "core",
+    "cpu": 2,
+    "timeout": 900,
+    "cmd": "bun test nonterm.test.ts 2>&1 && cd .. && bun examples/nonterm.ts 2>&1"
+  },
+  {
+    "name": "steplaw-k",
+    "cmd": "FUZZ_SCALE=10 bun test steplaw.test.ts -t 'k steps' 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-rationals",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; lean -o Rationals.olean Rationals.lean > rationals.out 2>&1 || { grep -B2 -A25 error rationals.out | head -80; echo build-failed Rationals; exit 1; }; if grep -q -e sorry -e sorryAx rationals.out; then echo sorry-in Rationals; exit 1; fi; grep Q. rationals.out; bun conformance.ts --rationals 150 > RatConformance.lean && bun qlean-examples.ts > RatExamples.lean && (time lean RatConformance.lean) > rc.out 2>&1; s=$?; tail -20 rc.out; grep -c '^example' RatConformance.lean; sed -n 4,5p RatConformance.lean; (time lean RatExamples.lean) > re.out 2>&1; t=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' re.out | tail -20; grep -c 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' re.out; [ $s -eq 0 ] && s=$t; echo lean-exit $s; exit $s"
+  },
+  {
+    "name": "term-adversarial",
+    "cmd": "bun test adversarial.test.ts 2>&1",
+    "cwd": "compare/term",
+    "cpu": 2,
+    "timeout": 900
+  },
+  {
+    "name": "lean-package-2",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; SHARD=2/4 bash scripts/lean-items.sh 2>&1"
+  },
+  {
+    "name": "cycles",
+    "cmd": "bun test cycles.test.ts 2>&1 && cd .. && bun examples/cycles.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "lean-ksteps",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400,
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Cyclic Progress StepLaw Steps Sets History Live NonTerm Ghost Sums Refine Bridge BridgeRules Data; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; lean $f.lean 2>&1 | grep -A20 error | head -60; exit 1; }; done; bun ../examples/steps.ts --lean > KSteps.lean && grep -c '^theorem' KSteps.lean && lean KSteps.lean 2>&1 | grep -v -e linter -e Hint -e unused | tail -20; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s"
+  },
+  {
+    "name": "extract-jvm",
+    "cmd": "bun install --frozen-lockfile > /tmp/bun-install.log 2>&1 || { echo bun install failed; tail -20 /tmp/bun-install.log; exit 1; }; . research/langs/jvm/jvm-setup.sh && cd core && bun test extract-jvm.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "extract-swift",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/swift/swift-setup.sh && cd core && bun test --timeout 900000 extract-swift.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "extract-py",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && (python3 -m pip install -q fastapi >/dev/null 2>&1 || true) && cd core && bun test extract-py.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 600
+  },
+  {
+    "name": "lean-data-2",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=datarev,datamirrorsize,datainslen bash research/data/lean-data.sh 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400
+  },
+  {
+    "name": "lean-package-1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; SHARD=1/4 bash scripts/lean-items.sh 2>&1"
+  },
+  {
+    "name": "lean-sums",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets History Live Ghost; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; lean -o Sums.olean Sums.lean > sums.out 2>&1 || { grep -B2 -A25 error sums.out | head -80; echo build-failed Sums; exit 1; }; if grep -q -e sorry -e sorryAx sums.out; then echo sorry-in Sums; exit 1; fi; grep Kern. sums.out; lean Live.lean 2>&1 | grep Kern.sleads_sf; bun conformance.ts --sums 16 > SumConformance.lean && (time lean SumConformance.lean) > sc.out 2>&1; s=$?; grep -v -e linter -e Hint -e unused -e warning sc.out | tail -20; grep -c '^example' SumConformance.lean; sed -n 6,6p SumConformance.lean; bun conformance.ts --fair 8 > FairConformance.lean && (time lean FairConformance.lean) > fc.out 2>&1; t=$?; grep -v -e linter -e Hint -e unused -e warning fc.out | tail -20; grep -c '^example' FairConformance.lean; sed -n 6,6p FairConformance.lean; [ $s -eq 0 ] && s=$t; bun ../examples/sums.ts --lean > SumsExamples.lean && (time lean SumsExamples.lean) > se.out 2>&1; t=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' se.out | grep -v warning | tail -20; grep -c 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' se.out; [ $s -eq 0 ] && s=$t; echo lean-exit $s; exit $s"
+  },
+  {
+    "name": "lean-jev-fabric",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400,
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets History Live Cyclic Bridge Ghost Refine BridgeRules; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; bun ../examples/jev-fabric/run.ts --lean > JevFabric.lean && grep -c '^theorem' JevFabric.lean && lean JevFabric.lean 2>&1 | grep -v -e linter -e Hint -e unused | tail -20; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s"
+  },
+  {
+    "name": "extract-rs",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/rust/rust-setup.sh && cd core && bun test --timeout 600000 extract-rs.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 2,
+    "timeout": 1500
+  },
+  {
+    "name": "frontier-datatype-4",
+    "cmd": "bun research/frontier/score.ts --track datatype --shard 4/6 --limit 180 2>&1",
+    "cwd": ".",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-data-3",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=datafusion,dataflatten bash research/data/lean-data.sh 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400
+  },
+  {
+    "name": "lean-cycles",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=cycmc91,cycack,cycgcd,cycacc,cycacc2,cycring,cycthrough,cycexchange,cycsquare,rule91,rule91lemma,ruledouble,ruledoublelemma,rulefill,rulefilllemma bash scripts/lean-items.sh 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "frontier-datatype-2",
+    "cmd": "bun research/frontier/score.ts --track datatype --shard 2/6 --limit 180 2>&1",
+    "cwd": ".",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "effect",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test effect.test.ts 2>&1 && cd .. && bun examples/effect.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "lean-count",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets Live Ghost; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; for f in Count CountMachine GhostMap QAlpha; do lean -o $f.olean $f.lean > $f.out 2>&1 || { grep -B2 -A25 error $f.out | head -80; echo build-failed $f; exit 1; }; if grep -q -e sorry -e sorryAx $f.out; then echo sorry-in $f; exit 1; fi; grep 'Kern\\.' $f.out; done; bun count-examples.ts . && lean CountExamples.lean > ce.out 2>&1; s=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' ce.out | grep -v -e linter -e warning -e Hint -e '^  ' -e '^$' | tail -20; if grep -q -e sorry -e sorryAx ce.out; then echo sorry; exit 1; fi; grep -c 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' ce.out; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 2,
+    "timeout": 1200
+  },
+  {
+    "name": "run-relational",
+    "cmd": "bun run-relational.ts 2>&1",
+    "cwd": "research/next"
+  },
+  {
+    "name": "lean-data-5",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=databag,datarep,datatakedrop,datadroplen bash research/data/lean-data.sh 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400
+  },
+  {
+    "name": "frontier-datatype-5",
+    "cmd": "bun research/frontier/score.ts --track datatype --shard 5/6 --limit 180 2>&1",
+    "cwd": ".",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "quantifiers",
+    "cmd": "bun test quantifiers.test.ts 2>&1 && cd .. && bun examples/quantifiers.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "infer",
+    "cmd": "cd .. && bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test infer.test.ts search.test.ts verification.test.ts 2>&1 && cd .. && bun examples/infer.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "lean-data-1",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=dataassoc,datamirror,datacount bash research/data/lean-data.sh 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400
+  },
+  {
+    "name": "relational",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test relational.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "guarded",
+    "cmd": "bun test guarded.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 2,
+    "timeout": 900
+  },
+  {
+    "name": "lean-cycles-loops",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=loopphases,loopphases3,loopother,loopeuclid,looptriangle,loopexchange,loopproduct,livebatches,livepipeline bash scripts/lean-items.sh 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-big",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && lean TreesBig.lean 2>&1 | tail -3; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s"
+  },
+  {
+    "name": "lean-cyclic",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=mccarthy,mutual,cycgrowing,cycfilled,cyccounter,cycrollup,cyccaps,cycfill,cyctally,cycbudget bash scripts/lean-items.sh 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-edges",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=catAssoc,countCat,firstCons,bindReturn,mapLength bash research/edges/lean-edges.sh 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400
+  },
+  {
+    "name": "history-22",
+    "cmd": "FUZZ_SEED=22 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1
+  },
+  {
+    "name": "lean-nodes",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=searchtree,sheet bash scripts/lean-items.sh 2>&1"
+  },
+  {
+    "name": "history-33",
+    "cmd": "FUZZ_SEED=33 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1
+  },
+  {
+    "name": "history-44",
+    "cmd": "FUZZ_SEED=44 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1
+  },
+  {
+    "name": "lean-data-0",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=datalen,datamaplen,datasorted bash research/data/lean-data.sh 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400
+  },
+  {
+    "name": "history-88",
+    "cmd": "FUZZ_SEED=88 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1
+  },
+  {
+    "name": "lean-groups-3",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=groups3 bash scripts/lean-items.sh 2>&1"
+  },
+  {
+    "name": "lean-exists",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400,
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Cyclic Progress StepLaw Steps Sets History Live Ghost Refine Bridge BridgeRules Data; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; bun exists-tamper.ts . && lean Exists.lean > exists.out 2>&1; s=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' exists.out | grep -v -e linter -e Hint -e unused -e '^  ' -e '^$' | tail -20; if grep -q -e sorry -e sorryAx exists.out; then echo sorry; exit 1; fi; [ $s -eq 0 ] || { echo lean-exit $s; exit $s; }; for t in ExistsGhost ExistsTerm; do if lean $t.lean > $t.out 2>&1; then echo tampered-$t-accepted; exit 1; fi; echo tampered-$t-refused: $(grep -m1 -o 'error: [^.]*' $t.out | head -c 160); done; echo lean-exit 0"
+  },
+  {
+    "name": "history-11",
+    "cmd": "FUZZ_SEED=11 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1
+  },
+  {
+    "name": "history-55",
+    "cmd": "FUZZ_SEED=55 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1
+  },
+  {
+    "name": "lean-groups-1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=groups1 bash scripts/lean-items.sh 2>&1"
+  },
+  {
+    "name": "abstract",
+    "cmd": "bun test abstract.test.ts 2>&1 && cd .. && bun test compare/tip/translate.test.ts 2>&1 && bun examples/abstract.ts 2>&1",
+    "cwd": "core",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-trees",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && lean Trees.lean 2>&1 | tail -3; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "timeout": 1800
+  },
+  {
+    "name": "history-66",
+    "cmd": "FUZZ_SEED=66 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1
+  },
+  {
+    "name": "history-77",
+    "cmd": "FUZZ_SEED=77 FUZZ_SCALE=4 bun test history.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1
+  },
+  {
+    "name": "lean-groups-0",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=groups0 bash scripts/lean-items.sh 2>&1"
+  },
+  {
+    "name": "lean-groups-2",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=groups2 bash scripts/lean-items.sh 2>&1"
+  },
+  {
+    "name": "lean-nonterm",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets Live; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; lean -o NonTerm.olean NonTerm.lean > nonterm.out 2>&1 || { grep -B2 -A25 error nonterm.out | head -80; echo build-failed NonTerm; exit 1; }; if grep -q -e sorry -e sorryAx nonterm.out; then echo sorry-in NonTerm; exit 1; fi; grep Kern. nonterm.out; bun conformance.ts --nonterm 40 > NonTermConformance.lean && (time lean NonTermConformance.lean) > ntc.out 2>&1; s=$?; tail -20 ntc.out; grep -c '^example' NonTermConformance.lean; md5sum NonTermConformance.lean; head -6 NonTermConformance.lean | tail -2; echo lean-exit $s; exit $s"
+  },
+  {
+    "name": "extract-go",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/extract/go-setup.sh && cd core && bun test extract-go.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 2,
+    "timeout": 1200
+  },
+  {
+    "name": "lean-kind",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets History Live; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; lean -o KInd.olean KInd.lean > kind.out 2>&1 || { grep -B2 -A25 error kind.out | head -80; echo build-failed KInd; exit 1; }; if grep -q -e sorry -e sorryAx kind.out; then echo sorry-in KInd; exit 1; fi; grep Kern. kind.out; bun conformance.ts --kind 24 > KindConformance.lean && (time lean KindConformance.lean) > kc.out 2>&1; s=$?; grep -v -e linter -e Hint -e unused kc.out | tail -20; grep -c '^example' KindConformance.lean; grep -c '_kind_check :' KindConformance.lean; sed -n 4,5p KindConformance.lean; bun ../examples/kinduction.ts --lean > KindExamples.lean && (time lean KindExamples.lean) > ke.out 2>&1; t=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' ke.out | tail -20; grep -c 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' ke.out; [ $s -eq 0 ] && s=$t; echo lean-exit $s; exit $s"
+  },
+  {
+    "name": "lean-data-7",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=datamerge,datainterleave,dataadd3acc,datamergestated,dataqsort bash research/data/lean-data.sh 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400
+  },
+  {
+    "name": "discover",
+    "cmd": "bun test discover.test.ts 2>&1 && cd .. && bun examples/discover.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "lean-bridge",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Cyclic Progress StepLaw Steps Sets History Live Ghost Refine; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; for f in Bridge BridgeRules; do lean -o $f.olean $f.lean > $f.out 2>&1 || { grep -B2 -A25 error $f.out | head -80; echo build-failed $f; exit 1; }; if grep -q -e sorry -e sorryAx $f.out; then echo sorry-in $f; exit 1; fi; done; printf 'import BridgeRules\\n#print axioms Kern.cyc_machine_sound\\n#print axioms Kern.cyc_machine_holds\\n#print axioms Kern.cyc_recur_sound\\n#print axioms Kern.cyc_fold_sound\\n#print axioms Kern.cyc_kstep_sound\\n#print axioms Kern.sleads_of_holds\\n#print axioms Kern.hreach_plain\\n#print axioms Kern.cyc_ghost_holds\\n#print axioms Kern.cyc_allow_sound\\n#print axioms Kern.sleads_wf_of_holds\\n#print axioms Kern.srefines_of_holds\\n#print axioms Kern.cyc_qmachine_sound\\n#print axioms Kern.cyc_qkstep_sound\\n#print axioms Kern.cyc_qallow_sound\\n' > ax.lean; lean ax.lean",
+    "cwd": "lean-kernel",
+    "cpu": 2,
+    "memory": 4096,
+    "timeout": 900
+  },
+  {
+    "name": "fuzz-29",
+    "cmd": "FUZZ_SEED=29 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-bridge-sweep",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; bun scripts/gen-lean-library.ts --check && cd lean-kernel && export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean && for f in Cert Kernel Cyclic Progress StepLaw Steps Sets Bridge; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done && cd .. && bun research/cyclic/bridge.ts /tmp/sweep --lean 2>&1",
+    "cwd": ".",
+    "cpu": 8,
+    "memory": 15360,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-7",
+    "cmd": "FUZZ_SEED=7 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-13",
+    "cmd": "FUZZ_SEED=13 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-governance",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'governance' > Examples-governance.lean && lean Examples-governance.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-conformance",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && bun conformance.ts 600 > Conformance.lean && lean Conformance.lean 2>&1 | tail -20; s=${PIPESTATUS[0]}; grep -c '^example' Conformance.lean; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-live-ghost-refine",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400,
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Progress StepLaw Steps Sets; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; for f in Live Ghost Refine; do lean -o $f.olean $f.lean > $f.out 2>&1 || { grep -B2 -A25 error $f.out | head -80; echo build-failed $f; exit 1; }; if grep -q -e sorry -e sorryAx $f.out; then echo sorry-in $f; exit 1; fi; grep -e 'Kern.leads' -e 'Kern.sleads' -e 'Kern.loop' -e 'Kern.ghost' -e 'Kern.ever' -e 'Kern.refine' -e 'Kern.srefine' -e 'Kern.some_of' $f.out; done"
+  },
+  {
+    "name": "lean-examples-ai-agents",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'ai agents' > Examples-ai-agents.lean && lean Examples-ai-agents.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-bookings",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'bookings' > Examples-bookings.lean && lean Examples-bookings.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-5",
+    "cmd": "FUZZ_SEED=5 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-20",
+    "cmd": "FUZZ_SEED=20 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-operations",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples operations > Examples-operations.lean && lean Examples-operations.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-supply",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples supply > Examples-supply.lean && lean Examples-supply.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-insurance",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'insurance' > Examples-insurance.lean && lean Examples-insurance.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-12",
+    "cmd": "FUZZ_SEED=12 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-17",
+    "cmd": "FUZZ_SEED=17 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-commerce",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples commerce > Examples-commerce.lean && lean Examples-commerce.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-education",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples education > Examples-education.lean && lean Examples-education.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "jev-fabric",
+    "cmd": "bun examples/jev-fabric/run.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "lean-examples-energy",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'energy' > Examples-energy.lean && lean Examples-energy.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-ad-tech",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'ad tech' > Examples-ad-tech.lean && lean Examples-ad-tech.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-4",
+    "cmd": "FUZZ_SEED=4 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-10",
+    "cmd": "FUZZ_SEED=10 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-15",
+    "cmd": "FUZZ_SEED=15 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-16",
+    "cmd": "FUZZ_SEED=16 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-23",
+    "cmd": "FUZZ_SEED=23 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-30",
+    "cmd": "FUZZ_SEED=30 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "hw-check-steps",
+    "cmd": "PART=steps bun check-steps.ts 2>&1",
+    "cwd": "research/hw",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-access",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples access > Examples-access.lean && lean Examples-access.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-games",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples games > Examples-games.lean && lean Examples-games.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-protocols",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples protocols > Examples-protocols.lean && lean Examples-protocols.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-public",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples public > Examples-public.lean && lean Examples-public.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-sets",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400,
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && (lean -o Sets.olean Sets.lean > sets0.out 2>&1 || (grep -v -e 'depends on axioms' sets0.out | grep -A14 error | head -150; echo sets-lean-failed; exit 1)) && ! grep -q \"declaration uses 'sorry'\" sets0.out && bun export-kernel.ts --sets > SetsTrees.lean && (time lean SetsTrees.lean) > sets.out 2>&1; s=$?; grep -v -e linter -e Hint -e Omit -e 'unused' sets.out | head -80; echo lean-exit $s; exit $s"
+  },
+  {
+    "name": "pairs",
+    "cmd": "cd .. && bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test pairs.test.ts chart.test.ts xstate.test.ts 2>&1 && cd .. && bun examples/pairs.ts 2>&1 && bun examples/groups.ts 2>&1 && bun examples/charts.ts 2>&1 && bun examples/xstate.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "lean-examples-cloud",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'cloud' > Examples-cloud.lean && lean Examples-cloud.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-media",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'media' > Examples-media.lean && lean Examples-media.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-3",
+    "cmd": "FUZZ_SEED=3 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-9",
+    "cmd": "FUZZ_SEED=9 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-14",
+    "cmd": "FUZZ_SEED=14 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-18",
+    "cmd": "FUZZ_SEED=18 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-22",
+    "cmd": "FUZZ_SEED=22 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-28",
+    "cmd": "FUZZ_SEED=28 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-31",
+    "cmd": "FUZZ_SEED=31 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-history",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && lean HistoryTrees.lean 2>&1 | tail -3; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s"
+  },
+  {
+    "name": "data-bst",
+    "cmd": "bun examples/data.ts bstInsert 2>&1",
+    "cwd": ".",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-networking",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'networking' > Examples-networking.lean && lean Examples-networking.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-6",
+    "cmd": "FUZZ_SEED=6 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-11",
+    "cmd": "FUZZ_SEED=11 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-19",
+    "cmd": "FUZZ_SEED=19 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-21",
+    "cmd": "FUZZ_SEED=21 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-24",
+    "cmd": "FUZZ_SEED=24 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-26",
+    "cmd": "FUZZ_SEED=26 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "conformance-8",
+    "cmd": "FUZZ_SEED=8 bun test conformance.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "lean-examples-finance",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples finance > Examples-finance.lean && lean Examples-finance.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "extract",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test extract.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "fuzz-8",
+    "cmd": "FUZZ_SEED=8 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-27",
+    "cmd": "FUZZ_SEED=27 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "conformance-4",
+    "cmd": "FUZZ_SEED=4 bun test conformance.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "extract-orm",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && python3 -m venv /tmp/gdp-orm-venv && . /tmp/gdp-orm-venv/bin/activate && pip install -q django sqlalchemy python-dateutil && bun test core/extract-py-orm.test.ts core/extract-orm.test.ts",
+    "cwd": ".",
+    "cpu": 2,
+    "memory": 8192,
+    "timeout": 600
+  },
+  {
+    "name": "lean-examples-healthcare",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'healthcare' > Examples-healthcare.lean && lean Examples-healthcare.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-safety-and-iot",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'safety and iot' > Examples-safety-and-iot.lean && lean Examples-safety-and-iot.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-examples-mobility",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && { [ -f Steps.olean ] || lean -o Steps.olean Steps.lean; } && { [ -f Sets.olean ] || lean -o Sets.olean Sets.lean; } && { [ -f History.olean ] || lean -o History.olean History.lean; } && { [ -f Live.olean ] || lean -o Live.olean Live.lean; } && bun export-kernel.ts --examples 'mobility' > Examples-mobility.lean && lean Examples-mobility.lean 2>&1 | tail -5; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-rings",
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Cyclic Data; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; bun conformance.ts --rings 24 > RingConformance.lean && lean RingConformance.lean 2>&1 | tail -20; s=${PIPESTATUS[0]}; grep -c '^mutual' RingConformance.lean; head -5 RingConformance.lean | tail -1; echo lean-exit $s; exit $s",
+    "cwd": "lean-kernel",
+    "cpu": 2,
+    "memory": 4096,
+    "timeout": 1200
+  },
+  {
+    "name": "conformance-2",
+    "cmd": "FUZZ_SEED=2 bun test conformance.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "conformance-7",
+    "cmd": "FUZZ_SEED=7 bun test conformance.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "lean-protocols-sync",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; LEAN10_TRIES=2 bun research/protocols/lean10.ts lock_server_sync 60000 $PWD/lean-kernel/P_lock_server_sync.lean > /tmp/o.json 2>/tmp/e.log; cat /tmp/o.json; grep -q '\"export\":{\"ok\":true' /tmp/o.json || { echo not-exported; tail -5 /tmp/e.log; exit 1; }; cd lean-kernel && export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; for f in Cert Kernel Cyclic Progress StepLaw Steps Sets History Live Ghost Refine Bridge BridgeRules; do { [ -f $f.olean ] || lean -o $f.olean $f.lean; } > /dev/null 2>&1 || { echo build-failed $f; exit 1; }; done; lean P_lock_server_sync.lean > p.out 2>&1; s=$?; grep -v 'depends on axioms: \\[propext, Classical.choice, Quot.sound\\]' p.out | grep -v -e linter -e Hint -e unused -e Note -e 'simp only' -e '^  ' -e '^$' | tail -20; if grep -q -e sorry -e sorryAx p.out P_lock_server_sync.lean; then echo sorry; exit 1; fi; grep -c 'depends on axioms' p.out; [ $s -eq 0 ] || { echo lean-exit $s; exit $s; }; echo lean-exit 0",
+    "cwd": ".",
+    "cpu": 2,
+    "memory": 8192,
+    "timeout": 600
+  },
+  {
+    "name": "fuzz-12345",
+    "cmd": "FUZZ_SEED=12345 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "conformance-6",
+    "cmd": "FUZZ_SEED=6 bun test conformance.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "extract-ex",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/elixir/elixir-setup.sh && cd core && bun test extract-ex.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "countmachine",
+    "cmd": "bun test ./countmachine.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "fuzz-1",
+    "cmd": "FUZZ_SEED=1 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "fuzz-2",
+    "cmd": "FUZZ_SEED=2 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "conformance-3",
+    "cmd": "FUZZ_SEED=3 bun test conformance.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "conformance-5",
+    "cmd": "FUZZ_SEED=5 bun test conformance.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "live",
+    "cmd": "bun test live.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "fuzz-25",
+    "cmd": "FUZZ_SEED=25 bun test kernel.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "conformance-1",
+    "cmd": "FUZZ_SEED=1 bun test conformance.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "lean-steplaw",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && lean StepLaw.lean 2>&1 | tail -3; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s"
+  },
+  {
+    "name": "cdcl-fuzz-1",
+    "cmd": "FUZZ_SEED=1 FUZZ_SCALE=4 GDP_CDCL_VERIFY=1 bun test cdcl.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "cdcl-fuzz-2",
+    "cmd": "FUZZ_SEED=2 FUZZ_SCALE=4 GDP_CDCL_VERIFY=1 bun test cdcl.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "cdcl-fuzz-3",
+    "cmd": "FUZZ_SEED=3 FUZZ_SCALE=4 GDP_CDCL_VERIFY=1 bun test cdcl.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "cdcl-fuzz-4",
+    "cmd": "FUZZ_SEED=4 FUZZ_SCALE=4 GDP_CDCL_VERIFY=1 bun test cdcl.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 1800
+  },
+  {
+    "name": "run-isolation",
+    "cmd": "bun run-isolation.ts 2>&1",
+    "cwd": "research/next"
+  },
+  {
+    "name": "lean-steps",
+    "cwd": "lean-kernel",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 1800,
+    "cmd": "export PATH=$PWD/../scripts/lean-gate:$PATH; export LEAN_PATH=$PWD:$(dirname $(dirname $(readlink -f $(elan which lean))))/lib/lean; { [ -f Cert.olean ] || lean -o Cert.olean Cert.lean; } && { [ -f Kernel.olean ] || lean -o Kernel.olean Kernel.lean; } && { [ -f Progress.olean ] || lean -o Progress.olean Progress.lean; } && { [ -f StepLaw.olean ] || lean -o StepLaw.olean StepLaw.lean; } && lean Steps.lean 2>&1 | tail -3; s=${PIPESTATUS[0]}; echo lean-exit $s; exit $s"
+  },
+  {
+    "name": "system",
+    "cmd": "bun test system.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 2,
+    "timeout": 900
+  },
+  {
+    "name": "steplaw",
+    "cmd": "bun test steplaw.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "interp",
+    "cmd": "bun test interp.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 600
+  },
+  {
+    "name": "extract-rb",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/ruby/ruby-setup.sh && cd core && bun test extract-rb.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "lean-data-9",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=dataring,dataruns bash research/data/lean-data.sh 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400
+  },
+  {
+    "name": "native-observation-controls",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/jvm/jvm-setup.sh && bun test --timeout 180000 core/extract-step-native.test.ts core/extract-jvm-native.test.ts core/native-wire.test.ts core/jvm-observations.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 2,
+    "memory": 4096,
+    "timeout": 600
+  },
+  {
+    "name": "compile-11",
+    "cmd": "FUZZ_SEED=11 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "compile-44",
+    "cmd": "FUZZ_SEED=44 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "compile-55",
+    "cmd": "FUZZ_SEED=55 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "compile-66",
+    "cmd": "FUZZ_SEED=66 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "compile-77",
+    "cmd": "FUZZ_SEED=77 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "compile-88",
+    "cmd": "FUZZ_SEED=88 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "hw-check-sets",
+    "cmd": "PART=sets bun check-steps.ts 2>&1",
+    "cwd": "research/hw",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "lean-data-6",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=databridge,datainline,dataoccurs,datacases bash research/data/lean-data.sh 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400
+  },
+  {
+    "name": "compile-22",
+    "cmd": "FUZZ_SEED=22 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "compile-33",
+    "cmd": "FUZZ_SEED=33 FUZZ_SCALE=4 bun test compile.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "seqs",
+    "cmd": "bun test seqs.test.ts 2>&1 && cd .. && bun examples/scopes.ts 2>&1",
+    "cwd": "core",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "sets",
+    "cmd": "bun test sets.test.ts 2>&1 && cd .. && bun examples/sets.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "exists",
+    "cmd": "bun test exists.test.ts 2>&1 && cd .. && bun examples/exists.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "invoices",
+    "cmd": "bun test invoices.test.ts 2>&1 && cd .. && bun examples/invoices.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "lemmas",
+    "cmd": "bun test lemmas.test.ts 2>&1 && cd .. && bun examples/lemmas.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "lists",
+    "cmd": "bun test lists.test.ts 2>&1 && cd .. && bun examples/lists.ts 2>&1",
+    "cwd": "core",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "liveness",
+    "cmd": "bun test liveness.test.ts 2>&1 && cd .. && bun examples/liveness.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "steps",
+    "cmd": "bun examples/steps.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "lean-data-8",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; ONLY=dataintfirst,datainttwice,dataeuclid,dataevensum bash research/data/lean-data.sh 2>&1",
+    "cwd": ".",
+    "cpu": 4,
+    "memory": 8192,
+    "timeout": 2400
+  },
+  {
+    "name": "sat-tests",
+    "cmd": "bun test solver.test.ts 2>&1",
+    "cwd": "research/sat",
+    "cpu": 2
+  },
+  {
+    "name": "hw-check-more",
+    "cmd": "bun check-more.ts 2>&1",
+    "cwd": "research/hw",
+    "cpu": 2,
+    "timeout": 900
+  },
+  {
+    "name": "dsl",
+    "cmd": "bun test dsl.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "examples-operations",
+    "cmd": "DOMAIN=operations bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "datatypes",
+    "cmd": "bun test datatypes.test.ts 2>&1 && cd .. && bun examples/datatypes.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "synth-fns",
+    "cmd": "bun run.ts --cpu --small --only metered 2>&1 | tee /tmp/s.out; grep -q PROVEN /tmp/s.out",
+    "cwd": "research/synth",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "run-strengthen",
+    "cmd": "bun run-strengthen.ts 2>&1",
+    "cwd": "core"
+  },
+  {
+    "name": "runtime-11",
+    "cmd": "FUZZ_SEED=11 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "runtime-22",
+    "cmd": "FUZZ_SEED=22 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "runtime-33",
+    "cmd": "FUZZ_SEED=33 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "runtime-44",
+    "cmd": "FUZZ_SEED=44 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "runtime-55",
+    "cmd": "FUZZ_SEED=55 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "runtime-66",
+    "cmd": "FUZZ_SEED=66 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "runtime-77",
+    "cmd": "FUZZ_SEED=77 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "runtime-88",
+    "cmd": "FUZZ_SEED=88 FUZZ_SCALE=4 bun test runtime.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "examples-access",
+    "cmd": "DOMAIN=access bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-commerce",
+    "cmd": "DOMAIN=commerce bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-education",
+    "cmd": "DOMAIN=education bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-supply",
+    "cmd": "DOMAIN=supply bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "trees",
+    "cmd": "bun test trees.test.ts 2>&1 && cd .. && bun examples/trees.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "hypothesis",
+    "cmd": "bun test hypothesis.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 2,
+    "timeout": 600
+  },
+  {
+    "name": "rationals",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900,
+    "cmd": "bun test rationals.test.ts 2>&1 && cd .. && bun examples/rationals.ts 2>&1"
+  },
+  {
+    "name": "sums",
+    "cmd": "bun test sums.test.ts 2>&1 && cd .. && bun examples/sums.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "values-builders",
+    "cmd": "bun test values.test.ts builders.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "run-kernel",
+    "cmd": "bun run-kernel.ts 2>&1",
+    "cwd": "kernel"
+  },
+  {
+    "name": "probe-pugh",
+    "cmd": "bun probe-pugh.ts 2>&1",
+    "cwd": "kernel"
+  },
+  {
+    "name": "run-proofs",
+    "cmd": "bun run-proofs.ts 2>&1",
+    "cwd": "core"
+  },
+  {
+    "name": "check-cpu",
+    "cmd": "bun check-cpu.ts 2>&1",
+    "cwd": "research/search"
+  },
+  {
+    "name": "core-solver-test",
+    "cmd": "bun test solver.test.ts rand.test.ts 2>&1",
+    "cwd": "core"
+  },
+  {
+    "name": "examples-finance",
+    "cmd": "DOMAIN=finance bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-games",
+    "cmd": "DOMAIN=games bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-protocols",
+    "cmd": "DOMAIN=protocols bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-public",
+    "cmd": "DOMAIN=public bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "tamper-refusals",
+    "cmd": "bun test tamper.test.ts refusals.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 2,
+    "timeout": 900
+  },
+  {
+    "name": "compose",
+    "cmd": "bun test compose.test.ts 2>&1 && cd .. && bun examples/composition.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "arith",
+    "cmd": "bun test arith.test.ts 2>&1 && cd .. && bun examples/arith.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "cyclic",
+    "cmd": "bun test cyclic.test.ts 2>&1 && cd .. && bun examples/cyclic.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "examples-agents",
+    "cmd": "DOMAIN=agents bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-governance",
+    "cmd": "DOMAIN=governance bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-bookings",
+    "cmd": "DOMAIN=bookings bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-safety",
+    "cmd": "DOMAIN=safety bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-mobility",
+    "cmd": "DOMAIN=mobility bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "run-more",
+    "cmd": "bun run-more.ts 2>&1",
+    "cwd": "kernel"
+  },
+  {
+    "name": "run-progress",
+    "cmd": "bun run-progress.ts 2>&1",
+    "cwd": "kernel"
+  },
+  {
+    "name": "probe-products",
+    "cmd": "bun probe-products.ts 2>&1",
+    "cwd": "kernel"
+  },
+  {
+    "name": "fits",
+    "cmd": "bun test fits.test.ts 2>&1",
+    "cwd": "research/search",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "hw-check-cpu",
+    "cmd": "bun check-cpu.ts 2>&1",
+    "cwd": "research/hw",
+    "cpu": 2,
+    "timeout": 900
+  },
+  {
+    "name": "readme",
+    "cmd": "bun examples/readme.ts && bun examples/budget.ts",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 600
+  },
+  {
+    "name": "functions",
+    "cmd": "bun test functions.test.ts 2>&1 && cd .. && bun examples/functions.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "folds",
+    "cmd": "bun test folds.test.ts 2>&1 && cd .. && bun examples/folds.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "keyterms",
+    "cmd": "bun test keyterms.test.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "sizes",
+    "cmd": "bun test sizes.test.ts 2>&1 && cd .. && bun examples/sizes.ts 2>&1",
+    "cwd": "core",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "kinduction",
+    "cmd": "bun examples/kinduction.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "gdp",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && cd core && bun test gdp.test.ts 2>&1 && cd .. && bun examples/gdp.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "protocol-refusal-contract",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && bun test core/protocol-refusal.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "memory": 8192,
+    "timeout": 180
+  },
+  {
+    "name": "native-observation-context",
+    "cmd": "bun install --frozen-lockfile >/dev/null 2>&1 && . research/langs/ruby/ruby-setup.sh && export ERL_FLAGS='+S 2:2' && . research/langs/elixir/elixir-setup.sh && bun test --timeout 40000 core/native-observation-context.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 2,
+    "memory": 4096,
+    "timeout": 900
+  },
+  {
+    "name": "surface-lowering",
+    "cmd": "export PATH=$PWD/scripts/lean-gate:$PATH; bun install --frozen-lockfile >/dev/null 2>&1 && bun test research/security/surface-lowering.test.ts research/security/ordered-source-refusal.test.ts core/native-wire.test.ts lean-kernel/source-translation.test.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 900
+  },
+  {
+    "name": "examples-health",
+    "cmd": "DOMAIN=health bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-energy",
+    "cmd": "DOMAIN=energy bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-network",
+    "cmd": "DOMAIN=network bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-cloud",
+    "cmd": "DOMAIN=cloud bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-ads",
+    "cmd": "DOMAIN=ads bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-insurance",
+    "cmd": "DOMAIN=insurance bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "examples-media",
+    "cmd": "DOMAIN=media bun test examples.test.ts 2>&1",
+    "cwd": "examples",
+    "cpu": 2,
+    "timeout": 1800
+  },
+  {
+    "name": "interchange",
+    "cmd": "bun test interchange.test.ts 2>&1",
+    "cwd": "interchange",
+    "cpu": 2,
+    "timeout": 900
+  },
+  {
+    "name": "count",
+    "cmd": "bun test count.test.ts 2>&1",
+    "cwd": "kernel",
+    "cpu": 1,
+    "timeout": 600
+  },
+  {
+    "name": "nonlinear",
+    "cmd": "bun research/frontier/nonlinear.ts 2>&1",
+    "cwd": ".",
+    "cpu": 1,
+    "timeout": 900
   }
-},
-{
-  "name": "python-litellm-regression",
-  "cmd": "bash scripts/release-ci/python-litellm-regression.sh",
-  "cwd": ".",
-  "cpu": 2,
-  "memory": 8192,
-  "timeout": 1200,
-  "required_agent_capabilities": {
-    "output_files_protocol": 1,
-    "result_files_protocol": 1
-  }
-}
 ]

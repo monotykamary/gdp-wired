@@ -21,6 +21,7 @@
 // output. SUPERCOMPUTER is the installed supercomputer (the folder holding its src/).
 
 import {spawnSync} from 'node:child_process'
+import {createHash} from 'node:crypto'
 import {closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {delimiter, isAbsolute, join, resolve} from 'node:path'
@@ -142,12 +143,25 @@ export function box(name: string): number {
     code: 125, signal: null, seconds: 0, installed: false,
   }
   const finish = () => writeFileSync(join(gate, 'RESULT.json'), JSON.stringify(result, null, 1) + '\n')
-  // The pinned dependencies, at the tree's root, before the job (its command may install again)
-  const installLog = openSync(join(gate, 'dependency-install.log'), 'wx')
-  try {
-    const install = spawnSync('bun', ['install', '--frozen-lockfile'], {cwd: ROOT, env: process.env, stdio: ['ignore', installLog, installLog], timeout: INSTALL_SECONDS * 1000})
-    result.installed = install.status === 0 && !install.signal && !install.error
-  } finally { closeSync(installLog) }
+  // The pinned dependencies, at the tree's root, before the job (its command may install again).
+  // Reused warm boxes whose node_modules already match bun.lock's SHA-256 skip redundant reinstalls.
+  const lockPath = join(ROOT, 'bun.lock')
+  const stampPath = join(ROOT, 'node_modules', '.gdp-lock.sha256')
+  const lockHash = existsSync(lockPath) ? createHash('sha256').update(readFileSync(lockPath)).digest('hex') : ''
+  const warmMatch = Boolean(lockHash && existsSync(stampPath) && readFileSync(stampPath, 'utf8').trim() === lockHash)
+  if (warmMatch) {
+    writeFileSync(join(gate, 'dependency-install.log'), `skipped: warm node_modules matches bun.lock (${lockHash})\n`, {flag: 'wx'})
+    result.installed = true
+  } else {
+    const installLog = openSync(join(gate, 'dependency-install.log'), 'wx')
+    try {
+      const install = spawnSync('bun', ['install', '--frozen-lockfile'], {cwd: ROOT, env: process.env, stdio: ['ignore', installLog, installLog], timeout: INSTALL_SECONDS * 1000})
+      result.installed = install.status === 0 && !install.signal && !install.error
+    } finally { closeSync(installLog) }
+    if (result.installed && lockHash && existsSync(join(ROOT, 'node_modules'))) {
+      try { writeFileSync(stampPath, `${lockHash}\n`) } catch { /* ignore stamp write error */ }
+    }
+  }
   if (!result.installed) {
     console.error(`${name}: the pinned dependencies did not install (.gate/dependency-install.log)`)
     finish()

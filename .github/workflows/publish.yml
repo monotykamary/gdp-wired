@@ -151,7 +151,7 @@ jobs:
           INSTABOX_NO_UPDATE_CHECK: '1'
         run: |
           set +e
-          supercomputer run --jobs "$RUNNER_TEMP/suite.jobs.json" --out "$RUNNER_TEMP/suite" --strict-once --max-boxes 48 --poll 15s
+          supercomputer run --jobs "$RUNNER_TEMP/suite.jobs.json" --out "$RUNNER_TEMP/suite" --strict-once --max-boxes 96 --poll 5s
           echo "supercomputer exited $? (3: some job failed or was lost; the verdict below decides)"
 
       - name: Every box of this run deleted (cancelled or not)
@@ -162,7 +162,7 @@ jobs:
         run: |
           owner=$(supercomputer status | sed -n 's/^client \([0-9a-f]*\):.*/\1/p')
           [ -n "$owner" ] || { echo "no client id"; exit 1; }
-          for id in $(instabox ls --meta "sc_owner=$owner" --json | jq -r '.[].id'); do instabox rm --yes "$id" >/dev/null && echo "deleted $id"; done
+          instabox ls --meta "sc_owner=$owner" --json | jq -r '.[].id' | xargs -r -P 16 -I{} sh -c 'instabox rm --yes "$1" >/dev/null && echo "deleted $1"' _ {}
 
       - name: The verdict over every suite job
         run: bun scripts/release-ci/full-suite.ts verdict "$RUNNER_TEMP/suite" "${{ steps.tools.outputs.home }}" "${{ steps.tree.outputs.hash }}"
