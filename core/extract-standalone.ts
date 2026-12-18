@@ -91,6 +91,14 @@ export function standaloneClosure(s: Setup, entry: ts.FunctionLikeDeclaration): 
       expression(e.expression, locals); return
     }
     if (ts.isCallExpression(e)) {
+      const callee = e.expression
+      if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === 'Math'
+          && ['min', 'max'].includes(callee.name.text) && !callee.questionDotToken && !e.questionDotToken && e.arguments.length === 2) {
+        const decl = symbol(callee.expression).valueDeclaration
+        if (!decl || !decl.getSourceFile().isDeclarationFile || !decl.getSourceFile().hasNoDefaultLib || decl.getSourceFile() === s.sf) refuse(e, 'standalone: shadowed Math')
+        for (const arg of e.arguments) expression(arg, locals)
+        return
+      }
       if (e.questionDotToken || !ts.isIdentifier(e.expression)) refuse(e, 'standalone: only direct closed helper calls are supported')
       const b = bindings.get(symbol(e.expression as ts.Identifier)), fn = b && functionOf(b)
       if (!fn || locals.has(symbol(e.expression as ts.Identifier))) refuse(e, 'standalone: call is not a closed helper')

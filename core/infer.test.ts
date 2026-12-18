@@ -92,3 +92,11 @@ test('a false law is answered with the run that breaks it; a law proven alone ne
   const r = pool(), alone = r.law('in use <= size', ({inUse, size}) => inUse.atMost(size)), w = inferLaws(r, [alone], [], {wall: Infinity})
   expect(w).toMatchObject({proven: true, checked: true, found: [], stats: {stopped: false}})
 })
+
+test('four-term conservation also works without affine joins', () => {
+  const r = accounts(), law = accountsLaw(r)
+  const v = inferLaws(r, [law], [], {join: 0, work: 60_000})
+  expect(v).toMatchObject({proven: true, checked: true})
+  expect(v.found.map(f => f.text)).toContain('a + b + c <= total')
+  expect(proveRule(r, [law, ...v.found.map(f => f.law)], {search: false})).toMatchObject({proven: true, checked: true})
+}, 120_000)

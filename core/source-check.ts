@@ -124,3 +124,22 @@ export function nativeSnapshot(value: unknown, seen = new Map<object, unknown>()
   }
   return out
 }
+
+// Only reachable native executions are journaled. Drawn states and symbolic
+// witnesses cannot justify emitting a regression test. Keep observations private.
+export function shortestNativeFailure(rule: object, law: object, standalone: boolean): NativeObservation[] | undefined {
+  const source = sources.get(rule), bound = nativeLaws.get(law), journal = source?.journal
+  if (!bound || bound.rule !== source?.root || !journal?.complete || journal.reason) return
+  let prefix: NativeObservation[] = [], best: NativeObservation[] | undefined
+  for (const observation of journal.observations) {
+    if (!observation.method || standalone) prefix = []
+    if (!observation.method) continue
+    prefix.push(observation)
+    if (best && prefix.length >= best.length || bound.method && observation.method !== bound.method) continue
+    try {
+      if (!bound.evaluate(observation)) best = prefix.slice()
+    } catch { return }
+    if (best?.length === 1) break
+  }
+  return best
+}

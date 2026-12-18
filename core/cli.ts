@@ -13,6 +13,7 @@
 import type {Extraction, Name} from './extract.ts'
 import {cleanupCSafetySnapshots} from './c/reader.ts'
 import type {CSafetyResult} from './c/safety.ts'
+import {emitRegression} from './regression-test.ts'
 import {fiberRun} from './fiber-run.ts'
 import {type SecurityCandidate, securityTemplates} from './security.ts'
 import {type Verdict, proveLeadsTo as rawLeadsTo, proveRule as rawRule, proveSteps as rawSteps} from './dsl.ts'
@@ -47,8 +48,8 @@ const VERDICT = {proven: 'green', broken: 'red', unknown: 'yellow', 'not read': 
 
 // --- the options ---------------------------------------------------------------------------------------------------------
 export type Opts = {entry?: string, mode?: 'standalone', methods?: string[], failures?: 'refuse' | 'kept', onError?: 'refuse' | 'discard', json?: boolean, ms: number, work?: number, watchdogMs?: number, propose: boolean, root?: string,
-  python?: string, clock?: string, cert?: string, [k: string]: unknown}
-const CLI_BOOL_FLAGS = new Set(['--json', '--no-propose', '--security', '--safety', '--require-review', '--strict'])
+  emitTest?: boolean, python?: string, clock?: string, cert?: string, [k: string]: unknown}
+const CLI_BOOL_FLAGS = new Set(['--json', '--emit-test', '--no-propose', '--security', '--safety', '--require-review', '--strict'])
 function args(argv: string[]): {cmd: string, targets: string[], o: Partial<Opts>} {
   const {positionals, flags} = parseCliFlags(argv, CLI_BOOL_FLAGS, true)
   const o: Partial<Opts> = {propose: true}
@@ -227,7 +228,7 @@ const merge = (a: Record<string, unknown>, b: Record<string, unknown>): Record<s
 }
 
 // --- one target: its rules, their laws -------------------------------------------------------------------------------------
-type LawOut = SearchTerminationFields & Omit<TranslationFields, 'translationWitness'> & {translationWitness?: unknown, name: string, expr: string, where?: string, kind?: 'law' | 'step' | 'two runs' | 'leads to', from?: 'any', verdict: 'proven' | 'broken' | 'unknown' | 'not read', run?: string[], fairRing?: Verdict['fairRing'], acceleratedRun?: Verdict['acceleratedRun'], replayed?: string, why?: string, assumes?: string[], found?: string[], cites?: string[], cert?: string, ms: number}
+export type LawOut = SearchTerminationFields & Omit<TranslationFields, 'translationWitness'> & {scope?: 'reachable' | 'any' | 'decision', regression?: string, testSkipped?: string, translationWitness?: unknown, name: string, expr: string, where?: string, kind?: 'law' | 'step' | 'two runs' | 'leads to', from?: 'any', verdict: 'proven' | 'broken' | 'unknown' | 'not read', run?: string[], fairRing?: Verdict['fairRing'], acceleratedRun?: Verdict['acceleratedRun'], replayed?: string, why?: string, assumes?: string[], found?: string[], cites?: string[], cert?: string, ms: number}
 const translationOf = (v: Verdict): Pick<LawOut, 'translation' | 'translationChecks' | 'translationWitness' | 'kernelProven'> => ({
   ...(v.translation ? {translation: v.translation} : {}), ...(v.translationChecks !== undefined ? {translationChecks: v.translationChecks} : {}),
   ...(v.kernelProven !== undefined ? {kernelProven: v.kernelProven} : {}),
@@ -407,7 +408,16 @@ function* rulesOf0(t: Target, o: Opts, laws: Scoped[]): Pipeline<ReadRule[]> {
   const optsFor = (entry?: string) => ({...merge(merge({...shared, keep}, (entry && cfg.rules[entry]) || {}), flags), ...(safetyTag ? {safety: true} : {})})
   const one = function* (entry?: string): Pipeline<ReadRule> {
     if (safetyTag && safetyDisabledBy(cfg, entry)) return {entry, x: safetyOverrideRefusal(t)}
-    const x = yield {target: t, options: {...optsFor(entry), ...(entry ? {entry} : {})}}
+    const options = {...optsFor(entry), ...(entry ? {entry} : {})}
+    let x = yield {target: t, options}
+    // Keep the existing reducer interpretation whenever it works. Only try
+    // closed functions that own a stated law and have no initial state.
+    if (t.lang === 'ts' && entry && !given && !('mode' in options) && !('shape' in options) &&
+        !x.ok && x.refusals.some(r => r.what.startsWith('no initial state:')) &&
+        laws.some(l => l.owner?.name === entry && ['function', 'var'].includes(l.owner.kind))) {
+      const decision = yield {target: t, options: {...options, mode: 'standalone'}}
+      if (decision.ok) x = decision
+    }
     const found = x.model?.name ?? (x as Extraction & {entry?: string}).entry
     if (!entry && found && safetyTag && safetyDisabledBy(cfg, found)) return {entry: found, x: safetyOverrideRefusal(t)}
     return !entry && found && cfg.rules[found] ? {entry: found, x: yield {target: t, options: {...optsFor(found), entry: found}}} : {entry, x}
@@ -880,6 +890,15 @@ function* checkPipeline(t: Target, o: Opts): Pipeline<RuleOut[]> {
       outsOf[i] = twice(l).length > 1 ? {name: l.name, expr: l.expr, where: l.where, verdict: 'not read' as const, why: `a law of this name is stated twice (${twice(l).join(', ')}): a law is known by its name`, ms: 0}
         : sys ? proveInEnv(x, l, o.ms, proven as Law[], {...ctx, sys, entry: name}) : prove(x, l, o.ms, proven, {...ctx, entry: name, ...(from ? {from, inductive, together: stated.filter(m => twice(m).length === 1 && kindOf(m) === 'law' && inductive!.has(m.name))} : siblings ? {siblings} : {})})
     }
+    for (const [i, result] of outsOf.entries()) {
+      if (result.verdict === 'proven') result.scope = x.model?.standalone ? 'decision' : result.from ?? 'reachable'
+      if (!o.emitTest || result.verdict !== 'broken') continue
+      if (t.lang === 'ts' && !sys && result.run && !isTwoRuns(result.expr) && !isLeadsTo(result.expr)) {
+        const built = buildLaw(x, stated[i]!, ctx)
+        result.regression = emitRegression(t.at, x, built.law, result.name, result.expr)
+      }
+      if (!result.regression) result.testSkipped = 'no supported native failing trace for this law'
+    }
     r.laws = outsOf
     r.assumptions = ruleOutAssumptions(r, {machine: x.rule?.machine, ...(from ? {from} : {})})
     if (o.security) {
@@ -1248,7 +1267,7 @@ function printRule(r: RuleOut, o: Opts) {
   } else {
     if (r.checked) out(`  ${paint('dim', r.checked)}`)
     if (r.env) { out('  in its environment (every call at once; the laws below are about these runs):'); for (const e of r.env) out(`    ${e}`) }
-    const inferred = r.notes.filter(n => /inferred|tagged|left out|answered|injected|the entry/.test(n))
+    const inferred = r.notes.filter(n => /inferred|tagged|left out|answered|injected|the entry|standalone scalar/.test(n))
     for (const n of inferred.slice(0, 12)) out(`  ${n}`)
     out(`  ${paint('dim', 'names (the code\'s, then the rule\'s):')}`)
     const w = Math.min(36, Math.max(...r.names.map(n => label(n).length), 8))
@@ -1257,6 +1276,10 @@ function printRule(r: RuleOut, o: Opts) {
   for (const n of safetyWarnings) out(`  ${paint('yellow', 'warning:')} ${n}`)
   const law = (l: LawOut, proposed: boolean) => {
     out(`    ${paint(VERDICT[l.verdict], l.verdict)}${' '.repeat(Math.max(0, 9 - l.verdict.length))}${l.name}${l.from ? ' (from any state)' : ''}${proposed ? '' : `  ${paint('dim', `(${l.where})`)}`}`)
+    if (l.scope) out(`             kernel checked · ${l.scope === 'decision' ? 'all modeled inputs' : l.scope === 'any' ? 'all states allowed by the laws' : 'reachable states'} · ${l.ms} ms`)
+    if (l.translation) out(`             source translation: ${l.translation}${l.translationChecks === undefined ? '' : ' (' + l.translationChecks + ' native law checks)'}`)
+    if (l.regression) out(`             regression test: ${l.regression}`)
+    if (l.testSkipped) out(`             test skipped: ${l.testSkipped}`)
     if (!proposed && l.verdict !== 'proven') out(`             ${l.expr}`)
     for (const c of l.cites ?? []) out(`             cites: ${c}`)
     if (l.cert) out(`             ${paint('dim', `certificate: ${l.cert}`)}`)
@@ -1328,7 +1351,7 @@ function printRule(r: RuleOut, o: Opts) {
 }
 const label = (n: Name) => (n.role === 'answer' ? `${n.code.split('.').pop()}(...)` : n.role === 'input' && n.method ? `${n.method}(${n.code})` : n.role === 'result' && n.method ? `${n.method}() result` : n.code)
 
-const USAGE = `gdp-wired check <file|dir>... [--entry X] [--mode standalone] [--methods a,b] [--failures kept] [--on-error discard] [--json] [--ms 10000 | --work UNITS] [--watchdog-ms MS] [--no-propose] [--clock s|ms] [--cert <dir>] [--from any] [--require-review] [--security]
+const USAGE = `gdp-wired check <file|dir>... [--entry X] [--mode standalone] [--methods a,b] [--failures kept] [--on-error discard] [--json] [--ms 10000 | --work UNITS] [--watchdog-ms MS] [--no-propose] [--emit-test] [--clock s|ms] [--cert <dir>] [--from any] [--require-review] [--security]
 gdp-wired conform <file> --trace <run.jsonl> [--entry X] [--params '{"..."}'] [--strict] [--json]
 gdp-wired emit <module>#<export> [--out <file.ts>] [--check] [--verify] [--laws <export>] [--step-laws <export>] [--name <ident>] [--from any] [--ms 10000] [--json]
 gdp-wired lift <capsule> <source.json> [--out DIR] [--emit-only] [--sha256 HASH] [--json]
@@ -1340,6 +1363,7 @@ against the code by running both, proves the laws stated in the code (\`# gdp: l
 @GdpLaw("<name>: <expr>")) and proposes others. Laws about two runs: \`<secret> never reaches <fields>\`, \`isolated by <argument>\`,
 \`agrees with <Class>\`; a duration over the clock: \`now - t < 30 days\`, \`now - t <= 10 business days\` (the calendar: [calendar] in gdp.toml);
 the clause a law answers: \`gdp: cite <law name>: <clause>\` (drafted from the clause's text by \`draft\`, marked unreviewed until a person signs it);
+--emit-test writes native TypeScript regressions beside the source for supported broken comparisons.
 --cert <dir> writes each proven law's certificate (its meta the citations); --from any (or from = "any" in gdp.toml, for every
 rule or one) proves every law from every state the laws allow, for code that steps the rule from states it is handed. Exit code: 1 when a stated law is broken, 2 when
 one couldn't be checked.

@@ -1072,6 +1072,11 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
   pick(2, choose(2, P) * 4 * mags.length ** 2 <= maxCandidates / 4 ? mags : [1], terms, scalarOk, false)
   if (choose(3, P) * 8 * mags.length ** 3 <= maxCandidates / 2) pick(3, mags, terms, scalarOk, false)
   else if (choose(3, P) * 8 <= maxCandidates / 2) pick(3, [1], terms, scalarOk, false)
+  // Small ledgers often split one quantity across three buckets. Include
+  // four-term unit directions even with the affine join disabled. Cap the
+  // added search independently and leave room for the existing map forms.
+  if (!cellAtoms.length && P >= 4 && choose(4, P) * 16 <= Math.min(1024, maxCandidates - shapes.length))
+    pick(4, [1], terms, scalarOk, false)
   // (a map at a composed key and a map at a plain one read at one key are of two sorts: Leader[k] against
   // VoteRequestMsg[k], a pair relation's raw key, is no law of the rule's)
   const pairMaps = new Set(pairingOf(m)?.n ? keySorts(m, laws, pairingOf(m)).composedMaps : []), pairOf = (i: number) => pairMaps.has(atoms[i]!.parts[0]![0])

@@ -160,7 +160,7 @@ test('TLA+ / Everystate integration: public subpath, declarations and zero every
   const mod = await import(built ? `${pkg.name}/tla` : `${root}core/tla.ts`) as Record<string, unknown>
   for (const fn of [
     'toTla', 'traceToObservations', 'traceToJsonl', 'encodePartialObservation',
-    'checkWithEverystate', 'conformWithEverystate', 'conformLogWithEverystate', 'createTraceRecorder',
+    'checkWithEverystate', 'checkWithTlaTs', 'conformWithEverystate', 'conformLogWithEverystate', 'createTraceRecorder',
     'replayEverystateTrace', 'falsifyWithEverystate', 'falsifyMachineWithEverystate',
     'findLassoWithEverystate', 'findLoopLassoWithEverystate',
     'sampleStatesWithEverystate', 'vetCandidatesWithEverystate',

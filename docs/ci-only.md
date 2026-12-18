@@ -25,6 +25,34 @@ Use `--entry` to choose the function and `--mode standalone` to select the pure-
 
 Early-return decisions over booleans and string-literal unions, comparisons of comparisons, and string-union or nullable scalar results are useful cases for this path. Unsupported effects and code outside the closed function boundary are refused rather than ignored. Put one function's laws immediately above that function. Multi-step protocol models describe flows and remain separate tests: proving an individual decision does not prove that its callers enforce the right order.
 
+### Checking a file and reproducing a failure
+
+For [billing.ts](../examples/billing.ts), run `npx gdp-wired-cli check examples/billing.ts`.
+When the default reducer reader finds no initial state, the CLI automatically tries the closed
+standalone reader for an exported function with its own law. An explicit entry or shape keeps
+its existing interpretation. With `--entry charge`, also supply `--mode standalone`.
+Direct two-argument calls to the built-in `Math.min` and `Math.max` are supported.
+A local binding named `Math` cannot stand in for these built-ins.
+
+For proven stated laws, JSON `scope` distinguishes `decision` (all modeled inputs), `reachable`
+(states from initialization) and `any` (states allowed by the laws). The existing verdicts and exit
+codes are unchanged. `translationChecks` counts native law evaluations when available.
+For the library API, `explainVerdict(proveRule(r, laws))` summarizes the kernel result, discovered
+laws, reachability assumptions and translation evidence. A failed induction step with a witness
+alone remains unknown. The full verdict retains the proof trees or counterexample when available.
+
+Use `--emit-test` to save a regression for a broken scalar comparison such as `result <= limit`
+or `count <= 2`. It uses the shortest failing prefix observed during native replay, which may
+differ from the model trace. Supported targets are named TypeScript exports declared with
+`export function`, `export const`, or `export class` with no constructor parameters. Calls
+need scalar arguments. A class test constructs the subject and replays the sequence of calls.
+Tests use `node:test` and can run under Bun or a Node version that loads the source TypeScript.
+Review generated tests before committing them because they contain concrete argument values.
+
+A model-only failure or unsupported comparison yields a skip reason. Existing files are protected
+by exclusive creation. Move the earlier test before regenerating it. JSON includes `regression`
+or `testSkipped` when generation was requested for a broken law.
+
 ### Source-law validation is mandatory for a source proof
 
 A kernel proof establishes the translated model's law. Before a source law is reported as proven, its original

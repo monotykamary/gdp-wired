@@ -1,0 +1,36 @@
+{"id":"counter10","backend":"proof","status":"proven","ms":60,"maxRSSKiB":60500,"helperAnnotations":0,"bounds":null,"kernel":true,"discovered":[],"wallMs":144}
+{"id":"counter10","backend":"everystate","status":"exhaustive","ms":55,"maxRSSKiB":82984,"helperAnnotations":0,"bounds":{},"states":10,"wallMs":124}
+{"id":"counter10","backend":"tla","status":"exhaustive","ms":123,"maxRSSKiB":69868,"helperAnnotations":0,"bounds":{},"states":10,"wallMs":198}
+{"id":"counter1T","backend":"proof","status":"proven","ms":42,"maxRSSKiB":60916,"helperAnnotations":0,"bounds":null,"kernel":true,"discovered":[],"wallMs":119}
+{"id":"counter1T","backend":"everystate","status":"skipped-state-budget"}
+{"id":"counter1T","backend":"tla","status":"skipped-state-budget"}
+{"id":"budget","backend":"proof","status":"proven","ms":51,"maxRSSKiB":63752,"helperAnnotations":0,"bounds":null,"kernel":true,"discovered":[],"wallMs":119}
+{"id":"budget","backend":"everystate","status":"exhaustive","ms":46,"maxRSSKiB":82376,"helperAnnotations":0,"bounds":{"params":{"b":5,"m":10},"inputs":{"c":20}},"states":15,"wallMs":116}
+{"id":"budget","backend":"tla","status":"exhaustive","ms":101,"maxRSSKiB":71828,"helperAnnotations":0,"bounds":{"params":{"b":5,"m":10},"inputs":{"c":20}},"states":15,"wallMs":176}
+{"id":"miss","backend":"proof","status":"refuted","ms":5,"maxRSSKiB":46140,"helperAnnotations":0,"bounds":null,"kernel":false,"discovered":[],"wallMs":72}
+{"id":"miss","backend":"everystate","status":"exhaustive","ms":43,"maxRSSKiB":82872,"helperAnnotations":0,"bounds":{"params":{"b":5,"m":10},"inputs":{"c":3}},"states":8,"wallMs":118}
+{"id":"miss","backend":"tla","status":"exhaustive","ms":93,"maxRSSKiB":71016,"helperAnnotations":0,"bounds":{"params":{"b":5,"m":10},"inputs":{"c":3}},"states":8,"wallMs":166}
+{"id":"uncapped","backend":"proof","status":"refuted","ms":5,"maxRSSKiB":46396,"helperAnnotations":0,"bounds":null,"kernel":false,"discovered":[],"wallMs":81}
+{"id":"uncapped","backend":"everystate","status":"refuted","ms":26,"maxRSSKiB":82900,"helperAnnotations":0,"bounds":{"params":{"b":5,"m":10},"inputs":{"c":20}},"states":17,"wallMs":96}
+{"id":"uncapped","backend":"tla","status":"refuted","ms":96,"maxRSSKiB":72176,"helperAnnotations":0,"bounds":{"params":{"b":5,"m":10},"inputs":{"c":20}},"states":17,"wallMs":172}
+{"id":"queue","backend":"proof","status":"proven","ms":47,"maxRSSKiB":64124,"helperAnnotations":0,"bounds":null,"kernel":true,"discovered":[],"wallMs":120}
+{"id":"queue","backend":"everystate","status":"exhaustive","ms":33,"maxRSSKiB":83796,"helperAnnotations":0,"bounds":{},"states":9,"wallMs":111}
+{"id":"queue","backend":"tla","status":"exhaustive","ms":84,"maxRSSKiB":70928,"helperAnnotations":0,"bounds":{},"states":9,"wallMs":153}
+{"id":"mutex","backend":"proof","status":"proven","ms":70,"maxRSSKiB":70736,"helperAnnotations":0,"bounds":null,"kernel":true,"discovered":[],"wallMs":142}
+{"id":"mutex","backend":"everystate","status":"exhaustive","ms":26,"maxRSSKiB":85600,"helperAnnotations":0,"bounds":{},"states":3,"wallMs":95}
+{"id":"mutex","backend":"tla","status":"exhaustive","ms":89,"maxRSSKiB":70792,"helperAnnotations":0,"bounds":{},"states":3,"wallMs":160}
+{"id":"mutexBroken","backend":"proof","status":"refuted","ms":7,"maxRSSKiB":46532,"helperAnnotations":0,"bounds":null,"kernel":false,"discovered":[],"wallMs":84}
+{"id":"mutexBroken","backend":"everystate","status":"refuted","ms":35,"maxRSSKiB":83960,"helperAnnotations":0,"bounds":{},"states":4,"wallMs":102}
+{"id":"mutexBroken","backend":"tla","status":"refuted","ms":91,"maxRSSKiB":71816,"helperAnnotations":0,"bounds":{},"states":4,"wallMs":161}
+{"id":"ring","backend":"proof","status":"proven","ms":81,"maxRSSKiB":74972,"helperAnnotations":0,"bounds":null,"kernel":true,"discovered":[],"wallMs":149}
+{"id":"ring","backend":"everystate","status":"exhaustive","ms":24,"maxRSSKiB":83908,"helperAnnotations":0,"bounds":{},"states":3,"wallMs":90}
+{"id":"ring","backend":"tla","status":"exhaustive","ms":90,"maxRSSKiB":72876,"helperAnnotations":0,"bounds":{},"states":3,"wallMs":156}
+{"id":"ledger","backend":"proof","status":"proven","ms":1540,"maxRSSKiB":189140,"helperAnnotations":0,"bounds":null,"kernel":true,"discovered":["a + b + c <= total"],"wallMs":1614}
+{"id":"ledger","backend":"everystate","status":"exhaustive","ms":26,"maxRSSKiB":85200,"helperAnnotations":0,"bounds":{"stateConstraint":"total <= 6"},"states":84,"wallMs":93}
+{"id":"ledger","backend":"tla","status":"exhaustive","ms":98,"maxRSSKiB":91680,"helperAnnotations":0,"bounds":{"stateConstraint":"total <= 6"},"states":84,"wallMs":165}
+{"id":"pipeline","backend":"proof","status":"proven","ms":186,"maxRSSKiB":91328,"helperAnnotations":0,"bounds":null,"kernel":true,"discovered":[],"inductionDepth":4,"wallMs":257}
+{"id":"pipeline","backend":"everystate","status":"exhaustive","ms":24,"maxRSSKiB":84040,"helperAnnotations":0,"bounds":{"inputs":{"n":4}},"states":256,"wallMs":92}
+{"id":"pipeline","backend":"tla","status":"exhaustive","ms":86,"maxRSSKiB":72764,"helperAnnotations":0,"bounds":{"inputs":{"n":4}},"states":256,"wallMs":157}
+{"id":"largeInput","backend":"proof","status":"refuted","ms":66,"maxRSSKiB":85104,"helperAnnotations":0,"bounds":null,"kernel":false,"discovered":[],"wallMs":140}
+{"id":"largeInput","backend":"everystate","status":"refuted","ms":21,"maxRSSKiB":82348,"helperAnnotations":0,"bounds":{"inputs":{"n":[0,1,1000000]}},"states":2,"wallMs":87}
+{"id":"largeInput","backend":"tla","status":"refuted","ms":90,"maxRSSKiB":70704,"helperAnnotations":0,"bounds":{"inputs":{"n":[0,1,1000000]}},"states":2,"wallMs":157}

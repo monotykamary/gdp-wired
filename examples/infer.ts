@@ -5,7 +5,7 @@
 //   - a token bucket: what is spent stays within 10 and 3 a tick, which needs tokens + spent <= 3·ticks + 10
 //   - a lease: a lease another client holds has ended, which needs every lease to end by `until` (a law about every key)
 //   - three accounts and moves between them: one account holds at most the total paid in, which needs a + b + c <=
-//     total, a form over four values (the join's hull finds it; the forms of three values don't hold it)
+//     total, a form over four values (found by the affine join or by four-term candidates)
 //   - the pool with a release nobody checks: the law is false, and the search answers with the run that breaks it
 import {type Law} from '../core/machine.ts'
 import {forall, nat, oneOf, rule, when} from '../core/dsl.ts'

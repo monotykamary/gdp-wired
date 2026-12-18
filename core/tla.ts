@@ -2306,6 +2306,15 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     )
   }
 
+  // TLA+ forbids shadowing module constants and variables even inside
+  // operator definitions. Rename only binders in our fixed helper templates.
+  const locals = new Map<string, string>()
+  for (const [i, def] of helperDefs.entries()) {
+    helperDefs[i] = def.replace(/\b[abfkdzstSx]\b/g, id => {
+      if (!locals.has(id)) locals.set(id, namer.fresh(id))
+      return locals.get(id)!
+    })
+  }
   const extendsMods = ['Naturals', ...(used.finiteSets ? ['FiniteSets'] : []), ...(opts.printState ? ['TLC'] : [])]
   const viewVars = [...stateVars, ...monitorVars]
   const lines: string[] = [
@@ -3370,4 +3379,16 @@ export function vetCandidatesWithEverystate(
     kept = kept.filter((_, i) => i !== idx)
   }
   return {kept, dropped}
+}
+
+// Inject the optional 'tla' package's check function. Keep the full backend
+// result (including failure, trace and queue) separate from proof verdicts.
+export async function checkWithTlaTs<R extends {status: string, queuedStates: number}>(
+  target: TlaTarget,
+  check: (options: {source: string, config: string, onPrint: (line: string) => void}) => Promise<R>,
+  opts: ToTlaOptions = {},
+) {
+  const emitted = toTla(target, opts)
+  const result = await check({source: emitted.tla, config: emitted.cfg, onPrint: () => {}})
+  return {emitted, result, exhaustive: result.status === 'success' && result.queuedStates === 0}
 }

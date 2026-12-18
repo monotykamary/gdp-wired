@@ -3436,6 +3436,19 @@ export const loop = (name: string): LoopRule => new LoopRule({name, params: [], 
 export type {SearchTermination, SearchContext, SearchTerminationFields} from './search-termination.ts'
 export type Verdict = TranslationFields & import('./search-termination.ts').SearchTerminationFields & {proven: boolean, checked: boolean, stuck?: string, goal?: string, witness?: Record<string, number>, bigWitness?: Record<string, bigint>, why?: string, trees?: Record<string, Tree>, bigTrees?: Record<string, BigTree>, run?: {params: Record<string, number>, trace: Record<string, unknown>[]}, found?: Found, witnesses?: Record<string, string>, k?: number, assumes?: Assumes, rank?: E | E[], levels?: number[], fairRing?: Ring, acceleratedRun?: AcceleratedRun}
 export type Assumes = {states: 'reachable', laws: string[]}
+
+/** Summarize a rule verdict without treating a failed induction step as a
+ * reachable bug, or exhaustive source replay as a successful proof. */
+export function explainVerdict(v: Verdict) {
+  const status = v.translation === 'unchecked' || v.translation === 'error' ? 'unknown'
+    : v.proven && v.checked ? 'proven' : v.run ? 'refuted' : 'unknown'
+  return {
+    status, kernelProven: v.kernelProven ?? (v.proven && v.checked),
+    translation: v.translation, translationChecks: v.translationChecks,
+    assumes: v.assumes, discovered: v.found?.laws?.map(f => f.text) ?? [],
+    reason: v.why ?? v.stuck,
+  } as const
+}
 // `facts`: lemmas about the rule's functions (those known by their facts) proven from those facts by a cyclic proof
 // (core/cycles.ts), the laws proven with them; `rank`: a loop's rank, found from its runs (`proveLoop` with none).
 export type Found = {laws?: {law: Law, text: string, source?: string}[], lemmas?: Record<string, {lemmas?: string[], between?: string[]}>, facts?: string[], rank?: string}

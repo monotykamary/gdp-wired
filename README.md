@@ -9,28 +9,41 @@ Use gdp-wired **as a dev dependency, in tests and CI; ship plain application cod
 rules—budgets, caps, rate limits, workflows, access policies—with no proof to write, checks proof trees in its
 kernel, and can export them for Lean to check again. A false law can be refuted by a real run.
 
-The experimental [Boolean array comparison API](docs/polyregular.md) checks whether two TypeScript
-copying pipelines agree for every finite Boolean list. It emits a replayable certificate and a Lean theorem
-about the extracted operations. The TypeScript translation remains unchecked.
+## Prove a law in ordinary TypeScript
 
-For supported TypeScript decisions, put `// gdp: law ...` comments on the plain source and check it directly:
-**no duplicate model and no runtime dependency are needed**. For code outside the reader's subset, keep the model
-in tests and compare it with the implementation. [The CI-only guide](docs/ci-only.md) covers direct source checks,
-exhaustive finite input comparisons, mutation checks, and explicit runtime opt-in. A comparison is a test, not a proof.
-Standalone record arguments must be immutable plain-data snapshots with stable own data properties: accessors
-and Proxies are outside the contract, even if their TypeScript types match (see the guide's record-argument section).
+Save [this example](examples/billing.ts) as `billing.ts`. The function caps a running total at the limit.
 
-If a model is intentionally used at runtime, `fun(...).run()` interprets supported terms without dynamic code generation.
-`fun(...).compiled()` explicitly opts into generated JavaScript. User-supplied JavaScript helper source requires that opt-in;
-arithmetic terms, library `divBy`/`modBy` helpers, and source-free `recur` equations work with the default interpreter.
+```ts
+// gdp: law never overspend: result <= limit
+export function charge(spent: number, cost: number, limit: number): number {
+  return Math.min(spent + cost, limit)
+}
+```
+
+```sh
+npm install --save-dev gdp-wired typescript
+npx gdp-wired-cli check billing.ts
+```
+
+The kernel checks the proof for all inputs of the integer model. The CLI reports **source translation
+sampled** separately. It ran the TypeScript on samples to check agreement with the model. Use safe
+integer inputs and intermediates. Fractions, infinities, `NaN` and overflowing arithmetic fall outside
+this example's contract.
+
+Remove the cap by returning `spent + cost`, then run `npx gdp-wired-cli check billing.ts --emit-test`.
+When native replay finds a violation, the CLI writes a failing test beside the source. Run
+`bun test ./billing.ts.charge-never-overspend.test.mjs` before and after restoring the cap.
+
+The [CI-only guide](docs/ci-only.md) covers reader selection, source evidence, regression tests and
+explicit runtime opt-in. For an inductive proof over a sequence of requests, see the budget below.
+The [checker comparison](compare/tla/README.md) runs the same rules through symbolic proof,
+Everystate and TLA-ts.
 
 [![How gdp-wired works: certificates, the kernel, the frontier (15 min)](https://raw.githubusercontent.com/monotykamary/gdp-wired/main/static/explainer.jpg)](https://gdpwired.dev/#explainer)
 
 How it works, in 15 minutes: what a certificate is, why the kernel is small, and the frontier. [Watch it on gdpwired.dev](https://gdpwired.dev/#explainer), with captions.
 
-```sh
-npm install --save-dev gdp-wired typescript   # or bun add --dev gdp-wired typescript
-```
+## Prove a stateful rule
 
 New to formal verification? [The guide](https://gdpwired.dev/guide) takes a rule from ordinary TypeScript to a proof in
 seven steps, with recipes for limits, workflows, permissions and orders with line items.
@@ -56,6 +69,21 @@ and `examples/domains/` holds 187 rules from 21 domains (finance, access control
 protocols, commerce, supply chains, games, education, healthcare, energy, networking, AI agents, cloud, ad tech,
 governance, insurance, bookings, safety and IoT, mobility, media), each checked three ways: the kernel proves every law
 and refutes every broken variant, random runs of both runtimes agree, and Lean checks the trees.
+
+The experimental [Boolean array comparison API](docs/polyregular.md) checks whether two TypeScript
+copying pipelines agree for every finite Boolean list. It emits a replayable certificate and a Lean theorem
+about the extracted operations. The TypeScript translation remains unchecked.
+
+For supported TypeScript decisions, put `// gdp: law ...` comments on the plain source and check it directly:
+**no duplicate model and no runtime dependency are needed**. For code outside the reader's subset, keep the model
+in tests and compare it with the implementation. [The CI-only guide](docs/ci-only.md) covers direct source checks,
+exhaustive finite input comparisons, mutation checks, and explicit runtime opt-in. A comparison is a test, not a proof.
+Standalone record arguments must be immutable plain-data snapshots with stable own data properties: accessors
+and Proxies are outside the contract, even if their TypeScript types match (see the guide's record-argument section).
+
+If a model is intentionally used at runtime, `fun(...).run()` interprets supported terms without dynamic code generation.
+`fun(...).compiled()` explicitly opts into generated JavaScript. User-supplied JavaScript helper source requires that opt-in;
+arithmetic terms, library `divBy`/`modBy` helpers, and source-free `recur` equations work with the default interpreter.
 
 ## Security policy candidates
 

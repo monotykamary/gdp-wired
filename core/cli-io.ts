@@ -6,7 +6,7 @@ export type CliFS = {
   readdirSync: (p: string) => string[]
   statSync: (p: string) => {isDirectory: () => boolean}
   mkdirSync: (p: string, o: {recursive: boolean}) => unknown
-  writeFileSync: (p: string, s: string) => void
+  writeFileSync: (p: string, s: string, options?: {flag: 'wx'}) => void
   rmSync: (p: string, o: {force: boolean}) => void
 }
 

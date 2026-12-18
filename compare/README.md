@@ -1,5 +1,7 @@
 # Three ways to state and prove the same laws
 
+See also the [symbolic proof and finite model checking benchmark](tla/README.md) for Everystate and TLA-ts.
+
 The same three stateful rules, with the same laws, written three ways:
 
 - **gdp-wired**: this library's typed builders (`core/dsl.ts`), proven with `proveRule`.

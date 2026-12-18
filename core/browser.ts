@@ -53,6 +53,7 @@ export {
   type TraceRecorderOptions,
   type VetCandidatesResult,
   checkWithEverystate,
+  checkWithTlaTs,
   conformLogWithEverystate,
   conformWithEverystate,
   createTraceRecorder,
