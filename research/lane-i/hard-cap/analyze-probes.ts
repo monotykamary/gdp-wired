@@ -7,9 +7,10 @@ if(!input||!baseline)throw Error('analyze-probes INPUT BASELINE')
 const receipt=(text:string)=>JSON.parse(gunzipSync(Buffer.from(JSON.parse(text.split('\n').find(s=>s.startsWith('CANDIDATE_RECEIPT '))!.slice(18)).gzipBase64,'base64')).toString())
 const rows=[]
 for(const file of readdirSync(input).filter(f=>f.endsWith('.log'))){
- const text=readFileSync(join(input,file),'utf8'),r=receipt(text),old=receipt(readFileSync(join(baseline,`normal-${r.id}.log`),'utf8'))
+ const text:string=readFileSync(join(input,file),'utf8'),r=receipt(text),old=receipt(readFileSync(join(baseline,`normal-${r.id}.log`),'utf8'))
  assert.deepEqual(r.raw,old.raw);assert.deepEqual(r.result,old.result)
- const p=JSON.parse(text.split('\n').find(s=>s.startsWith('HARD_CAP_PROBE '))!.slice(15))
+ // eslint-disable-next-line @typescript-eslint/no-explicit-any
+ const p:any=JSON.parse(text.split('\n').find((s:string)=>s.startsWith('HARD_CAP_PROBE '))!.slice(15))
  assert(p.polls>0);assert(p.firstAbove)
  rows.push({id:r.id,searchUnits:r.searchUnits,result:r.result,probe:p})
 }

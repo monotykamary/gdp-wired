@@ -512,7 +512,7 @@ describe('emit crossCheck across Rule, Fun, RatRule, and Chart', () => {
     // 3. Shared implementation invariant: DEC_ROUND_HELPER_LINES body matches scaleDecimalHalfEven core logic
     const helperText = DEC_ROUND_HELPER_LINES.join('\n')
     expect(helperText).toContain('const shift = exp - fracPart.length + places')
-    expect(helperText).toContain("const odd = '13579'.includes(wholeStr[wholeStr.length - 1]!)")
+    expect(helperText).toContain("const odd = '13579'.includes(wholeStr.charAt(wholeStr.length - 1))")
     expect(helperText).toContain("const up = firstDrop > '5' || (firstDrop === '5' && (hasMore || odd))")
 
     // 4. Round-trip Fun with decimal(4, {round: 'half-even'}) + exact halves + differential --verify + mutant refutation

@@ -7,7 +7,8 @@ const input=process.argv[2];if(!input)throw new Error('INPUT required')
 const sum=(xs:number[])=>xs.reduce((a,b)=>a+b,0),near=(a:number,b:number)=>Math.abs(a-b)<1e-6
 const rows:any[]=[]
 for(const name of readdirSync(input).filter(n=>/^Inv(?:star|2973)-op\d+\.json$/.test(n)).sort()){
- const r=JSON.parse(readFileSync(join(input,name),'utf8'));assert(!('columns'in r));assert(r.researchOnly&&Number.isFinite(r.units)&&Number.isFinite(r.wallMs));assert(near(sum(r.ledger.map((x:any)=>x.units))+r.outsideActions,r.units));assert(r.closed===(r.verdict==='closed'))
+ // eslint-disable-next-line @typescript-eslint/no-explicit-any
+ const r:any=JSON.parse(readFileSync(join(input,name),'utf8'));assert(!('columns'in r));assert(r.researchOnly&&Number.isFinite(r.units)&&Number.isFinite(r.wallMs));assert(near(sum(r.ledger.map((x:any)=>x.units))+r.outsideActions,r.units));assert(r.closed===(r.verdict==='closed'))
  for(const k of ['cuts','sat','refuted','unknown','reused'])assert.equal(sum(r.ledger.map((x:any)=>x[k])),r.stats[k])
  const f=r.firstFailure,c=f?.capture;let validation:any={model:false,exactViolatedSet:false,path:false}
  if(c?.model){

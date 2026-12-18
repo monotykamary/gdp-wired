@@ -25,11 +25,11 @@ export function scaleDecimalHalfEven(x: number | string, places: number, name: s
   if (cut < 0) return 0
   if (cut > 16) throw new RangeError(`${name}: decimal out of safe integer range`)
   const wholeStr = cut === 0 ? '0' : digits.slice(0, cut)
-  const firstDrop = digits[cut]!
+  const firstDrop = digits.charAt(cut)
   const rest = digits.slice(cut + 1)
   const whole = Number(wholeStr)
   if (!Number.isSafeInteger(whole)) throw new RangeError(`${name}: decimal out of safe integer range`)
-  const odd = '13579'.includes(wholeStr[wholeStr.length - 1]!)
+  const odd = '13579'.includes(wholeStr.charAt(wholeStr.length - 1))
   const hasMore = /[1-9]/.test(rest)
   const up = firstDrop > '5' || (firstDrop === '5' && (hasMore || odd))
   const n = up ? whole + 1 : whole
@@ -62,11 +62,11 @@ export const DEC_ROUND_HELPER_LINES: readonly string[] = [
   '  if (cut < 0) return 0',
   '  if (cut > 16) throw new RangeError(`${name}: decimal out of safe integer range`)',
   "  const wholeStr = cut === 0 ? '0' : digits.slice(0, cut)",
-  '  const firstDrop = digits[cut]!',
+  '  const firstDrop = digits.charAt(cut)',
   '  const rest = digits.slice(cut + 1)',
   '  const whole = Number(wholeStr)',
   '  if (!Number.isSafeInteger(whole)) throw new RangeError(`${name}: decimal out of safe integer range`)',
-  "  const odd = '13579'.includes(wholeStr[wholeStr.length - 1]!)",
+  "  const odd = '13579'.includes(wholeStr.charAt(wholeStr.length - 1))",
   '  const hasMore = /[1-9]/.test(rest)',
   "  const up = firstDrop > '5' || (firstDrop === '5' && (hasMore || odd))",
   '  const n = up ? whole + 1 : whole',
@@ -138,10 +138,10 @@ export function scaleDecimalHalfEvenBig(x: number | string, places: number, name
   if (cut < 0) return 0n
   if (cut > 1000) throw new RangeError(`${name}: decimal exponent out of range`)
   const wholeStr = cut === 0 ? '0' : digits.slice(0, cut)
-  const firstDrop = digits[cut]!
+  const firstDrop = digits.charAt(cut)
   const rest = digits.slice(cut + 1)
   const whole = BigInt(wholeStr)
-  const odd = '13579'.includes(wholeStr[wholeStr.length - 1]!)
+  const odd = '13579'.includes(wholeStr.charAt(wholeStr.length - 1))
   const hasMore = /[1-9]/.test(rest)
   const up = firstDrop > '5' || (firstDrop === '5' && (hasMore || odd))
   const n = up ? whole + 1n : whole
@@ -222,10 +222,10 @@ export const DEC_ROUND_BIG_HELPER_LINES: readonly string[] = [
   '  if (cut < 0) return 0n',
   '  if (cut > 1000) throw new RangeError(`${name}: decimal exponent out of range`)',
   "  const wholeStr = cut === 0 ? '0' : digits.slice(0, cut)",
-  '  const firstDrop = digits[cut]!',
+  '  const firstDrop = digits.charAt(cut)',
   '  const rest = digits.slice(cut + 1)',
   '  const whole = BigInt(wholeStr)',
-  "  const odd = '13579'.includes(wholeStr[wholeStr.length - 1]!)",
+  "  const odd = '13579'.includes(wholeStr.charAt(wholeStr.length - 1))",
   '  const hasMore = /[1-9]/.test(rest)',
   "  const up = firstDrop > '5' || (firstDrop === '5' && (hasMore || odd))",
   '  const n = up ? whole + 1n : whole',

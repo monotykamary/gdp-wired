@@ -3,7 +3,7 @@ import {isAbsolute,relative,sep,extname} from 'node:path'
 import {digest,refuse} from './protocol.ts'
 
 export type WorkspaceRoot = Readonly<{path:string,dev:number,ino:number}>
-export type ConsultationOptions = {workspaceRoots?:readonly string[]}
+export type ConsultationOptions = {workspaceRoots?:readonly string[],selfWorker?:boolean}
 const inside=(root:string,file:string)=>{const r=relative(root,file);return r!==''&&!isAbsolute(r)&&r!=='..'&&!r.startsWith('..'+sep)}
 // Called once by the server, never with tool arguments. Freeze authority before any request.
 export function configureRoots(paths:readonly string[]=[]):readonly WorkspaceRoot[]{

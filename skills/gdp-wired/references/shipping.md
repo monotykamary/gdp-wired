@@ -63,7 +63,9 @@ npx gdp-wired-cli emit policy.model.ts#routingBundle --out src/routing.generated
 - To change behavior, edit the model and its laws, prove, and emit again. Don't edit the generated file.
 
 Prefer it over `compiled()` when the code ships somewhere gdp-wired can't go (a reviewer's rule, a CSP that forbids
-`new Function`, a bundle budget), or when reviewers should read the exact code that runs.
+`new Function`, a bundle budget), or when reviewers should read the exact code that runs. On Bun 1.5+, emitted files
+are also directly compatible with ahead-of-time compilation (`bun compile --trim --disallow-code-generation-from-strings=strict`)
+with zero `new Function` fallback and zero runtime `gdp-wired` dependency.
 
 ## Code that already exists
 

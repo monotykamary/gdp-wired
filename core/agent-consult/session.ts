@@ -17,8 +17,9 @@ function runWorker(tool:string,args:unknown,signal?:AbortSignal):Promise<RecordV
   if(closed||signal?.aborted){reject(new Refusal('cancelled','Create a new session or retry without an aborted signal.','Consultation was cancelled.'));return}
   const input=JSON.stringify({tool,args,...(tool==='check'?{roots}:{})})
   if(Buffer.byteLength(input)>131072){reject(new Refusal('input-budget-exceeded','Reduce the request to128KiB.','Worker input exceeds128KiB.'));return}
-  const worker=import.meta.url.endsWith('.ts')?'./worker.ts':'./worker.js'
-  const child=spawn(process.execPath,[fileURLToPath(new URL(worker,import.meta.url))],{stdio:['pipe','pipe','pipe'],env:{PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,LANG:'C.UTF-8',GDP_WORK_FULL:'1',GDP_WORK_W:'500000'}})
+  const workerEnv:NodeJS.ProcessEnv={PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,LANG:'C.UTF-8',GDP_WORK_FULL:'1',GDP_WORK_W:'500000',...(options.selfWorker?{GDP_AGENT_CONSULT_WORKER:'1'}:{})}
+  const workerArgs=options.selfWorker?[]:[fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'./worker.ts':'./worker.js',import.meta.url))]
+  const child=spawn(process.execPath,workerArgs,{stdio:['pipe','pipe','pipe'],env:workerEnv})
   let out='',err='',failure:Error|undefined
   // Wait for close before releasing the session queue: no overlap/orphan on cancellation.
   const fail=(e:Error)=>{if(failure)return;failure=e;child.kill('SIGTERM')}

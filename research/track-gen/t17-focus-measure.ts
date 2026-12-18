@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto'
 import {mkdtempSync,readFileSync,writeFileSync,mkdirSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {resolve,join} from 'node:path'
-import {spawnSync} from 'node:child_process'
+import {type SpawnSyncReturns,spawnSync} from 'node:child_process'
 import {gzipSync,gunzipSync} from 'node:zlib'
 
 const [mode,id,groupText='0',repeatsText='5']=process.argv.slice(2),group=Number(groupText),repeats=Number(repeatsText)
@@ -55,14 +55,15 @@ try{
  for(let repeat=1;repeat<=repeats;repeat++){
   const shift=(repeat+group)%3,order=[...sides.slice(shift),...sides.slice(0,shift)],generation:Record<string,unknown>={}
   for(const side of order){
-   const args=mode==='strict'?['--preload','./.t17-preload.ts','research/protocols/ic3syn/run.ts','--ms','60000','--only',id,'--skip','broken']:['research/track-gen/t17-census.ts',id]
-   const start=performance.now(),run=spawnSync('timeout',['-s','KILL','60','bun',...args],{cwd:dirs[side],env,encoding:'utf8',timeout:65000,maxBuffer:64*1024*1024}),wallMs=performance.now()-start,stdout=run.stdout??'',stderr=run.stderr??''
+   const args:string[]=mode==='strict'?['--preload','./.t17-preload.ts','research/protocols/ic3syn/run.ts','--ms','60000','--only',id,'--skip','broken']:['research/track-gen/t17-census.ts',id]
+   const start=performance.now(),run:SpawnSyncReturns<string>=spawnSync('timeout',['-s','KILL','60','bun',...args],{cwd:dirs[side],env,encoding:'utf8',timeout:65000,maxBuffer:64*1024*1024}),wallMs=performance.now()-start,stdout:string=run.stdout??'',stderr:string=run.stderr??''
    const json=(text:string,prefix=''):any[]=>text.split('\n').flatMap(line=>{if(prefix&&!line.startsWith(prefix))return [];try{return [JSON.parse(line.slice(prefix.length))]}catch{return []}})
    const record={mode,id,group,repeat,order,side,sha:shas[side],cpu,exit:run.status,signal:run.signal,error:run.error?.message,wallMs,results:mode==='strict'?json(stdout).filter(row=>row.id===id):undefined,profile:json(stderr,'T17_PROFILE '),attempts:json(stderr,'T17_LAW '),stdoutSha256:digest(stdout),stderrSha256:digest(stderr),traceGzipBase64:gzipSync(stdout+'\n---stderr---\n'+stderr).toString('base64')}
    if(mode==='census'){
-    const lines=stdout.split('\n').filter(line=>line.startsWith('T13_DATA_GZIP_BASE64 '))
+    const lines:string[]=stdout.split('\n').filter((line:string)=>line.startsWith('T13_DATA_GZIP_BASE64 '))
     if(run.status!==0||lines.length!==1)throw Error('missing generation record: '+side+'/'+id)
-    const capture=JSON.parse(gunzipSync(Buffer.from(lines[0]!.slice('T13_DATA_GZIP_BASE64 '.length),'base64')).toString())
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const capture:any=JSON.parse(gunzipSync(Buffer.from(lines[0]!.slice('T13_DATA_GZIP_BASE64 '.length),'base64')).toString())
     if(capture.queries!==0||capture.records.length!==1||capture.records[0].id!==id)throw Error('incorrect generation scope')
     generation[side]=capture.records[0]
    }

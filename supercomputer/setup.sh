@@ -8,7 +8,7 @@ set -euo pipefail
 sudo apt-get update -y -q
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q curl unzip git ca-certificates xz-utils zstd bzip2 coreutils python3-pip
 # as modal/run.py's image: bun (the version that image has) and Lean 4.34.0 by elan
-curl -fsSL https://bun.sh/install | bash -s bun-v1.4.3
+curl -fsSL https://bun.sh/install | bash -s bun-v1.5.0
 curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.34.0
 ~/.elan/bin/lean --version
 ~/.bun/bin/bun --version

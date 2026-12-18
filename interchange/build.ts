@@ -2,9 +2,9 @@
 // node or bun), a compiled executable (gdp-wired-check, with --compile) and the WebAssembly module
 // (gdp-wired-check.wasm, with --wasm: Javy 9.1.0, at $JAVY). Prints each bundle's inputs, and the trusted files' git
 // blob ids, which must be the ones the commit holds (nothing trusted changed to build it).
-//   bun interchange/build.ts [--compile] [--wasm]
+//   bun interchange/build.ts [--compile] [--aot] [--wasm]
 import {createHash} from 'node:crypto'
-import {mkdirSync, readFileSync} from 'node:fs'
+import {mkdirSync, readFileSync, statSync} from 'node:fs'
 import {join} from 'node:path'
 
 const here = import.meta.dir, root = join(here, '..'), dist = join(here, 'dist')
@@ -30,7 +30,17 @@ const bundle = async (entry: string, out: string, target: 'node' | 'browser') =>
   for (const f of trusted) if (!inputs.includes(f)) throw new Error(`${out} is not built from ${f}`)
 }
 await bundle('cli.ts', 'gdp-wired-check.js', 'node')
-if (process.argv.includes('--compile')) { run(['bun', 'build', '--compile', join(here, 'cli.ts'), '--outfile', join(dist, 'gdp-wired-check')]); console.log('gdp-wired-check: compiled') }
+const wantAot = process.argv.includes('--aot')
+if (process.argv.includes('--compile') || wantAot) {
+  const out = join(dist, 'gdp-wired-check')
+  if (wantAot) {
+    run([process.execPath, 'compile', '--trim', '--disallow-code-generation-from-strings=strict', join(here, 'cli.ts'), '--outfile', out])
+  } else {
+    run([process.execPath, 'build', '--compile', join(here, 'cli.ts'), '--outfile', out])
+  }
+  const sizeMb = (statSync(out).size / (1024 * 1024)).toFixed(1)
+  console.log(`gdp-wired-check: compiled${wantAot ? ' (aot+trim)' : ''} (${sizeMb} MB)`)
+}
 if (process.argv.includes('--wasm')) {
   const javy = process.env.JAVY
   if (!javy) throw new Error('--wasm: set JAVY to a Javy 9.1.0 binary (github.com/bytecodealliance/javy/releases/tag/v9.1.0)')
