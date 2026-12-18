@@ -2,10 +2,10 @@ import {createHash} from 'node:crypto'
 import type {Machine, E, C, Law, MapUpdate} from '../../core/machine.ts'
 import type {StepLaw} from '../../kernel/kernel.ts'
 
-export type Tool = 'prove' | 'why_not' | 'suggest' | 'check_change' | 'status' | 'check'
+export type Tool = 'prove' | 'why_not' | 'suggest' | 'check_change' | 'audit' | 'bounds' | 'synthesize_guard' | 'status' | 'check'
 export type Unit = {unit:string, rule:Machine}
 export type Budget = {work:number, apiCalls:number, depth:number, bound:number, candidates:number}
-export type Request = {tool:Tool, file?:string, unit?:string, revision?:string, subject?:Unit, before?:Unit, after?:Unit, laws?:Law[], stepLaws?:StepLaw[], nearMisses?:Law[], budget:Budget}
+export type Request = {tool:Tool, file?:string, unit?:string, revision?:string, subject?:Unit, before?:Unit, after?:Unit, laws?:Law[], stepLaws?:StepLaw[], nearMisses?:Law[], flag?:string, reads?:string[], target?:E, over?:E[], direction?:'upper'|'lower'|'both', budget:Budget}
 export type Json = null | boolean | number | string | Json[] | {[key:string]:Json}
 export class Refusal extends Error {
   constructor(readonly code:string, readonly fix:string, message:string) { super(message); this.name='Refusal' }
@@ -26,10 +26,10 @@ function name(v:unknown,path:string):string {
 function integer(v:unknown,path:string,min=0,max=1_000_000):number {if(typeof v!=='number'||!Number.isSafeInteger(v)||v<min||v>max)return refuse('invalid-bound',`Use an integer ${min}..${max} at ${path}.`,`Invalid numeric bound at ${path}`);return v}
 function names(v:unknown,path:string,max=6):string[]{if(!Array.isArray(v)||v.length>max)refuse('unsupported-shape',`Supply at most ${max} names at ${path}.`,`${path} is not a supported name list`);return (v as unknown[]).map((x,i)=>name(x,`${path}[${i}]`))}
 function text(v:unknown,path:string):string{if(typeof v!=='string'||!v.length||v.length>160||v.split('').some(c=>c.charCodeAt(0)<32))refuse('invalid-input',`Supply 1..160 printable characters at ${path}.`,`Invalid text at ${path}`);return v as string}
-function expression(v:unknown,allowed:Set<string>,allowedMaps:Set<string>,path:string,depth=0,nodes={n:0}):E {
+function expression(v:unknown,allowed:Set<string>,allowedMaps:Set<string>,path:string,depth=0,nodes={n:0},allowedFlags:Set<string>=new Set()):E {
   if(depth>16||++nodes.n>256)refuse('input-budget-exceeded','Reduce expression depth to16 and nodes to256.','Expression exceeds the structural budget')
   const p=v as Record<string,unknown>, op=p?.op
-  const child=(x:unknown,k:string)=>expression(x,allowed,allowedMaps,`${path}.${k}`,depth+1,nodes)
+  const child=(x:unknown,k:string)=>expression(x,allowed,allowedMaps,`${path}.${k}`,depth+1,nodes,allowedFlags)
   if(op==='var'){
     object(v,path,['op','name'])
     const raw=p.name
@@ -56,28 +56,34 @@ function expression(v:unknown,allowed:Set<string>,allowedMaps:Set<string>,path:s
     }
     return {op,map:raw,key:child(p.key,'key')}
   }
-  if(op==='if'){object(v,path,['op','c','then','else']);return {op,c:condition(p.c,allowed,allowedMaps,path+'.c',depth+1,nodes),then:child(p.then,'then'),else:child(p.else,'else')}}
+  if(op==='if'){object(v,path,['op','c','then','else']);return {op,c:condition(p.c,allowed,allowedMaps,path+'.c',depth+1,nodes,allowedFlags),then:child(p.then,'then'),else:child(p.else,'else')}}
   return refuse('unsupported-expression','Use natural var/const/add/sub/min/max/mul/get/if AST. Functions, code and external calls are not supported by this data-only surface.',`Unsupported expression at ${path}`)
 }
-function condition(v:unknown,allowed:Set<string>,allowedMaps:Set<string>,path:string,depth=0,nodes={n:0}):C {
+function condition(v:unknown,allowed:Set<string>,allowedMaps:Set<string>,path:string,depth=0,nodes={n:0},allowedFlags:Set<string>=new Set()):C {
   if(depth>16||++nodes.n>256)refuse('input-budget-exceeded','Reduce condition depth to16 and nodes to256.','Condition exceeds the structural budget')
   const p=v as Record<string,unknown>,op=p?.op
-  if(op==='<'||op==='<='||op==='='){object(v,path,['op','a','b']);return {op,a:expression(p.a,allowed,allowedMaps,path+'.a',depth+1,nodes),b:expression(p.b,allowed,allowedMaps,path+'.b',depth+1,nodes)}}
-  if(op==='and'||op==='or'){object(v,path,['op','xs']);if(!Array.isArray(p.xs)||p.xs.length>16)refuse('unsupported-shape','Use at most16 conditions in xs.','Invalid condition list');return {op,xs:(p.xs as unknown[]).map((x,i)=>condition(x,allowed,allowedMaps,`${path}.xs[${i}]`,depth+1,nodes))}}
-  if(op==='not'){object(v,path,['op','x']);return {op,x:condition(p.x,allowed,allowedMaps,path+'.x',depth+1,nodes)}}
-  return refuse('unsupported-condition','Use comparisons (<, <=, =), and/or/not; functions or nested quantifiers need a later validated surface.',`Unsupported condition at ${path}`)
+  if(op==='<'||op==='<='||op==='='){object(v,path,['op','a','b']);return {op,a:expression(p.a,allowed,allowedMaps,path+'.a',depth+1,nodes,allowedFlags),b:expression(p.b,allowed,allowedMaps,path+'.b',depth+1,nodes,allowedFlags)}}
+  if(op==='and'||op==='or'){object(v,path,['op','xs']);if(!Array.isArray(p.xs)||p.xs.length>16)refuse('unsupported-shape','Use at most16 conditions in xs.','Invalid condition list');return {op,xs:(p.xs as unknown[]).map((x,i)=>condition(x,allowed,allowedMaps,`${path}.xs[${i}]`,depth+1,nodes,allowedFlags))}}
+  if(op==='not'){object(v,path,['op','x']);return {op,x:condition(p.x,allowed,allowedMaps,path+'.x',depth+1,nodes,allowedFlags)}}
+  if(op==='flag'){
+    object(v,path,['op','name'])
+    const fn=name(p.name,path+'.name')
+    if(!allowedFlags.has(fn))refuse('unbound-flag',`Declare ${fn} earlier in rule.step.flags.`,`Unbound flag ${fn}`)
+    return {op:'flag',name:fn}
+  }
+  return refuse('unsupported-condition','Use comparisons (<, <=, =), and/or/not/flag; functions or nested quantifiers need a later validated surface.',`Unsupported condition at ${path}`)
 }
-function mapUpdate(v:unknown,allVars:Set<string>,mapNames:Set<string>,path:string):MapUpdate {
+function mapUpdate(v:unknown,allVars:Set<string>,mapNames:Set<string>,path:string,allowedFlags:Set<string>):MapUpdate {
   if(!v||typeof v!=='object'||Array.isArray(v))refuse('invalid-input',`Supply a point ({key,value}) or broadcast ({each,value}) map update at ${path}.`,`${path} must be an object`)
   const p=v as Record<string,unknown>
   if('each' in p){
     object(v,path,['each','value'])
     const k=name(p.each,path+'.each')
     if(allVars.has(k)||mapNames.has(k))refuse('ambiguous-name',`Choose a fresh key binder name at ${path}.each.`,`Binder ${k} overlaps rule names`)
-    return {each:k,value:expression(p.value,new Set([...allVars,k]),mapNames,path+'.value')}
+    return {each:k,value:expression(p.value,new Set([...allVars,k]),mapNames,path+'.value',0,{n:0},allowedFlags)}
   }
   object(v,path,['key','value'])
-  return {key:expression(p.key,allVars,mapNames,path+'.key'),value:expression(p.value,allVars,mapNames,path+'.value')}
+  return {key:expression(p.key,allVars,mapNames,path+'.key',0,{n:0},allowedFlags),value:expression(p.value,allVars,mapNames,path+'.value',0,{n:0},allowedFlags)}
 }
 function unit(v:unknown,path:string):Unit {
   const u=object(v,path,['unit','rule']), id=name(u.unit,path+'.unit'),r=object(u.rule,path+'.rule',['name','params','inputs','state','maps','step','pre','assume'])
@@ -86,22 +92,34 @@ function unit(v:unknown,path:string):Unit {
   const mapsObj=r.maps===undefined?undefined:object(r.maps,path+'.rule.maps',Object.keys((r.maps??{}) as object)), mapNames=mapsObj?Object.keys(mapsObj).map(k=>name(k,path+'.rule.maps')):[]
   if(stateNames.length>6||mapNames.length>4||(stateNames.length+mapNames.length)<1||params.length>3||inputs.length>3)
     refuse('unsupported-shape','Use 0..6 scalar state fields, 0..4 maps (at least one state field or map total), and at most 3 params/inputs.','Rule size exceeded')
-  const all=[...params,...inputs,...stateNames,...mapNames];if(new Set(all).size!==all.length)refuse('ambiguous-name','Give each state, map, parameter and input a distinct name.','Variable or map names overlap')
-  const step=object(r.step,path+'.rule.step',['state','maps'])
+  const step=object(r.step,path+'.rule.step',['flags','state','maps'])
+  const stepFlagsRaw=step.flags===undefined?undefined:object(step.flags,path+'.rule.step.flags',Object.keys((step.flags??{}) as object))
+  const flagNames=stepFlagsRaw?Object.keys(stepFlagsRaw).map(k=>name(k,path+'.rule.step.flags')):[]
+  if(flagNames.length>6)refuse('unsupported-shape','Use at most 6 step flags.','Flag count exceeded')
+  const all=[...params,...inputs,...stateNames,...mapNames,...flagNames];if(new Set(all).size!==all.length)refuse('ambiguous-name','Give each state, map, flag, parameter and input a distinct name.','Variable, flag or map names overlap')
   const stepStateRaw=step.state===undefined?{}:object(step.state,path+'.rule.step.state',stateNames)
   const stepMapsRaw=step.maps===undefined?undefined:object(step.maps,path+'.rule.step.maps',mapNames)
   if(stateNames.length&&Object.keys(stepStateRaw).length!==stateNames.length)refuse('invalid-input',`Provide step.state updates for every declared state field at ${path}.rule.step.state.`,`Missing state update in ${path}.rule.step.state`)
   const allVars=new Set([...params,...inputs,...stateNames]), mapSet=new Set(mapNames), noMaps=new Set<string>()
   const initial=Object.fromEntries(stateNames.map(k=>[k,expression(stateObj[k],new Set(params),noMaps,`${path}.rule.state.${k}`)]))
   const mapsInit=mapsObj?Object.fromEntries(mapNames.map(k=>[k,integer(mapsObj[k],`${path}.rule.maps.${k}`,0,Number.MAX_SAFE_INTEGER)])):undefined
-  const updateState=Object.fromEntries(Object.entries(stepStateRaw).map(([k,x])=>[k,expression(x,allVars,mapSet,`${path}.rule.step.state.${k}`)]))
-  const updateMaps=stepMapsRaw?Object.fromEntries(Object.entries(stepMapsRaw).map(([k,x])=>[k,mapUpdate(x,allVars,mapSet,`${path}.rule.step.maps.${k}`)])):undefined
+  const declaredFlags=new Set<string>()
+  let updateFlags:Record<string,C>|undefined
+  if(stepFlagsRaw){
+    updateFlags={}
+    for(const fk of flagNames){
+      updateFlags[fk]=condition(stepFlagsRaw[fk],allVars,mapSet,`${path}.rule.step.flags.${fk}`,0,{n:0},declaredFlags)
+      declaredFlags.add(fk)
+    }
+  }
+  const updateState=Object.fromEntries(Object.entries(stepStateRaw).map(([k,x])=>[k,expression(x,allVars,mapSet,`${path}.rule.step.state.${k}`,0,{n:0},declaredFlags)]))
+  const updateMaps=stepMapsRaw?Object.fromEntries(Object.entries(stepMapsRaw).map(([k,x])=>[k,mapUpdate(x,allVars,mapSet,`${path}.rule.step.maps.${k}`,declaredFlags)])):undefined
   return {unit:id,rule:{
     name:text(r.name,path+'.rule.name'),params,inputs,state:initial,
     ...(mapsInit!==undefined?{maps:mapsInit}:{}),
-    step:{...(stateNames.length?{state:updateState}:{state:{}}),...(updateMaps!==undefined?{maps:updateMaps}:{})},
+    step:{...(updateFlags!==undefined?{flags:updateFlags}:{}),...(stateNames.length?{state:updateState}:{state:{}}),...(updateMaps!==undefined?{maps:updateMaps}:{})},
     ...(r.pre===undefined?{}:{pre:condition(r.pre,new Set(params),noMaps,path+'.rule.pre')}),
-    ...(r.assume===undefined?{}:{assume:condition(r.assume,allVars,mapSet,path+'.rule.assume')}),
+    ...(r.assume===undefined?{}:{assume:condition(r.assume,allVars,mapSet,path+'.rule.assume',0,{n:0},declaredFlags)}),
   }}
 }
 function laws(v:unknown,u:Unit,path:string):Law[]{
@@ -136,18 +154,19 @@ function stepLaws(v:unknown,u:Unit,path:string):StepLaw[]{
     }
     const beforeVars=new Set([...u.rule.params,...u.rule.inputs,...stateNames,...(fk?[fk]:[])])
     const afterVars=new Set([...beforeVars,...stateNames.map(s=>`${s}'`)])
+    const flagSet=new Set(Object.keys(u.rule.step.flags??{}))
     return {
       name:n,
       ...(fk?{forall:fk}:{}),
-      ...(p.when===undefined?{}:{when:condition(p.when,beforeVars,mapSet,`${path}[${i}].when`)}),
-      then:condition(p.then,afterVars,primedMaps,`${path}[${i}].then`),
+      ...(p.when===undefined?{}:{when:condition(p.when,beforeVars,mapSet,`${path}[${i}].when`,0,{n:0},flagSet)}),
+      then:condition(p.then,afterVars,primedMaps,`${path}[${i}].then`,0,{n:0},flagSet),
     }
   })
 }
 export function parseRequest(tool:unknown,value:unknown):Request {
-  if(!['prove','why_not','suggest','check_change','status','check'].includes(tool as string))refuse('unknown-tool','Choose prove, why_not, suggest, check_change, status or check.','Unknown tool')
+  if(!['prove','why_not','suggest','check_change','audit','bounds','synthesize_guard','status','check'].includes(tool as string))refuse('unknown-tool','Choose prove, why_not, suggest, check_change, audit, bounds, synthesize_guard, status or check.','Unknown tool')
   const t=tool as Tool
-  const allowedArgs=t==='check'?['file','budget']:t==='status'?['unit','revision']:t==='check_change'?['before','after','laws','stepLaws','budget']:t==='why_not'?['subject','laws','budget']:t==='suggest'?['subject','laws','stepLaws','nearMisses','budget']:['subject','laws','stepLaws','budget']
+  const allowedArgs=t==='check'?['file','budget']:t==='status'?['unit','revision']:t==='check_change'?['before','after','laws','stepLaws','budget']:t==='why_not'?['subject','laws','budget']:t==='suggest'?['subject','laws','stepLaws','nearMisses','budget']:t==='audit'?['subject','laws','stepLaws','budget']:t==='bounds'?['subject','target','over','direction','laws','budget']:t==='synthesize_guard'?['subject','flag','laws','stepLaws','reads','budget']:['subject','laws','stepLaws','budget']
   const p=object(value,'arguments',allowedArgs)
   const b=object(p.budget??{},'budget',['work','apiCalls','depth','bound','candidates'])
   const budget={work:integer(b.work??500_000,'budget.work',0,5_000_000),apiCalls:integer(b.apiCalls??24,'budget.apiCalls',0,64),depth:integer(b.depth??3,'budget.depth',0,4),bound:integer(b.bound??2,'budget.bound',0,3),candidates:integer(b.candidates??64,'budget.candidates',1,256)}
@@ -161,13 +180,36 @@ export function parseRequest(tool:unknown,value:unknown):Request {
     const sl=p.stepLaws===undefined?undefined:stepLaws(p.stepLaws,before,'stepLaws')
     return {tool:t,before,after,laws:ls,...(sl?{stepLaws:sl}:{}),budget}
   }
-  const subject=unit(p.subject,'subject'),ls=laws(p.laws,subject,'laws')
+  const subject=unit(p.subject,'subject')
+  if(t==='audit'){
+    const ls=p.laws===undefined?[]:laws(p.laws,subject,'laws')
+    const sl=p.stepLaws===undefined?undefined:stepLaws(p.stepLaws,subject,'stepLaws')
+    return {tool:t,subject,laws:ls,...(sl?{stepLaws:sl}:{}),budget}
+  }
+  if(t==='bounds'){
+    const stateScope=new Set([...subject.rule.params,...Object.keys(subject.rule.state)]), noMaps=new Set<string>()
+    const target=expression(p.target,stateScope,noMaps,'target')
+    const over=p.over===undefined?undefined:(!Array.isArray(p.over)||p.over.length>4?refuse('unsupported-shape','Supply at most 4 basis expressions in over.','Invalid over basis list'):(p.over as unknown[]).map((e,i)=>expression(e,new Set(subject.rule.params),noMaps,`over[${i}]`)))
+    const dir=p.direction??'upper'
+    if(dir!=='upper'&&dir!=='lower'&&dir!=='both')refuse('invalid-input','Use direction upper, lower, or both.','Invalid direction')
+    const ls=p.laws===undefined?[]:laws(p.laws,subject,'laws')
+    return {tool:t,subject,target,...(over?{over}:{}),direction:dir,laws:ls,budget}
+  }
+  if(t==='synthesize_guard'){
+    const flag=name(p.flag,'flag')
+    if(!(flag in (subject.rule.step.flags??{})))refuse('unbound-flag',`Declare flag ${flag} in subject.rule.step.flags.`,`No flag ${flag} on subject`)
+    const ls=laws(p.laws,subject,'laws')
+    const sl=p.stepLaws===undefined?undefined:stepLaws(p.stepLaws,subject,'stepLaws')
+    const reads=p.reads===undefined?undefined:names(p.reads,'reads',12)
+    return {tool:t,subject,flag,laws:ls,...(sl?{stepLaws:sl}:{}),...(reads?{reads}:{}),budget}
+  }
+  const ls=laws(p.laws,subject,'laws')
   const sl=p.stepLaws===undefined?undefined:stepLaws(p.stepLaws,subject,'stepLaws')
   if(t!=='suggest'&&p.nearMisses!==undefined)refuse('unsupported-field','Pass nearMisses only to suggest.','nearMisses is not valid for this tool')
   return {tool:t,subject,laws:ls,...(sl?{stepLaws:sl}:{}),budget,...(p.nearMisses===undefined?{}:{nearMisses:laws(p.nearMisses,subject,'nearMisses')})}
 }
-export const toolNames:Tool[]=['prove','why_not','suggest','check_change','status','check']
-export const toolDescriptions:Record<Tool,string>={check:'Execute the CLI engine on Python/plain TypeScript in server-configured trusted roots. Executes project code, not an OS sandbox. No roots means refused.',prove:'Check scalar natural and 1-key map rule laws (plus optional 1-step stepLaws) with existing kernel proofs; only checked proofs are proven.',why_not:'Find an existing interpreter-checked shortest counterexample within explicit finite depth/value bounds (scalars and 1-key maps).',suggest:'Call inferLaws and check supplied near-miss candidates; return pasteable source and real bounded counterexamples.',check_change:'Compare two revisions against the same laws (and optional stepLaws) and existing compose refinement; distinguish lost proof from a real counterexample.',status:'Read evidence observed by this process for an exact unit/revision; never trust a caller-supplied label.'}
+export const toolNames:Tool[]=['prove','why_not','suggest','check_change','audit','bounds','synthesize_guard','status','check']
+export const toolDescriptions:Record<Tool,string>={check:'Execute the CLI engine on Python/plain TypeScript in server-configured trusted roots. Executes project code, not an OS sandbox. No roots means refused.',prove:'Check scalar natural and 1-key map rule laws (plus optional 1-step stepLaws) with existing kernel proofs; only checked proofs are proven.',why_not:'Find an existing interpreter-checked shortest counterexample within explicit finite depth/value bounds (scalars and 1-key maps).',suggest:'Call inferLaws and check supplied near-miss candidates; return pasteable source and real bounded counterexamples.',check_change:'Compare two revisions against the same laws (and optional stepLaws) and existing compose refinement; distinguish lost proof from a real counterexample.',audit:'Audit a rule for unsatisfiable pre/assume, dead or always-true flags, vacuous step-law triggers, and shadowed conditional branches (kernel-checked).',bounds:'Compute the tightest provable linear upper and/or lower bound on a scalar state expression over basis params, with a concrete witness run if tight.',synthesize_guard:'Synthesize the weakest guard for a named step flag via Fourier-Motzkin projection so all laws hold, verified by the kernel with tightness witness.',status:'Read evidence observed by this process for an exact unit/revision; never trust a caller-supplied label.'}
 // Never silently turn a diagnostic Infinity/NaN into JSON null. Exact integer
 // diagnostics are tagged; inputs still accept only validated natural literals.
 export function wireJSON(value:unknown):string {
@@ -192,7 +234,7 @@ const defs={
     obj({op:{const:'get'},map:varOrPrimedSchema,key:ref('term')}),
     obj({op:{const:'if'},c:ref('condition'),then:ref('term'),else:ref('term')}),
   ]},
-  condition:{oneOf:[obj({op:{enum:['<','<=','=']},a:ref('term'),b:ref('term')}),obj({op:{enum:['and','or']},xs:{type:'array',maxItems:16,items:ref('condition')}}),obj({op:{const:'not'},x:ref('condition')})]},
+  condition:{oneOf:[obj({op:{enum:['<','<=','=']},a:ref('term'),b:ref('term')}),obj({op:{enum:['and','or']},xs:{type:'array',maxItems:16,items:ref('condition')}}),obj({op:{const:'not'},x:ref('condition')}),obj({op:{const:'flag'},name:idSchema})]},
   mapUpdate:{oneOf:[obj({key:ref('term'),value:ref('term')}),obj({each:idSchema,value:ref('term')})]},
   unit:obj({unit:idSchema,rule:obj({
     name:{type:'string',minLength:1,maxLength:160},
@@ -201,6 +243,7 @@ const defs={
     state:{type:'object',maxProperties:6,additionalProperties:ref('term')},
     maps:{type:'object',maxProperties:4,additionalProperties:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER}},
     step:obj({
+      flags:{type:'object',maxProperties:6,additionalProperties:ref('condition')},
       state:{type:'object',maxProperties:6,additionalProperties:ref('term')},
       maps:{type:'object',maxProperties:4,additionalProperties:ref('mapUpdate')},
     },[]),
@@ -211,4 +254,4 @@ const defs={
   stepLaws:{type:'array',minItems:1,maxItems:8,items:obj({name:{type:'string',minLength:1,maxLength:160},forall:idSchema,when:ref('condition'),then:ref('condition')},['name','then'])},
   budget:obj({work:{type:'integer',minimum:0,maximum:5000000,default:500000},apiCalls:{type:'integer',minimum:0,maximum:64,default:24},depth:{type:'integer',minimum:0,maximum:4,default:3},bound:{type:'integer',minimum:0,maximum:3,default:2},candidates:{type:'integer',minimum:1,maximum:256,default:64}},[]),
 }
-export const inputSchema=(tool:Tool)=>tool==='check'?{$defs:defs,...obj({file:{type:'string',minLength:1,maxLength:4096},budget:ref('budget')},['file'])}:tool==='status'?obj({unit:idSchema,revision:{type:'string',pattern:'^[a-f0-9]{64}$'}}):{$defs:defs,...obj(tool==='check_change'?{before:ref('unit'),after:ref('unit'),laws:ref('laws'),stepLaws:ref('stepLaws'),budget:ref('budget')}:tool==='why_not'?{subject:ref('unit'),laws:ref('laws'),budget:ref('budget')}:tool==='suggest'?{subject:ref('unit'),laws:ref('laws'),stepLaws:ref('stepLaws'),nearMisses:ref('laws'),budget:ref('budget')}:{subject:ref('unit'),laws:ref('laws'),stepLaws:ref('stepLaws'),budget:ref('budget')},tool==='check_change'?['before','after','laws']:['subject','laws'])}
+export const inputSchema=(tool:Tool)=>tool==='check'?{$defs:defs,...obj({file:{type:'string',minLength:1,maxLength:4096},budget:ref('budget')},['file'])}:tool==='status'?obj({unit:idSchema,revision:{type:'string',pattern:'^[a-f0-9]{64}$'}}):tool==='audit'?{$defs:defs,...obj({subject:ref('unit'),laws:ref('laws'),stepLaws:ref('stepLaws'),budget:ref('budget')},['subject'])}:tool==='bounds'?{$defs:defs,...obj({subject:ref('unit'),target:ref('term'),over:{type:'array',maxItems:4,items:ref('term')},direction:{enum:['upper','lower','both']},laws:ref('laws'),budget:ref('budget')},['subject','target'])}:tool==='synthesize_guard'?{$defs:defs,...obj({subject:ref('unit'),flag:idSchema,laws:ref('laws'),stepLaws:ref('stepLaws'),reads:{type:'array',maxItems:12,items:idSchema},budget:ref('budget')},['subject','flag','laws'])}:{$defs:defs,...obj(tool==='check_change'?{before:ref('unit'),after:ref('unit'),laws:ref('laws'),stepLaws:ref('stepLaws'),budget:ref('budget')}:tool==='why_not'?{subject:ref('unit'),laws:ref('laws'),budget:ref('budget')}:tool==='suggest'?{subject:ref('unit'),laws:ref('laws'),stepLaws:ref('stepLaws'),nearMisses:ref('laws'),budget:ref('budget')}:{subject:ref('unit'),laws:ref('laws'),stepLaws:ref('stepLaws'),budget:ref('budget')},tool==='check_change'?['before','after','laws']:['subject','laws'])}

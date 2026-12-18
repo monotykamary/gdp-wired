@@ -4919,3 +4919,19 @@ export {minimizeRun, minimizeRunDetailed, type MinimizeOptions, type Minimized, 
 export {emitRule, emitFun, emitRatRule, emitChart, emitFold, emitLoop, machineDigest, qMachineDigest, GDP_WIRED_VERSION, type EmitResult, type EmitLawReport, type EmitRuleOptions, type EmitFunOptions, type EmitRatOptions, type EmitChartOptions, type EmitFoldOptions, type EmitLoopOptions, type EmitBundle} from './emit.ts'
 // Machine-readable assumption ledger: every trust premise behind a verdict, CLI check, or Lean export.
 export {machineAssumptions, ruleOutAssumptions, type AssumptionLedger, type AssumptionLedgerSchema, type LeanAssumptionSummary, type MachineAssumptionsOptions, type RuleOutAssumptionInput, type TranslationBoundary, type UnprovedFnAssumption} from './assumptions.ts'
+// Guard synthesis and rule repair (core/synth.ts): derive weakest linear guards via Fourier-Motzkin projection, verified by the kernel.
+export {projectLinear, replaceFlag, repairRule, synthesizeGuard, synthesizeMachineGuard, type SynthesizeGuardOptions, type SynthesizeGuardResult, type TightWitness} from './synth.ts'
+// Provable TypeScript runtime policy shields (core/shield.ts): multi-flag runtime gating, gdp-ts proof minting, red-team auditing, and trace export.
+export {ShieldDenied, createShield, deserializeShieldState, redTeam, serializeShieldState, type PolicyShield, type RedTeamFinding, type RedTeamReport, type SerializedShieldState, type ShieldDecision, type ShieldDecisionKind, type ShieldEvent, type ShieldOptions} from './shield.ts'
+// Rule evolution (core/evolve.ts): semantic rule diffing and live-state migration safety proofs.
+export {diffRules, proveMigration, type DiffDirectionVerdict, type DiffRelation, type DiffRulesOptions, type DiffRulesResult, type ProveMigrationOptions, type ProveMigrationResult} from './evolve.ts'
+// Modular assume-guarantee compositional contracts (core/contracts.ts).
+export {contract, proveContract, proveWithContracts, type ContractCertificate, type ContractInput, type ContractSpec, type MapWriteShape, type ProveWithContractsResult} from './contracts.ts'
+// Relational tables, foreign keys, and grouped aggregates (core/tables.ts).
+export {BuiltRelationalRule, RelationalRuleBuilder, TableDef, countBy, relationalRule, sumBy, table, type AggregateDef, type AggregateRef, type ForeignKeyDef, type TableMutation, type TableRef} from './tables.ts'
+// Parameterized per-key liveness (core/keyed-live.ts).
+export {leadsToForAll, proveLeadsToForAll, type ForAllLiveness, type KeyedHelpfulSpec, type KeyedLivenessSpec} from './keyed-live.ts'
+// First-class quorum and threshold counting theories (core/quorum.ts).
+export {proveQuorumPigeonhole, quorum, quorumTheory, type QuorumPolicyKind, type QuorumSpec, type QuorumTheory} from './quorum.ts'
+// Rule hygiene audits and tight extremal bounds (core/inspect.ts).
+export {auditMachine, auditRule, boundsOf, boundsOfMachine, type AlwaysTrueFlagFinding, type AuditOptions, type AuditReport, type BoundResult, type BoundWitness, type BoundsOptions, type BoundsReport, type DeadFlagFinding, type ShadowedArmFinding, type VacuousStepLawFinding} from './inspect.ts'

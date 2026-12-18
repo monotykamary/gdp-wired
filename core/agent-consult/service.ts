@@ -4,6 +4,8 @@ import {search,interpret,type Machine,type Law,type State} from '../../core/mach
 import type {StepLaw} from '../../kernel/kernel.ts'
 import {inferLaws} from '../../core/infer.ts'
 import {refinement,agree} from '../../core/compose.ts'
+import {auditMachine,boundsOfMachine} from '../../core/inspect.ts'
+import {synthesizeMachineGuard} from '../../core/synth.ts'
 import {machineAssumptions} from '../../core/assumptions.ts'
 import {completeWorkProfile} from '../../core/work-profile.ts'
 import {workLedger,BudgetExpired} from '../../core/work-admission.ts'
@@ -108,6 +110,22 @@ export function execute(tool:unknown,args:unknown){
         const stepLawsOk=!sls.length||(Boolean(stepAfter?.proven&&stepAfter?.checked))
         const stepBeforeOk=!sls.length||(Boolean(stepBefore?.proven&&stepBefore?.checked))
         return {subject:binding(b,ls,sls),before:binding(a,ls,sls),result:{stillHold:rows.filter(r=>r.after.proven&&r.after.checked).map(r=>r.law),newlyBroken:rows.filter(r=>r.counterexample).map(r=>({law:r.law,trace:r.counterexample})),lostProof:[...rows.filter(r=>r.before.proven&&r.before.checked&&!(r.after.proven&&r.after.checked)&&!r.counterexample).map(r=>r.law),...(sls.length&&stepBeforeOk&&!stepLawsOk?sls.map(s=>s.name):[])],verdicts:rows,...(sls.length?{stepLaws:{before:stepBefore,after:stepAfter}}:{}),behaviour:{scope:'after refines before under the implementation precondition; identity input witness, equality state/map relation; not bidirectional equivalence',status:refines?'checked-refinement':difference?'bounded-difference':'unresolved',relation,allowed,trace:difference,stateNames:{a:'after',b:'before'}}},statusEvidence:[{...binding(a,ls,sls),proven:rows.every(r=>r.before.proven&&r.before.checked)&&stepBeforeOk,checked:rows.every(r=>r.before.proven&&r.before.checked)&&stepBeforeOk,laws:[...ls.map(l=>l.name),...sls.map(s=>s.name)]},{...binding(b,ls,sls),proven:rows.every(r=>r.after.proven&&r.after.checked)&&stepLawsOk,checked:rows.every(r=>r.after.proven&&r.after.checked)&&stepLawsOk,laws:[...ls.map(l=>l.name),...sls.map(s=>s.name)]}],explanation:`${b.unit}: ${rows.filter(r=>r.counterexample).length} previously checked law(s) now have a real counterexample; ${rows.filter(r=>r.after.proven&&r.after.checked).length} remain checked. Behaviour uses the existing compose.refinement machine and both invariant and request-admissibility checks; an unknown proof is not itself a behaviour difference.`}
+      }
+      if(q.tool==='audit'){
+        const u=q.subject!
+        const report=invoke(()=>quietly(()=>auditMachine(u.rule,ls,{stepLaws:sls})))
+        return {subject:binding(u,ls,sls),result:report,explanation:`${u.unit}: audit ${report.clean?'found no dead flags, vacuous step laws, shadowed arms, or unsatisfiable pre/assume':'flagged hygiene issue(s) proven unreachable/vacuous by the kernel'}.`}
+      }
+      if(q.tool==='bounds'){
+        const u=q.subject!, basis=q.over??u.rule.params.map(p=>({op:'var' as const,name:p}))
+        const report=invoke(()=>quietly(()=>boundsOfMachine(u.rule,q.target!,basis,{laws:ls,direction:q.direction??'upper',witnessDepth:q.budget.depth,witnessBound:q.budget.bound})))
+        return {subject:binding(u,ls),result:report,explanation:`${u.unit}: extremal bound search for ${report.target} completed (upper: ${report.upper?.text??'none'}, lower: ${report.lower?.text??'none'}).`}
+      }
+      if(q.tool==='synthesize_guard'){
+        const u=q.subject!
+        const res=invoke(()=>quietly(()=>synthesizeMachineGuard(u.rule,q.flag!,ls,{stepLaws:sls,...(q.reads?{reads:q.reads}:{}),search:false})))
+        const proven=res.proven===true&&res.checked===true
+        return {subject:binding(u,ls,sls),label:proven?'proven':'not adequate',result:{proven,checked:res.checked,flag:res.flag,guard:res.guard??null,guardSource:res.guardSource??null,weakest:res.weakest??null,tightWitness:res.tightWitness??null,why:res.why??null},explanation:`${u.unit}: synthesize_guard on flag "${q.flag!}" ${proven?`synthesized kernel-checked guard ${res.guardSource??''}${res.weakest?' (weakest)':''}`:`did not close (${res.why??'unknown'})`}.`}
       }
       return refuse('unknown-tool','Use a documented tool.','No implementation for this tool')
     }))

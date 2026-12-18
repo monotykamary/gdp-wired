@@ -204,6 +204,38 @@
       "types": "./dist/core/tla.d.ts",
       "default": "./dist/core/tla.js"
     },
+    "./synth": {
+      "types": "./dist/core/synth.d.ts",
+      "default": "./dist/core/synth.js"
+    },
+    "./shield": {
+      "types": "./dist/core/shield.d.ts",
+      "default": "./dist/core/shield.js"
+    },
+    "./evolve": {
+      "types": "./dist/core/evolve.d.ts",
+      "default": "./dist/core/evolve.js"
+    },
+    "./contracts": {
+      "types": "./dist/core/contracts.d.ts",
+      "default": "./dist/core/contracts.js"
+    },
+    "./tables": {
+      "types": "./dist/core/tables.d.ts",
+      "default": "./dist/core/tables.js"
+    },
+    "./keyed-live": {
+      "types": "./dist/core/keyed-live.d.ts",
+      "default": "./dist/core/keyed-live.js"
+    },
+    "./quorum": {
+      "types": "./dist/core/quorum.d.ts",
+      "default": "./dist/core/quorum.js"
+    },
+    "./inspect": {
+      "types": "./dist/core/inspect.d.ts",
+      "default": "./dist/core/inspect.js"
+    },
     "./browser": {
       "types": "./dist/core/browser.d.ts",
       "default": "./dist/browser/gdp-wired.js"

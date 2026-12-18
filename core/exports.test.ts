@@ -254,6 +254,32 @@ test('the standalone checker is the package\'s second bin, and its reader and ch
   for (const fn of ['checkDocument', 'goalsOf', 'toInterchange', 'fromInterchange']) expect(typeof mod[fn]).toBe('function')
 })
 
+test('TypeScript workflow subpaths (synth, shield, evolve, contracts, tables, keyed-live, quorum, inspect) are exported, built, and re-exported from root', async () => {
+  const expected: [string, string[]][] = [
+    ['./synth', ['synthesizeGuard', 'repairRule', 'synthesizeMachineGuard']],
+    ['./shield', ['createShield', 'redTeam', 'serializeShieldState', 'deserializeShieldState']],
+    ['./evolve', ['diffRules', 'proveMigration']],
+    ['./contracts', ['contract', 'proveContract', 'proveWithContracts']],
+    ['./tables', ['table', 'sumBy', 'countBy', 'relationalRule']],
+    ['./keyed-live', ['leadsToForAll', 'proveLeadsToForAll']],
+    ['./quorum', ['quorum', 'quorumTheory', 'proveQuorumPigeonhole']],
+    ['./inspect', ['auditRule', 'auditMachine', 'boundsOf', 'boundsOfMachine']],
+  ]
+  const rootMod = await import(built ? pkg.name : `${root}core/dsl.ts`) as Record<string, unknown>
+  for (const [sub, fns] of expected) {
+    const e = pkg.exports[sub]!
+    expect(e).toBeDefined()
+    const src = e.default.replace(/^\.\/dist\//, '').replace(/\.js$/, '.ts')
+    expect(e.types).toBe(e.default.replace(/\.js$/, '.d.ts'))
+    expect(build.files).toContain(src)
+    const mod = await import(built ? `${pkg.name}/${sub.slice(2)}` : `${root}${src}`) as Record<string, unknown>
+    for (const fn of fns) {
+      expect(mod[fn]).toBeDefined()
+      expect(rootMod[fn]).toBeDefined()
+    }
+  }
+})
+
 // The tarball as npm packs it (built first where dist/ isn't): every export's module and types, the bin, and every
 // file a front end runs beside its module, for every language (its reader, its harness, Solidity's replay contracts),
 // each one the code names too. (0.43.0's lacked sol/harness.py and Replay.sol: a .sol check waited forever.)

@@ -198,3 +198,49 @@ test('1-key maps, forall invariants, 1-step stepLaws, assumption ledger, and esc
     expect((badMap.refusal as {code:string}).code).toBe('unbound-map')
   }finally{await session.close()}
 },60_000)
+
+test('audit, bounds, and synthesize_guard tools work end-to-end through agent-consult',async()=>{
+  const session=createConsultation()
+  const flaggedBudget={
+    unit:'flagged_budget',
+    rule:{
+      name:'flagged budget',
+      params:['b','m'],
+      inputs:['c'],
+      state:{s:{op:'const' as const,value:0}},
+      step:{
+        flags:{
+          admit:{op:'<=' as const,a:{op:'const' as const,value:0},b:{op:'const' as const,value:0}},
+          deadFlag:{op:'<' as const,a:{op:'var' as const,name:'c'},b:{op:'const' as const,value:0}},
+        },
+        state:{
+          s:{op:'if' as const,c:{op:'flag' as const,name:'admit'},then:{op:'add' as const,a:{op:'var' as const,name:'s'},b:{op:'min' as const,a:{op:'var' as const,name:'c'},b:{op:'var' as const,name:'m'}}},else:{op:'var' as const,name:'s'}},
+        },
+      },
+    },
+  }
+  const boundedLaw=[{name:'spend within b + m',holds:{op:'<=' as const,a:{op:'var' as const,name:'s'},b:{op:'add' as const,a:{op:'var' as const,name:'b'},b:{op:'var' as const,name:'m'}}}}]
+  try{
+    const audited=await session.call('audit',{subject:flaggedBudget,budget:limits}) as Record<string,unknown>
+    expect(audited.ok).toBe(true)
+    const auditRes=audited.result as {clean:boolean,deadFlags:{name:string}[]}
+    expect(auditRes.clean).toBe(false)
+    expect(auditRes.deadFlags.map(f=>f.name)).toEqual(['deadFlag'])
+
+    const synth=await session.call('synthesize_guard',{subject:flaggedBudget,flag:'admit',laws:boundedLaw,reads:['s','b','m'],budget:limits}) as Record<string,unknown>
+    expect(synth.ok).toBe(true)
+    const synthRes=synth.result as {proven:boolean,checked:boolean,guardSource:string,weakest:boolean}
+    expect(synthRes.proven).toBe(true)
+    expect(synthRes.checked).toBe(true)
+    expect(synthRes.guardSource).toContain('s.atMost(b)')
+    expect(synthRes.weakest).toBe(true)
+
+    const bnd=await session.call('bounds',{subject:budget(),target:{op:'var',name:'spent'},budget:{...limits,depth:4,bound:3}}) as Record<string,unknown>
+    expect(bnd.ok).toBe(true)
+    const bndRes=bnd.result as {upper:{proven:boolean,checked:boolean,text:string,tight:boolean}}
+    expect(bndRes.upper.proven).toBe(true)
+    expect(bndRes.upper.checked).toBe(true)
+    expect(bndRes.upper.text).toBe('cap')
+    expect(bndRes.upper.tight).toBe(true)
+  }finally{await session.close()}
+},60_000)
