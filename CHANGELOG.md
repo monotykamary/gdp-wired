@@ -3,6 +3,14 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.69.0
+
+### Added
+
+- **Independent TLA-ts trace replay (`replayTlaTsTrace`, `core/tla.ts`, `core/browser.ts`):** Replays counterexample traces returned by `checkWithTlaTs` (`recordInputs: true`) directly on `gdp-wired`'s own `interpret(m)` across scalars, string enums, `FunctionValue` maps, and liveness `loopStart` lassos, rejecting tampered states so `tla-ts` obeys the same untrusted-backend contract as `replayEverystateTrace`.
+- **SANY/TLC parity fixtures (`compare/tla/run.ts --parity`):** Adds map (`DayCap`), recurrence (`RecurCap`), and `symmetryView` (`SymMap`) fixtures for verifying SANY validity and state-count parity across Everystate and TLA-ts.
+- **Explicit finite-checker boundary documentation (`docs/comparison.md`, `compare/tla/README.md`, `README.md`, `skills/gdp-wired/`):** Documents the asymmetric split between `gdp-wired` (unbounded symbolic proof authority), Everystate (synchronous in-prover hooks, WASM, `conform`), and TLA-ts (zero-JVM SANY/TLC parity oracle, multi-worker Node checking, standalone `npx tla` on surrounding JS glue—not a proof source or TypeScript reader foundation).
+
 ## 0.68.0
 
 ### Added
