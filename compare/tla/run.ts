@@ -1,10 +1,26 @@
 // Run each pair in a fresh process so RSS and timeouts belong to one case.
 import {spawnSync} from 'node:child_process'
-import {explainVerdict, min, nat, oneOf, proveRule, rule, when} from '../../core/dsl.ts'
+import {explainVerdict, forall, min, nat, oneOf, proveRule, recur, rule, when} from '../../core/dsl.ts'
 import {checkWithEverystate, checkWithTlaTs, type ToTlaOptions} from '../../core/tla.ts'
 import {accounts, accountsLaw} from '../../examples/infer.ts'
 
 function fixture(name: string): {r: Parameters<typeof proveRule>[0], law: Parameters<typeof proveRule>[1][number], options: ToTlaOptions} {
+  if (name === 'maps') {
+    const r = rule('DayCap').params({b: nat}).inputs({k: nat, c: nat}).maps({Day: 0})
+      .step(({b, k, c, Day}) => ({Day: Day.set(k, when(Day.at(k).plus(c).atMost(b), Day.at(k).plus(c), Day.at(k)))}))
+    return {r, options: {params: {b: 3}, inputs: {k: 1, c: 2}, keys: 2}, law: r.law('day cap', ({Day, b}) => forall(d => Day.at(d).atMost(b)))}
+  }
+  if (name === 'recur') {
+    const stepFn = recur('capStep', {args: [], zero: 0, next: (_x, prev) => min(prev.plus(1), 3)}, {bounded: (_x, v) => v.atMost(3)})
+    const r = rule('RecurCap').inputs({n: nat}).state({x: 0}).fns({stepFn})
+      .step(({n, stepFn}) => ({x: stepFn(n)}))
+    return {r, options: {inputs: {n: 4}}, law: r.law('bounded', ({x}) => x.atMost(3))}
+  }
+  if (name === 'symView') {
+    const r = rule('SymMap').inputs({k: nat}).maps({M: 0})
+      .step(({k, M}) => ({M: M.set(k, min(M.at(k).plus(1), 2))}))
+    return {r, options: {inputs: {k: 2}, keys: 3, symmetryView: true}, law: r.law('cell cap', ({M}) => forall(k => M.at(k).atMost(2)))}
+  }
   if (name === 'ring') {
     // Three sites can pass a token to their successor. Only its owner may send.
     const r = rule('Ring').inputs({sender: oneOf('A','B','C')}).state({a: 1, b: 0, c: 0})
@@ -58,10 +74,14 @@ function fixture(name: string): {r: Parameters<typeof proveRule>[0], law: Parame
 }
 
 const cases = ['counter10', 'counter1T', 'budget', 'miss', 'uncapped', 'queue', 'mutex', 'mutexBroken', 'ring', 'ledger', 'pipeline', 'largeInput']
-const [name, engine] = process.argv.slice(2)
+const parityCases = ['maps', 'recur', 'symView']
+const args = process.argv.slice(2)
+const parityOnly = args[0] === '--parity'
+const [name, engine] = parityOnly ? [undefined, undefined] : args
 if (!name) {
   const finite = new Map<string, number>()
-  for (const id of cases) for (const backend of ['proof', 'everystate', 'tla']) {
+  const runCases = parityOnly ? parityCases : cases
+  for (const id of runCases) for (const backend of ['proof', 'everystate', 'tla']) {
     if (id === 'counter1T' && backend !== 'proof') {
       console.log(JSON.stringify({id, backend, status: 'skipped-state-budget'}))
       continue

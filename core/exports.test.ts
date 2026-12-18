@@ -161,7 +161,7 @@ test('TLA+ / Everystate integration: public subpath, declarations and zero every
   for (const fn of [
     'toTla', 'traceToObservations', 'traceToJsonl', 'encodePartialObservation',
     'checkWithEverystate', 'checkWithTlaTs', 'conformWithEverystate', 'conformLogWithEverystate', 'createTraceRecorder',
-    'replayEverystateTrace', 'falsifyWithEverystate', 'falsifyMachineWithEverystate',
+    'replayEverystateTrace', 'replayTlaTsTrace', 'falsifyWithEverystate', 'falsifyMachineWithEverystate',
     'findLassoWithEverystate', 'findLoopLassoWithEverystate',
     'sampleStatesWithEverystate', 'vetCandidatesWithEverystate',
   ]) expect(typeof mod[fn]).toBe('function')

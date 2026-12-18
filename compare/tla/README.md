@@ -69,17 +69,35 @@ in [the example](../../examples/budget.ts), use
 
 ```ts
 import {check} from 'tla'
-import {checkWithTlaTs} from 'gdp-wired/tla'
+import {checkWithTlaTs, replayTlaTsTrace} from 'gdp-wired/tla'
 
 const {emitted, result, exhaustive} = await checkWithTlaTs(budget, check, {
-  params: {b: 5, m: 2}, inputs: {c: 4}, laws: [bounded],
+  params: {b: 5, m: 2}, inputs: {c: 4}, laws: [bounded], recordInputs: true,
 })
-if (!exhaustive) console.error(result.status, result.violation, emitted.cfg)
+if (!exhaustive) {
+  const replayed = replayTlaTsTrace(budget, emitted, result)
+  console.error(result.status, replayed.verified ? replayed.requests : result.violation, emitted.cfg)
+}
 ```
 
 `exhaustive` requires success and an empty queue for the emitted model.
 The result preserves backend diagnostics. Pass `onPrint` or `tlaOptions` to
 forward output handlers or TLC flags (`workers`, `maxSetSize`, etc.).
 Exceptions propagate, and overlapping calls to `checkWithTlaTs` are serialized
-automatically per process. The adapter never supplies evidence to the proof
+automatically per process. `replayTlaTsTrace` independently replays any
+counterexample on `gdp-wired`'s own interpreter before you minimize or convert
+it into regression tests. The adapter never supplies evidence to the proof
 kernel; choose finite domains and state constraints that terminate exploration.
+
+Run `TLA_PACKAGE="$dir/node_modules/tla/dist/index.js" bun compare/tla/run.ts --parity`
+to also check SANY/TLC state-count parity across maps, `recur`, and `symmetryView`.
+
+### Boundary with Everystate and TypeScript extraction
+
+- **Everystate** owns `gdp-wired`'s synchronous in-prover hooks (`falsify*`, `findLasso*`,
+  `sampleStates*`, `vetCandidates*`), browser WASM pairing, and JSONL trace `conform`.
+- **TLA-ts** owns zero-JVM SANY-strict / multi-worker Node checking of `toTla` specs
+  (and standalone `npx tla` checks of surrounding JS/TS interleavings outside `gdp-wired`'s
+  fragment). Its TypeScript compiler lowers to an operational `ESRuntime` VM for concrete
+  BFS rather than symbolic `Model` extraction, so it is a finite checker and SANY oracle,
+  not a `gdp-wired` TypeScript reader foundation.

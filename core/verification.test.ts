@@ -5,8 +5,8 @@ import {join} from 'node:path'
 import {spawnSync} from 'node:child_process'
 import {check} from './cli.ts'
 import {extract} from './extract.ts'
-import {explainVerdict, min, nat, rule} from './dsl.ts'
-import {checkWithTlaTs} from './tla.ts'
+import {explainVerdict, forall, min, nat, oneOf, recur, rule, when} from './dsl.ts'
+import {checkWithTlaTs, replayTlaTsTrace, toTla} from './tla.ts'
 
 test('annotated plain TypeScript with a cap gets a proof and separate source evidence', async () => {
   const result = await check([join(import.meta.dir, '../examples/billing.ts')], {propose: false})
@@ -135,6 +135,70 @@ test('TLA-ts receives hygienic helpers, forwards options, serializes calls, and 
   expect(first.status).toBe('fulfilled')
   expect(second.status).toBe('rejected')
   expect(third.status).toBe('fulfilled')
+})
+
+test('replayTlaTsTrace independently verifies TLA-ts traces (scalars, enums, maps, lassos) and rejects tampered states', async () => {
+  const uncapped = rule('Uncapped').params({b: nat, m: nat}).inputs({c: nat, mode: oneOf('add', 'skip')}).maps({M: 0}).state({s: 0})
+    .step(({b, c, mode, M, s}) => ({
+      s: when(mode.is('add').and(s.lt(b)), s.plus(c), s),
+      M: M.set(0, when(mode.is('add').and(s.lt(b)), M.at(0).plus(c), M.at(0))),
+    }))
+  const law = uncapped.law('bound', ({s, b, m}) => s.atMost(b.plus(m)))
+  const emitted = toTla(uncapped, {params: {b: 5, m: 2}, inputs: {c: 10}, keys: 2, laws: [law], recordInputs: true})
+  const recC = emitted.names.recordedInputs!.c!, recMode = emitted.names.recordedInputs!.mode!
+  const goodResult = {
+    status: 'invariant-violation',
+    violation: {
+      name: 'Inv_bound',
+      trace: [
+        {state: {s: 0, M: {kind: 'Function', domain: [0, 1], range: [0, 0]}, [recC]: 0, [recMode]: 'add'}},
+        {action: 'Step', state: {s: 10, M: {kind: 'Function', domain: [0, 1], range: [10, 0]}, [recC]: 10, [recMode]: 'add'}},
+      ],
+    },
+  }
+  const verified = replayTlaTsTrace(uncapped, emitted, goodResult)
+  expect(verified.verified).toBe(true)
+  expect(verified.requests).toEqual([{c: 10, mode: 0}])
+  expect(verified.states.at(-1)!.scalars.s).toBe(10)
+
+  // Tampered state (claims s = 9 instead of 10) must be rejected.
+  const tampered = replayTlaTsTrace(uncapped, emitted, {
+    status: 'invariant-violation',
+    violation: {
+      name: 'Inv_bound',
+      trace: [
+        goodResult.violation.trace[0]!,
+        {action: 'Step', state: {s: 9, M: {kind: 'Function', domain: [0, 1], range: [10, 0]}, [recC]: 10, [recMode]: 'add'}},
+      ],
+    },
+  })
+  expect(tampered.verified).toBe(false)
+  expect(tampered.mismatch).toContain('scalar s')
+
+  // Lasso loopStart is preserved cleanly.
+  const lassoed = replayTlaTsTrace(uncapped, emitted, {
+    status: 'liveness-violation',
+    violation: {
+      name: 'Live',
+      loopStart: 1,
+      trace: [
+        goodResult.violation.trace[0]!,
+        goodResult.violation.trace[1]!,
+        {action: 'Step', state: {s: 10, M: {kind: 'Function', domain: [0, 1], range: [10, 0]}, [recC]: 0, [recMode]: 'skip'}},
+      ],
+    },
+  })
+  expect(lassoed.verified).toBe(true)
+  expect(lassoed.lasso).toMatchObject({loopTo: 1, stuttering: false})
+
+  // Emitted TLA+ for recur, maps, and symmetryView keeps binders hygienic against colliding module names.
+  const stepFn = recur('capStep', {args: [], zero: 0, next: (_x, prev) => min(prev.plus(1), 3)}, {bounded: (_x, v) => v.atMost(3)})
+  const tricky = rule('Tricky').params({k: nat, x: nat, p: nat}).inputs({a: nat}).maps({f: 0}).fns({stepFn})
+    .step(({a, f, stepFn}) => ({f: f.set(a, stepFn(a))}))
+  const trickyTla = toTla(tricky, {params: {k: 1, x: 1, p: 1}, inputs: {a: 1}, keys: 2, symmetryView: true, laws: [tricky.law('cap', ({f}) => forall(i => f.at(i).atMost(3)))]}).tla
+  expect(trickyTla).not.toContain('(_x)')
+  expect(trickyTla).not.toContain('(_k)')
+  expect(trickyTla).not.toContain('GdpGet(f, k, d) ==')
 })
 
 test('proof summaries separate failed induction and translation coverage from a proof', () => {

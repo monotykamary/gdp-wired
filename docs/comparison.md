@@ -207,6 +207,32 @@ So they compose too. Coding agents should consult gdp-wired first (`gdp-wired-ag
 proofs, and escalate to a Lean agent only at the wall—under a statement-pinned, axiom-audited verification gate so an
 agent can never silently weaken the theorem or introduce axioms.
 
+## Against finite model checkers (Everystate and TLA-ts)
+
+[Everystate](https://www.npmjs.com/package/everystate) and [TLA-ts](https://github.com/aidenybai/tla-ts) (`tla`) both
+model-check TLA+ specifications without a JVM, and `gdp-wired/tla` integrates with both as optional, untrusted
+companions (zero runtime dependency). They solve a different problem from `gdp-wired`, and they have distinct roles
+relative to each other:
+
+| | `gdp-wired` | Everystate | TLA-ts (`tla`) |
+| --- | --- | --- | --- |
+| Primary guarantee | **Unbounded symbolic proof** over all $\mathbb{N}/\mathbb{Z}/\mathbb{Q}$, arbitrary map keys, and arbitrary trace lengths | **Bounded exhaustive BFS** over finite parameter/input domains | **Bounded exhaustive BFS** over finite domains (plus separate manual `tla tlapm` proofs) |
+| Boundary & scale bugs (`miss`, `counter1T`) | Proves or refutes over all values (`compare/tla/README.md`) | Only speaks for the configured finite domain | Only speaks for the configured finite domain (TS default: `number ∈ -3..3`) |
+| Role inside `gdp-wired/tla` | Proof authority (small kernel + Lean 4 replay) | Fast synchronous Rust/WASM engine for in-prover falsification (`falsify*`), lasso seeding (`findLasso*`), trace/log conformance (`conform*`), deep/symmetry sampling, and browser/Worker pairing | Zero-JVM SANY-strict / multi-worker Node TLC check (`checkWithTlaTs`) and independent replay (`replayTlaTsTrace`); differential SANY/TLC oracle for `toTla(...)` |
+| Standalone TS interleavings | Restricted to its decidable stateful-rule fragment | Checks `.tla`/`.cfg` specs (not raw TS) | Drop-in `npx tla file.ts` for bounded interleaving/temporal checks on surrounding JS/TS glue |
+| Trust boundary | Kernel + Lean 4 twin (standard axioms only) | Untrusted; traces replayed on `interpret(m)` via `replayEverystateTrace` | Untrusted; traces replayed on `interpret(m)` via `replayTlaTsTrace` |
+
+Why the integration is deliberately asymmetric:
+
+- **Everystate owns the internal hooks.** It is synchronous, re-entrant, 2–4× faster on small models (`compare/tla/results.jsonl`),
+  ships a browser WASM build, and provides `conform` for production JSONL trace conformance.
+- **TLA-ts owns SANY/TLC parity and surrounding JS exploration.** It gives `toTla(...)` a zero-JVM SANY/TLC cross-check
+  and multi-worker Node checking (`checkWithTlaTs` + `replayTlaTsTrace`), and `npx tla` works directly on messy JS/TS
+  glue outside `gdp-wired`'s fragment.
+- **Neither is a proof source or a TypeScript reader.** A passing finite run never supplies evidence to `gdp-wired`'s
+  kernel, and `tla-ts`'s TS compiler targets an operational `ESRuntime` VM for concrete BFS rather than symbolic `Model`
+  extraction (`compare/tla/README.md`).
+
 ## gdp-wired's scope in detail
 
 | It expresses and proves | It does not (today) |

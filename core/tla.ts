@@ -2826,27 +2826,27 @@ function splitTlaTuple(line: string): string[] | undefined {
   return parts
 }
 
-/**
- * Independently replays a counterexample trace returned by `everystate` (`check` with `recordInputs: true`) on
- * `gdp-wired`'s own `interpret(m)`. Never trusts `everystate`: returns `verified: true` only when every step is
- * allowed by `m` and every scalar and in-domain map cell matches `everystate`'s trace state.
- */
-export function replayEverystateTrace(target: TlaTarget, emitted: TlaEmission, output: EverystateCheckOutput): EverystateReplayResult {
+type RawTraceStep = {
+  readCell: (varName: string) => unknown
+}
+
+function replayTlaTrace(
+  target: TlaTarget,
+  emitted: TlaEmission,
+  steps: readonly RawTraceStep[],
+  readScalar: (raw: unknown, what: string, enumLabels?: readonly string[]) => number,
+  readMap: (raw: unknown, what: string) => Map<number, number>,
+  loopTo: number | undefined,
+  backend: string,
+  fnName: string,
+): EverystateReplayResult {
   const {machine: rawMachine} = unwrap(target)
   const m = rawMachine.sums && Object.keys(rawMachine.sums).length ? sumRuntime(rawMachine) : rawMachine
-  const trace = output.result.trace
-  if (!trace || !trace.length) return {verified: false, params: emitted.params, requests: [], states: [], mismatch: 'everystate returned no trace'}
+  if (!steps.length) return {verified: false, params: emitted.params, requests: [], states: [], mismatch: `${backend} returned no trace`}
 
   const recIn = emitted.names.recordedInputs, recIm = emitted.names.recordedInputMaps
   if ((m.inputs.length && !recIn) || ((m.inputMaps?.length ?? 0) && !recIm)) {
-    throw new Error(`replayEverystateTrace(${m.name}): emission was created without recordInputs: true`)
-  }
-  const col = new Map<string, number>()
-  output.model.vars.forEach((v, idx) => col.set(v.name, idx))
-  const cellOf = (step: EverystateTraceStep, varName: string): string => {
-    const idx = col.get(varName)
-    if (idx === undefined || idx >= step.state.length) throw new Error(`replayEverystateTrace(${m.name}): trace is missing variable ${varName}`)
-    return step.state[idx]!
+    throw new Error(`${fnName}(${m.name}): emission was created without recordInputs: true`)
   }
 
   const run = interpret(m)
@@ -2855,18 +2855,18 @@ export function replayEverystateTrace(target: TlaTarget, emitted: TlaEmission, o
   }
 
   const strEnums = emitted.stringEnums ?? {}
-  const checkStateMatches = (st: State, step: EverystateTraceStep, stepIdx: number): string | undefined => {
+  const checkStateMatches = (st: State, step: RawTraceStep, stepIdx: number): string | undefined => {
     for (const [s, tlaVar] of Object.entries(emitted.names.scalars)) {
-      const want = parseTlaValue(cellOf(step, tlaVar), tlaVar, strEnums[s])
+      const want = readScalar(step.readCell(tlaVar), tlaVar, strEnums[s])
       const got = st.scalars[s]!
-      if (got !== want) return `state ${stepIdx}: scalar ${s} is ${got} in interpret(m), ${want} in everystate`
+      if (got !== want) return `state ${stepIdx}: scalar ${s} is ${got} in interpret(m), ${want} in ${backend}`
     }
     for (const [mp, tlaVar] of Object.entries(emitted.names.maps)) {
-      const wantMap = parseTlaIntMap(cellOf(step, tlaVar), tlaVar)
+      const wantMap = readMap(step.readCell(tlaVar), tlaVar)
       const dflt = (st.defaults && Object.hasOwn(st.defaults, mp) ? st.defaults[mp]! : undefined) ?? m.maps![mp]!
       for (const [k, want] of wantMap) {
         const got = st.maps[mp]?.get(k) ?? dflt
-        if (got !== want) return `state ${stepIdx}: ${mp}[${k}] is ${got} in interpret(m), ${want} in everystate`
+        if (got !== want) return `state ${stepIdx}: ${mp}[${k}] is ${got} in interpret(m), ${want} in ${backend}`
       }
     }
     return undefined
@@ -2875,15 +2875,15 @@ export function replayEverystateTrace(target: TlaTarget, emitted: TlaEmission, o
   let st = run.init(emitted.params)
   const states: State[] = [st]
   const requests: Request[] = []
-  const initDiff = checkStateMatches(st, trace[0]!, 0)
+  const initDiff = checkStateMatches(st, steps[0]!, 0)
   if (initDiff) return {verified: false, params: emitted.params, requests, states, mismatch: initDiff}
 
-  for (let i = 1; i < trace.length; i++) {
-    const step = trace[i]!
+  for (let i = 1; i < steps.length; i++) {
+    const step = steps[i]!
     const req: Request = {}
-    for (const inp of m.inputs) req[inp] = parseTlaValue(cellOf(step, recIn![inp]!), recIn![inp]!, strEnums[inp])
+    for (const inp of m.inputs) req[inp] = readScalar(step.readCell(recIn![inp]!), recIn![inp]!, strEnums[inp])
     for (const im of m.inputMaps ?? []) {
-      const parsed = parseTlaIntMap(cellOf(step, recIm![im]!), recIm![im]!)
+      const parsed = readMap(step.readCell(recIm![im]!), recIm![im]!)
       const sparse = new Map<number, number>()
       for (const [k, v] of parsed) if (v !== 0) sparse.set(k, v)
       req[im] = sparse
@@ -2898,13 +2898,41 @@ export function replayEverystateTrace(target: TlaTarget, emitted: TlaEmission, o
     states.push(st)
   }
 
-  const loopTo = output.result.loopTo
   const lasso: EverystateLasso | undefined = loopTo === -1
     ? {loopTo: -1, stuttering: true, stem: requests, cycle: []}
     : loopTo !== undefined && loopTo >= 0 && loopTo < states.length
       ? {loopTo, stuttering: false, stem: requests.slice(0, loopTo), cycle: requests.slice(loopTo)}
       : undefined
   return {verified: true, params: emitted.params, requests, states, ...(lasso ? {lasso} : {})}
+}
+
+/**
+ * Independently replays a counterexample trace returned by `everystate` (`check` with `recordInputs: true`) on
+ * `gdp-wired`'s own `interpret(m)`. Never trusts `everystate`: returns `verified: true` only when every step is
+ * allowed by `m` and every scalar and in-domain map cell matches `everystate`'s trace state.
+ */
+export function replayEverystateTrace(target: TlaTarget, emitted: TlaEmission, output: EverystateCheckOutput): EverystateReplayResult {
+  const {machine: rawMachine} = unwrap(target)
+  const trace = output.result.trace ?? []
+  const col = new Map<string, number>()
+  output.model.vars.forEach((v, idx) => col.set(v.name, idx))
+  const steps: RawTraceStep[] = trace.map(step => ({
+    readCell: (varName: string) => {
+      const idx = col.get(varName)
+      if (idx === undefined || idx >= step.state.length) throw new Error(`replayEverystateTrace(${rawMachine.name}): trace is missing variable ${varName}`)
+      return step.state[idx]!
+    },
+  }))
+  return replayTlaTrace(
+    target,
+    emitted,
+    steps,
+    (raw, what, enumLabels) => parseTlaValue(raw as string, what, enumLabels),
+    (raw, what) => parseTlaIntMap(raw as string, what),
+    output.result.loopTo,
+    'everystate',
+    'replayEverystateTrace',
+  )
 }
 
 /**
@@ -3395,6 +3423,118 @@ export function vetCandidatesWithEverystate(
     kept = kept.filter((_, i) => i !== idx)
   }
   return {kept, dropped}
+}
+
+export type TlaTsTraceStep = {
+  action?: string
+  label?: string
+  state: Record<string, unknown>
+}
+
+export type TlaTsViolation = {
+  name?: string
+  trace?: readonly TlaTsTraceStep[]
+  loopStart?: number
+}
+
+export type TlaTsCheckResultLike = {
+  status: string
+  violation?: TlaTsViolation
+}
+
+export type ReplayTlaTsOptions = {
+  /** Optional `formatValue` from `tla` for decoding non-primitive TLA-ts `Value` objects. */
+  formatValue?: (value: unknown) => string
+}
+
+function decodeTlaTsScalar(
+  value: unknown,
+  what: string,
+  enumLabels?: readonly string[],
+  formatValue?: (v: unknown) => string,
+): number {
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0) throw new Error(`replayTlaTsTrace: non-natural number ${value} for ${what}`)
+    return value
+  }
+  if (typeof value === 'boolean') return value ? 1 : 0
+  if (typeof value === 'string') {
+    if (enumLabels) {
+      const idx = enumLabels.indexOf(value)
+      if (idx >= 0) return idx
+    }
+    return parseTlaValue(value, what, enumLabels)
+  }
+  if (formatValue) return parseTlaValue(formatValue(value), what, enumLabels)
+  throw new Error(`replayTlaTsTrace: unsupported value for ${what}; pass formatValue from 'tla' if using custom Value objects`)
+}
+
+function decodeTlaTsMap(
+  value: unknown,
+  what: string,
+  formatValue?: (v: unknown) => string,
+): Map<number, number> {
+  if (typeof value === 'string') return parseTlaIntMap(value, what)
+  if (value instanceof Map) {
+    const out = new Map<number, number>()
+    for (const [k, v] of value.entries()) {
+      out.set(decodeTlaTsScalar(k, `${what} key`, undefined, formatValue), decodeTlaTsScalar(v, `${what}[${String(k)}]`, undefined, formatValue))
+    }
+    return out
+  }
+  if (value && typeof value === 'object') {
+    const fn = value as {kind?: unknown, domain?: unknown, range?: unknown}
+    if (fn.kind === 'Function' && Array.isArray(fn.domain) && Array.isArray(fn.range) && fn.domain.length === fn.range.length) {
+      const out = new Map<number, number>()
+      for (let i = 0; i < fn.domain.length; i++) {
+        const k = decodeTlaTsScalar(fn.domain[i], `${what} key`, undefined, formatValue)
+        const v = decodeTlaTsScalar(fn.range[i], `${what}[${k}]`, undefined, formatValue)
+        out.set(k, v)
+      }
+      return out
+    }
+    if (formatValue) return parseTlaIntMap(formatValue(value), what)
+    const out = new Map<number, number>()
+    for (const [k, v] of Object.entries(value)) {
+      const nk = parseTlaNat(k, `${what} key`)
+      out.set(nk, decodeTlaTsScalar(v, `${what}[${nk}]`, undefined, formatValue))
+    }
+    return out
+  }
+  if (formatValue) return parseTlaIntMap(formatValue(value), what)
+  throw new Error(`replayTlaTsTrace: unsupported function value for ${what}`)
+}
+
+/**
+ * Independently replays a counterexample trace returned by `tla-ts` (`checkWithTlaTs` with
+ * `recordInputs: true`) on `gdp-wired`'s own `interpret(m)`. Never trusts `tla-ts`: returns
+ * `verified: true` only when every step is allowed by `m` and every scalar and in-domain map
+ * cell matches the trace state.
+ */
+export function replayTlaTsTrace(
+  target: TlaTarget,
+  emitted: TlaEmission,
+  result: TlaTsCheckResultLike,
+  opts: ReplayTlaTsOptions = {},
+): EverystateReplayResult {
+  const {machine: rawMachine} = unwrap(target)
+  const trace = result.violation?.trace ?? []
+  const steps: RawTraceStep[] = trace.map(step => ({
+    readCell: (varName: string) => {
+      if (!Object.hasOwn(step.state, varName)) throw new Error(`replayTlaTsTrace(${rawMachine.name}): trace is missing variable ${varName}`)
+      return step.state[varName]
+    },
+  }))
+  return replayTlaTrace(
+    target,
+    emitted,
+    steps,
+    (raw, what, enumLabels) => decodeTlaTsScalar(raw, what, enumLabels, opts.formatValue),
+    (raw, what) => decodeTlaTsMap(raw, what, opts.formatValue),
+    result.violation?.loopStart,
+    'tla-ts',
+    'replayTlaTsTrace',
+  )
 }
 
 export type TlaTsCheckOptions = {
