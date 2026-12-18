@@ -78,6 +78,8 @@ if (!exhaustive) console.error(result.status, result.violation, emitted.cfg)
 ```
 
 `exhaustive` requires success and an empty queue for the emitted model.
-The result preserves backend diagnostics. Exceptions propagate. The adapter
-never supplies evidence to the proof kernel. Serialize calls to the checker
-and choose finite domains and state constraints that terminate exploration.
+The result preserves backend diagnostics. Pass `onPrint` or `tlaOptions` to
+forward output handlers or TLC flags (`workers`, `maxSetSize`, etc.).
+Exceptions propagate, and overlapping calls to `checkWithTlaTs` are serialized
+automatically per process. The adapter never supplies evidence to the proof
+kernel; choose finite domains and state constraints that terminate exploration.

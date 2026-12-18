@@ -43,15 +43,16 @@ alone remains unknown. The full verdict retains the proof trees or counterexampl
 
 Use `--emit-test` to save a regression for a broken scalar comparison such as `result <= limit`
 or `count <= 2`. It uses the shortest failing prefix observed during native replay, which may
-differ from the model trace. Supported targets are named TypeScript exports declared with
-`export function`, `export const`, or `export class` with no constructor parameters. Calls
-need scalar arguments. A class test constructs the subject and replays the sequence of calls.
+differ from the model trace. Supported targets are named TypeScript exports (`export function`,
+`export const`, `export class`, or `export { Name }`) with no constructor parameters. Calls
+need scalar arguments. A class test constructs the subject and replays the sequence of calls
+(or checks the initial state directly when an invariant fails immediately).
 Tests use `node:test` and can run under Bun or a Node version that loads the source TypeScript.
 Review generated tests before committing them because they contain concrete argument values.
 
-A model-only failure or unsupported comparison yields a skip reason. Existing files are protected
-by exclusive creation. Move the earlier test before regenerating it. JSON includes `regression`
-or `testSkipped` when generation was requested for a broken law.
+A model-only failure, unsupported comparison, or an already-existing test file yields a skip
+reason instead of overwriting files or aborting the run. Move the earlier test before regenerating
+it. JSON includes `regression` or `testSkipped` when generation was requested for a broken law.
 
 ### Source-law validation is mandatory for a source proof
 

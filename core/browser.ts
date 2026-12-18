@@ -21,6 +21,8 @@ export {proveKInduction} from './kind.ts'
 export {
   type CheckWithEverystateOptions,
   type CheckWithEverystateResult,
+  type CheckWithTlaTsOptions,
+  type TlaTsCheckOptions,
   type ConformSpec,
   type ConformWithEverystateOptions,
   type ConformWithEverystateResult,

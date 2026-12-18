@@ -108,6 +108,9 @@ if (!name) {
     const specifier = process.env.TLA_PACKAGE ?? 'tla'
     const {check} = await import(specifier)
     const {result, exhaustive} = await checkWithTlaTs(r, check, opts)
-    report(exhaustive ? 'exhaustive' : result.status === 'invariant-violation' ? 'refuted' : result.status, {states: 'distinctStates' in result ? result.distinctStates : undefined})
+    const status = exhaustive ? 'exhaustive'
+      : ['invariant-violation', 'property-violation', 'liveness-violation'].includes(result.status) ? 'refuted'
+        : result.status
+    report(status, {states: 'distinctStates' in result ? result.distinctStates : undefined})
   }
 }

@@ -895,9 +895,11 @@ function* checkPipeline(t: Target, o: Opts): Pipeline<RuleOut[]> {
       if (!o.emitTest || result.verdict !== 'broken') continue
       if (t.lang === 'ts' && !sys && result.run && !isTwoRuns(result.expr) && !isLeadsTo(result.expr)) {
         const built = buildLaw(x, stated[i]!, ctx)
-        result.regression = emitRegression(t.at, x, built.law, result.name, result.expr)
+        const emitted = emitRegression(t.at, x, built, result.name, result.expr)
+        if (emitted.file) result.regression = emitted.file
+        else if (emitted.skipped) result.testSkipped = emitted.skipped
       }
-      if (!result.regression) result.testSkipped = 'no supported native failing trace for this law'
+      if (!result.regression && !result.testSkipped) result.testSkipped = 'no supported native failing trace for this law'
     }
     r.laws = outsOf
     r.assumptions = ruleOutAssumptions(r, {machine: x.rule?.machine, ...(from ? {from} : {})})
@@ -1276,7 +1278,7 @@ function printRule(r: RuleOut, o: Opts) {
   for (const n of safetyWarnings) out(`  ${paint('yellow', 'warning:')} ${n}`)
   const law = (l: LawOut, proposed: boolean) => {
     out(`    ${paint(VERDICT[l.verdict], l.verdict)}${' '.repeat(Math.max(0, 9 - l.verdict.length))}${l.name}${l.from ? ' (from any state)' : ''}${proposed ? '' : `  ${paint('dim', `(${l.where})`)}`}`)
-    if (l.scope) out(`             kernel checked · ${l.scope === 'decision' ? 'all modeled inputs' : l.scope === 'any' ? 'all states allowed by the laws' : 'reachable states'} · ${l.ms} ms`)
+    if (l.scope) out(`             kernel checked · ${l.scope === 'decision' ? 'all modeled inputs' : l.scope === 'any' ? 'all states allowed by the laws' : 'reachable states'}`)
     if (l.translation) out(`             source translation: ${l.translation}${l.translationChecks === undefined ? '' : ' (' + l.translationChecks + ' native law checks)'}`)
     if (l.regression) out(`             regression test: ${l.regression}`)
     if (l.testSkipped) out(`             test skipped: ${l.testSkipped}`)

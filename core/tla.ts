@@ -1365,9 +1365,11 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     directKinds.set(name, d)
     if (d?.kind === 'div' || d?.kind === 'mod' || d?.kind === 'const') continue
     if (d?.kind === 'recur') {
-      const args = ['_x', ...d.args.map((_, i) => `_a${i}`)]
-      const envZero: Record<string, string> = Object.fromEntries(d.args.map((a, i) => [a, `_a${i}`]))
-      const envNext: Record<string, string> = {...envZero, x: '(_x - 1)', prev: `${fnNames[name]!}(_x - 1${d.args.length ? `, ${d.args.map((_, i) => `_a${i}`).join(', ')}` : ''})`}
+      const xArg = namer.fresh('x', 'x')
+      const extraArgs = d.args.map((_, i) => namer.fresh(`a${i}`, 'a'))
+      const args = [xArg, ...extraArgs]
+      const envZero: Record<string, string> = Object.fromEntries(d.args.map((a, i) => [a, extraArgs[i]!]))
+      const envNext: Record<string, string> = {...envZero, x: `(${xArg} - 1)`, prev: `${fnNames[name]!}(${xArg} - 1${extraArgs.length ? `, ${extraArgs.join(', ')}` : ''})`}
       const uses = Object.fromEntries(Object.entries(d.uses).map(([u, uf]) => {
         const full = Object.hasOwn(fnNames, `${name}.${u}`) ? `${name}.${u}` : u
         return [u, {...uf, _full: full} as Fn]
@@ -1383,15 +1385,16 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
       for (const u of Object.keys(uses)) if (!Object.hasOwn(prevFnNames, u)) delete fnNames[u]
       fnDefs.push(
         `RECURSIVE ${fnNames[name]!}(${args.map(() => '_').join(', ')})`,
-        `${fnNames[name]!}(${args.join(', ')}) == IF _x = 0 THEN ${zeroTla} ELSE ${nextTla}`,
+        `${fnNames[name]!}(${args.join(', ')}) == IF ${xArg} = 0 THEN ${zeroTla} ELSE ${nextTla}`,
       )
       continue
     }
     if (opts.fnBounds && Object.hasOwn(opts.fnBounds, name)) {
       const maxK = naturalNumber(opts.fnBounds[name], `fnBounds.${name}`)
       tabulatedFns.add(name)
-      const entries = Array.from({length: maxK + 1}, (_, k) => `IF _k = ${k} THEN ${fnValue(fn, k)}`).join(' ELSE ')
-      fnDefs.push(`${fnNames[name]!} == [_k \\in 0..${maxK} |-> ${entries} ELSE 0]`)
+      const kArg = namer.fresh('k', 'k')
+      const entries = Array.from({length: maxK + 1}, (_, k) => `IF ${kArg} = ${k} THEN ${fnValue(fn, k)}`).join(' ELSE ')
+      fnDefs.push(`${fnNames[name]!} == [${kArg} \\in 0..${maxK} |-> ${entries} ELSE 0]`)
     } else {
       throw new Error(`toTla(${m.name}): opaque JS function ${name} cannot be emitted to TLA+; pass fnBounds: {${name}: <maxKey>} to tabulate it`)
     }
@@ -2275,10 +2278,14 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
     for (const [k, mps] of byK) {
       const profName = namer.fresh(`GdpProf_${k}`, 'GdpProf')
       const bagName = namer.fresh(`GdpBag_${k}`, 'GdpBag')
-      const profExpr = mps.length === 1 ? `${mps[0]!}[_k]` : `<<${mps.map(mp => `${mp}[_k]`).join(', ')}>>`
+      const pk = namer.fresh('k', 'k')
+      const bk1 = namer.fresh('k', 'k')
+      const bk2 = namer.fresh('k', 'k')
+      const bp = namer.fresh('p', 'p')
+      const profExpr = mps.length === 1 ? `${mps[0]!}[${pk}]` : `<<${mps.map(mp => `${mp}[${pk}]`).join(', ')}>>`
       symViewDefs.push(
-        `${profName}(_k) == ${profExpr}`,
-        `${bagName} == [_p \\in {${profName}(_k) : _k \\in 0..${k - 1}} |-> Cardinality({_k \\in 0..${k - 1} : ${profName}(_k) = _p})]`,
+        `${profName}(${pk}) == ${profExpr}`,
+        `${bagName} == [${bp} \\in {${profName}(${bk1}) : ${bk1} \\in 0..${k - 1}} |-> Cardinality({${bk2} \\in 0..${k - 1} : ${profName}(${bk2}) = ${bp}})]`,
       )
       parts.push(bagName)
     }
@@ -2286,34 +2293,43 @@ export function toTla(target: TlaTarget, opts: ToTlaOptions = {}): TlaEmission {
   }
   const useView = !canSymView && recordInputs && recVars.length > 0 && !hasTemporal && !hasCustomView
 
-  // Assemble helper definitions (only the ones actually used).
+  // Assemble helper definitions (only the ones actually used). Allocate fresh
+  // binder names up front because TLA+ forbids shadowing module constants/vars.
   const helperDefs: string[] = []
-  if (used.sub) helperDefs.push('GdpSub(a, b) == IF a >= b THEN a - b ELSE 0')
-  if (used.min) helperDefs.push('GdpMin(a, b) == IF a <= b THEN a ELSE b')
-  if (used.max) helperDefs.push('GdpMax(a, b) == IF a >= b THEN a ELSE b')
-  if (used.get) helperDefs.push('GdpGet(f, k, d) == IF k \\in DOMAIN f THEN f[k] ELSE d')
-  if (used.pair) helperDefs.push('GdpPair(a, b) == (((a + b) * (a + b + 1)) \\div 2) + b')
+  if (used.sub) {
+    const a = namer.fresh('a'), b = namer.fresh('b')
+    helperDefs.push(`GdpSub(${a}, ${b}) == IF ${a} >= ${b} THEN ${a} - ${b} ELSE 0`)
+  }
+  if (used.min) {
+    const a = namer.fresh('a'), b = namer.fresh('b')
+    helperDefs.push(`GdpMin(${a}, ${b}) == IF ${a} <= ${b} THEN ${a} ELSE ${b}`)
+  }
+  if (used.max) {
+    const a = namer.fresh('a'), b = namer.fresh('b')
+    helperDefs.push(`GdpMax(${a}, ${b}) == IF ${a} >= ${b} THEN ${a} ELSE ${b}`)
+  }
+  if (used.get) {
+    const f = namer.fresh('f'), k = namer.fresh('k'), d = namer.fresh('d')
+    helperDefs.push(`GdpGet(${f}, ${k}, ${d}) == IF ${k} \\in DOMAIN ${f} THEN ${f}[${k}] ELSE ${d}`)
+  }
+  if (used.pair) {
+    const a = namer.fresh('a'), b = namer.fresh('b')
+    helperDefs.push(`GdpPair(${a}, ${b}) == (((${a} + ${b}) * (${a} + ${b} + 1)) \\div 2) + ${b}`)
+  }
   if (used.unpair) {
+    const z0 = namer.fresh('z'), s0 = namer.fresh('s'), t0 = namer.fresh('t')
+    const z1 = namer.fresh('z'), s1 = namer.fresh('s'), t1 = namer.fresh('t')
     helperDefs.push(
-      'GdpUnpair0(z) == LET s == CHOOSE t \\in 0..z : (((t * (t + 1)) \\div 2) <= z) /\\ (z < (((t + 1) * (t + 2)) \\div 2)) IN s - (z - ((s * (s + 1)) \\div 2))',
-      'GdpUnpair1(z) == LET s == CHOOSE t \\in 0..z : (((t * (t + 1)) \\div 2) <= z) /\\ (z < (((t + 1) * (t + 2)) \\div 2)) IN z - ((s * (s + 1)) \\div 2)',
+      `GdpUnpair0(${z0}) == LET ${s0} == CHOOSE ${t0} \\in 0..${z0} : (((${t0} * (${t0} + 1)) \\div 2) <= ${z0}) /\\ (${z0} < (((${t0} + 1) * (${t0} + 2)) \\div 2)) IN ${s0} - (${z0} - ((${s0} * (${s0} + 1)) \\div 2))`,
+      `GdpUnpair1(${z1}) == LET ${s1} == CHOOSE ${t1} \\in 0..${z1} : (((${t1} * (${t1} + 1)) \\div 2) <= ${z1}) /\\ (${z1} < (((${t1} + 1) * (${t1} + 2)) \\div 2)) IN ${z1} - ((${s1} * (${s1} + 1)) \\div 2)`,
     )
   }
   if (used.sum) {
+    const f = namer.fresh('f'), S = namer.fresh('S'), k = namer.fresh('k'), x = namer.fresh('x')
     helperDefs.push(
       'RECURSIVE GdpSum(_, _)',
-      'GdpSum(f, S) == IF S = {} THEN 0 ELSE LET k == CHOOSE x \\in S : TRUE IN f[k] + GdpSum(f, S \\ {k})',
+      `GdpSum(${f}, ${S}) == IF ${S} = {} THEN 0 ELSE LET ${k} == CHOOSE ${x} \\in ${S} : TRUE IN ${f}[${k}] + GdpSum(${f}, ${S} \\ {${k}})`,
     )
-  }
-
-  // TLA+ forbids shadowing module constants and variables even inside
-  // operator definitions. Rename only binders in our fixed helper templates.
-  const locals = new Map<string, string>()
-  for (const [i, def] of helperDefs.entries()) {
-    helperDefs[i] = def.replace(/\b[abfkdzstSx]\b/g, id => {
-      if (!locals.has(id)) locals.set(id, namer.fresh(id))
-      return locals.get(id)!
-    })
   }
   const extendsMods = ['Naturals', ...(used.finiteSets ? ['FiniteSets'] : []), ...(opts.printState ? ['TLC'] : [])]
   const viewVars = [...stateVars, ...monitorVars]
@@ -3381,14 +3397,51 @@ export function vetCandidatesWithEverystate(
   return {kept, dropped}
 }
 
-// Inject the optional 'tla' package's check function. Keep the full backend
-// result (including failure, trace and queue) separate from proof verdicts.
-export async function checkWithTlaTs<R extends {status: string, queuedStates: number}>(
+export type TlaTsCheckOptions = {
+  source: string
+  config: string
+  onPrint?: (line: string) => void
+}
+
+export type CheckWithTlaTsOptions<O extends TlaTsCheckOptions = TlaTsCheckOptions> = ToTlaOptions & {
+  /** Optional callback for TLA-ts printed lines (defaults to silent). */
+  onPrint?: (line: string) => void
+  /** Additional options forwarded to `tla`'s `check(...)` (e.g. `workers`, `maxSetSize`, `livenessCheck`). */
+  tlaOptions?: Partial<Omit<O, 'source' | 'config' | 'onPrint'>>
+}
+
+let tlaTsSerial: Promise<void> = Promise.resolve()
+
+/**
+ * Emit a `gdp-wired` target to TLA+ and check it with an injected `tla` (`tla-ts`)
+ * `check` function. Calls are serialized per process because `tla`'s checker shares
+ * module-level state. The backend result stays separate from kernel proof verdicts;
+ * `exhaustive` means the bounded/constrained emitted model completed with
+ * `status === 'success'` and `queuedStates === 0`.
+ */
+export async function checkWithTlaTs<
+  R extends {status: string, queuedStates: number},
+  O extends TlaTsCheckOptions = {source: string, config: string, onPrint: (line: string) => void},
+>(
   target: TlaTarget,
-  check: (options: {source: string, config: string, onPrint: (line: string) => void}) => Promise<R>,
-  opts: ToTlaOptions = {},
+  check: (options: O) => Promise<R>,
+  opts: CheckWithTlaTsOptions<O> = {},
 ) {
-  const emitted = toTla(target, opts)
-  const result = await check({source: emitted.tla, config: emitted.cfg, onPrint: () => {}})
-  return {emitted, result, exhaustive: result.status === 'success' && result.queuedStates === 0}
+  const {onPrint = () => {}, tlaOptions, ...tlaOpts} = opts
+  const emitted = toTla(target, tlaOpts)
+  const prev = tlaTsSerial
+  let release!: () => void
+  tlaTsSerial = new Promise<void>(resolve => { release = resolve })
+  await prev
+  try {
+    const result = await check({
+      ...(tlaOptions ?? {}),
+      source: emitted.tla,
+      config: emitted.cfg,
+      onPrint,
+    } as O)
+    return {emitted, result, exhaustive: result.status === 'success' && result.queuedStates === 0}
+  } finally {
+    release()
+  }
 }

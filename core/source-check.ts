@@ -127,15 +127,30 @@ export function nativeSnapshot(value: unknown, seen = new Map<object, unknown>()
 
 // Only reachable native executions are journaled. Drawn states and symbolic
 // witnesses cannot justify emitting a regression test. Keep observations private.
-export function shortestNativeFailure(rule: object, law: object, standalone: boolean): NativeObservation[] | undefined {
+export function shortestNativeFailure(
+  rule: object,
+  law: object,
+  standalone: boolean,
+  options?: {allowInitial?: boolean, accept?: (observation: NativeObservation) => boolean},
+): NativeObservation[] | undefined {
   const source = sources.get(rule), bound = nativeLaws.get(law), journal = source?.journal
   if (!bound || bound.rule !== source?.root || !journal?.complete || journal.reason) return
-  let prefix: NativeObservation[] = [], best: NativeObservation[] | undefined
+  const allowInitial = !!options?.allowInitial && !standalone && !bound.method
+  const accept = options?.accept
+  let prefix: NativeObservation[] = [], valid = true, best: NativeObservation[] | undefined
   for (const observation of journal.observations) {
-    if (!observation.method || standalone) prefix = []
-    if (!observation.method) continue
+    if (!observation.method || standalone) { prefix = []; valid = true }
+    if (!observation.method) {
+      if (allowInitial) {
+        try {
+          if (!bound.evaluate(observation)) return []
+        } catch { return }
+      }
+      continue
+    }
+    if (accept && !accept(observation)) valid = false
     prefix.push(observation)
-    if (best && prefix.length >= best.length || bound.method && observation.method !== bound.method) continue
+    if (!valid || best && prefix.length >= best.length || bound.method && observation.method !== bound.method) continue
     try {
       if (!bound.evaluate(observation)) best = prefix.slice()
     } catch { return }
