@@ -6,7 +6,7 @@
 // solely by the proven contract. Every check is discharged by the existing trusted kernel (`proveSteps` /
 // `proveStepLaws`) with zero new trusted code.
 import {type C, type E, type Law, type Machine, type MapUpdate, all, n, same, walk, x} from './machine.ts'
-import {type ProveOptions, type Rule, type StepLaw, type Verdict, proveSteps} from './dsl.ts'
+import {type MapRef, type ProveOptions, type Rule, type StepLaw, type Term, type Verdict, proveSteps} from './dsl.ts'
 import {proveStepLaws} from '../kernel/prove.ts'
 import {substC} from '../kernel/kernel.ts'
 import {sha256Hex} from './sha256.ts'
@@ -14,23 +14,33 @@ import {sha256Hex} from './sha256.ts'
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyRule = Rule<any, any, any, any, any, any, any, any>
 
-export type ContractSpec = {
+// Read-only view of an exported contract map (exposes reads & predicates, omits `.set`/`.bump`/`.each`).
+export type ReadonlyMapRef = Pick<
+  MapRef,
+  'name' | 'init' | 'at' | 'has' | 'subsetOf' | 'disjointFrom' | 'sameAs' | 'within' | 'sizeBelow' | 'sum'
+>
+
+// Typed read-only environment added to a consumer rule via `rule.assumesContract(spec)`.
+export type ContractReadEnv<Scalars extends string = never, Maps extends string = never> =
+  {[K in Scalars]: Term} & {[K in Maps]: ReadonlyMapRef}
+
+export type ContractSpec<Scalars extends string = string, Maps extends string = string> = {
   readonly name: string
   readonly params: readonly string[]
   readonly exports: {
-    readonly scalars: readonly string[]
-    readonly maps: readonly string[]
+    readonly scalars: readonly Scalars[]
+    readonly maps: readonly Maps[]
   }
   readonly invariants: readonly Law[]
   readonly stepGuarantees: readonly StepLaw[]
   readonly digest: string
 }
 
-export type ContractInput = {
+export type ContractInput<Scalars extends string = string, Maps extends string = string> = {
   params?: readonly string[]
   exports: {
-    scalars?: readonly string[]
-    maps?: readonly string[]
+    scalars?: readonly Scalars[]
+    maps?: readonly Maps[]
   }
   invariants?: readonly Law[]
   stepGuarantees?: readonly StepLaw[]
@@ -38,12 +48,12 @@ export type ContractInput = {
 
 export type MapWriteShape = 'none' | 'point' | 'each'
 
-export type ContractCertificate = {
+export type ContractCertificate<Scalars extends string = string, Maps extends string = string> = {
   readonly verified: boolean
   readonly proven: boolean
   readonly checked: boolean
   readonly provider: string
-  readonly contract: ContractSpec
+  readonly contract: ContractSpec<Scalars, Maps>
   readonly digest: string
   readonly initialScalars: Record<string, E>
   readonly initialMaps: Record<string, number>
@@ -91,16 +101,19 @@ function contractDigest(spec: Omit<ContractSpec, 'digest'>): string {
 }
 
 // Declare an assume-guarantee interface contract over exported scalars/maps and shared parameters.
-export function contract(name: string, input: ContractInput): ContractSpec {
-  const scalars = [...(input.exports.scalars ?? [])]
-  const maps = [...(input.exports.maps ?? [])]
+export function contract<
+  const Scalars extends string = never,
+  const Maps extends string = never,
+>(name: string, input: ContractInput<Scalars, Maps>): ContractSpec<Scalars, Maps> {
+  const scalars: Scalars[] = [...(input.exports.scalars ?? [])]
+  const maps: Maps[] = [...(input.exports.maps ?? [])]
   const invariants = [...(input.invariants ?? [])]
   const stepGuarantees = [...(input.stepGuarantees ?? [])]
   if (scalars.length + maps.length === 0) {
     throw new Error(`contract "${name}": must export at least one scalar or map`)
   }
-  const exportedScalars = new Set(scalars)
-  const exportedMaps = new Set(maps)
+  const exportedScalars = new Set<string>(scalars)
+  const exportedMaps = new Set<string>(maps)
 
   // Infer params from laws/stepGuarantees when not explicitly listed, and ensure no leaked unexported maps.
   const inferredParams = new Set<string>(input.params ?? [])
@@ -133,7 +146,7 @@ export function contract(name: string, input: ContractInput): ContractSpec {
     checkScope(`stepGuarantee "${sl.name}".then`, sl.then, binders)
   }
 
-  const base: Omit<ContractSpec, 'digest'> = {
+  const base: Omit<ContractSpec<Scalars, Maps>, 'digest'> = {
     name,
     params: [...inferredParams].sort(),
     exports: {scalars, maps},
@@ -144,11 +157,11 @@ export function contract(name: string, input: ContractInput): ContractSpec {
 }
 
 // Prove that `provider` satisfies every invariant and step guarantee in `spec`, returning a verified certificate.
-export function proveContract(
+export function proveContract<Scalars extends string = string, Maps extends string = string>(
   provider: AnyRule,
-  spec: ContractSpec,
+  spec: ContractSpec<Scalars, Maps>,
   opts: ProveOptions & {extraLaws?: Law[]} = {},
-): ContractCertificate {
+): ContractCertificate<Scalars, Maps> {
   const m = provider.machine
   for (const p of spec.params) {
     if (!m.params.includes(p)) {

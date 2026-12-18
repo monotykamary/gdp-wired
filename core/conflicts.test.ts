@@ -17,8 +17,8 @@ describe('core/conflicts: codebase-wide multi-rule conflict detection', () => {
       .step(({balance}) => ({balance}))
 
     const report = checkConflicts([
-      {name: 'billing', rule: billing},
-      {name: 'refund', rule: refund},
+      {rule: billing},
+      {rule: refund},
     ])
     expect(report.conflictFree).toBe(false)
     expect(report.schemaConflicts.some(c => c.kind === 'kind-mismatch' && c.symbol === 'limit')).toBe(true)
@@ -116,8 +116,8 @@ describe('core/conflicts: codebase-wide multi-rule conflict detection', () => {
       }))
 
     const ok = checkConflicts([
-      {name: 'checkout', rule: checkout, laws: [checkoutLaw]},
-      {name: 'refund', rule: safeRefund, bindings: {acctBal: 'balance'}},
+      {rule: checkout, laws: [checkoutLaw]},
+      {rule: safeRefund, bindings: {acctBal: 'balance'}},
     ])
     expect(ok.conflictFree).toBe(true)
     expect(ok.provenConflictFree).toBe(true)

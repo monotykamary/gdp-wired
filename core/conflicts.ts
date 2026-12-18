@@ -21,7 +21,8 @@ const ZERO: E = n(0)
 const FALSE_C: C = less(ZERO, ZERO)
 
 export type RuleEntry = {
-  readonly name: string
+  // Optional label; defaults to `rule.name`.
+  readonly name?: string
   readonly rule: AnyRule
   readonly laws?: readonly Law[]
   readonly stepLaws?: readonly StepLaw[]
@@ -588,7 +589,14 @@ function runConflictChecks(
 
 // Check a set of typed TypeScript `RuleEntry` items across a codebase for all 5 conflict classes.
 export function checkConflicts(entries: readonly RuleEntry[], opts: CheckConflictsOptions = {}): ConflictReport {
+  const usedNames = new Map<string, number>()
+  const uniqueName = (raw: string): string => {
+    const count = usedNames.get(raw) ?? 0
+    usedNames.set(raw, count + 1)
+    return count === 0 ? raw : `${raw}#${count + 1}`
+  }
   const normalized: NormEntry[] = entries.map(e => {
+    const name = uniqueName(e.name ?? e.rule.name)
     const bindings = e.bindings ?? {}
     const rn = (nm: string) => bindings[nm] ?? nm
     const m = renameMachine(e.rule.machine, bindings)
@@ -604,7 +612,7 @@ export function checkConflicts(entries: readonly RuleEntry[], opts: CheckConflic
     for (const [nm, , info] of meta.maps) if (info) kinds.set(rn(nm), JSON.stringify(info))
 
     return {
-      name: e.name,
+      name,
       machine: m,
       laws: allLaws,
       stepLaws,

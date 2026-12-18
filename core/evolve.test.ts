@@ -29,10 +29,10 @@ describe('core/evolve: semantic rule diffing and live-state migration proofs', (
   const v2RefactorInv = quotaV2Refactor.law('remaining <= cap', ({remaining, cap}) => remaining.atMost(cap))
 
   test('diffRules proves strictly_tighter with stateMap and returns concrete newlyDenied witness', () => {
-    const diff = diffRules(quotaV1, quotaV2Burst, {
+    const diff = quotaV1.diff(quotaV2Burst, {
       compare: 'allow',
       oldLaws: [v1Inv],
-      stateMap: ({used, cap}) => ({remaining: cap!.minus(used!)}),
+      stateMap: ({used, cap}) => ({remaining: cap.minus(used)}),
     })
     expect(diff.relation).toBe('strictly_tighter')
     expect(diff.newlyAllowed.possible).toBe(false)
@@ -49,7 +49,7 @@ describe('core/evolve: semantic rule diffing and live-state migration proofs', (
     const diff = diffRules(quotaV1, quotaV2Refactor, {
       compare: 'allow',
       oldLaws: [v1Inv],
-      stateMap: ({used, cap}) => ({remaining: cap!.minus(used!)}),
+      stateMap: ({used, cap}) => ({remaining: cap.minus(used)}),
     })
     expect(diff.relation).toBe('equivalent')
     expect(diff.newlyAllowed.proven).toBe(true)
@@ -69,7 +69,7 @@ describe('core/evolve: semantic rule diffing and live-state migration proofs', (
     const dSameState = diffRules(quotaV1, overshoot, {
       compare: 'allow',
       oldLaws: [v1Inv],
-      stateMap: ({used}) => ({used: used!}),
+      stateMap: ({used}) => ({used}),
     })
     expect(dSameState.relation).toBe('strictly_looser')
     expect(dSameState.newlyDenied.proven).toBe(true)
@@ -125,8 +125,8 @@ describe('core/evolve: semantic rule diffing and live-state migration proofs', (
     const ok = proveMigration(quotaV1, quotaV2Burst, {
       v1Laws: [v1Inv],
       v2Laws: [v2BurstInv],
-      migrate: ({used, cap}) => ({remaining: cap!.minus(used!)}),
-      preserves: ({used, cap}, next) => next.remaining!.plus(used!).eq(cap!),
+      migrate: ({used, cap}) => ({remaining: cap.minus(used)}),
+      preserves: ({used, cap}, next) => next.remaining.plus(used).eq(cap),
     })
     expect(ok.proven).toBe(true)
     expect(ok.checked).toBe(true)
@@ -138,7 +138,7 @@ describe('core/evolve: semantic rule diffing and live-state migration proofs', (
     const bad = proveMigration(quotaV1, quotaV2Refactor, {
       v1Laws: [v1Inv],
       v2Laws: [v2RefactorInv],
-      migrate: ({cap}) => ({remaining: cap!.plus(1)}),
+      migrate: ({cap}) => ({remaining: cap.plus(1)}),
     })
     expect(bad.proven).toBe(false)
     expect(bad.v1Inductive.checked).toBe(true)

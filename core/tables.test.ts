@@ -18,10 +18,10 @@ describe('core/tables: relational tables, foreign keys, and grouped aggregates',
         orders: table({total: nat, status: orderStatus}),
         payments: table({orderId: nat, amount: nat}).foreignKey('orderId', 'orders'),
       })
-      .aggregates({
-        paidFor: sumBy('payments', 'orderId', row => row.amount!),
-        paymentCount: countBy('payments', 'orderId'),
-      })
+      .aggregates(({payments}) => ({
+        paidFor: payments.sumBy('orderId', row => row.amount),
+        paymentCount: payments.countBy('orderId'),
+      }))
       .step(({op, orderId, payId, total, amount, orders, payments, paidFor}) => {
         const ord = orders.at(orderId)
         const canCreate = op.is('createOrder')
@@ -50,19 +50,36 @@ describe('core/tables: relational tables, foreign keys, and grouped aggregates',
     expect(verdict.proven).toBe(true)
     expect(verdict.checked).toBe(true)
 
-    // Runtime execution tracks rows and grouped aggregates accurately
-    const run = billing.rule.interpreter()
-    const enc = (inp: {op: 'createOrder' | 'pay' | 'closeOrder', orderId: number, payId: number, total: number, amount: number}) =>
-      billing.rule.encodeInput(inp as never)
-    let st = run.init({})
-    st = run.step({}, st, enc({op: 'createOrder', orderId: 1, payId: 0, total: 100, amount: 0}))
-    st = run.step({}, st, enc({op: 'pay', orderId: 1, payId: 10, total: 0, amount: 40}))
-    st = run.step({}, st, enc({op: 'pay', orderId: 1, payId: 11, total: 0, amount: 35}))
+    // Ergonomic typed runtime tracks rows, kind decoding, and grouped aggregates cleanly
+    const rt = billing.runtime()
+    expect(rt.has('orders', 1)).toBe(false)
+    expect(rt.row('orders', 1)).toBeUndefined()
+
+    rt.step({op: 'createOrder', orderId: 1, payId: 0, total: 100, amount: 0})
+    expect(rt.has('orders', 1)).toBe(true)
+    expect(rt.row('orders', 1)).toEqual({total: 100, status: 'open'})
+
+    rt.step({op: 'pay', orderId: 1, payId: 10, total: 0, amount: 40})
+    rt.step({op: 'pay', orderId: 1, payId: 11, total: 0, amount: 35})
     // Duplicate payId 10 ignored; overpaying by 30 (75 + 30 > 100) ignored
-    st = run.step({}, st, enc({op: 'pay', orderId: 1, payId: 10, total: 0, amount: 10}))
-    st = run.step({}, st, enc({op: 'pay', orderId: 1, payId: 12, total: 0, amount: 30}))
-    expect(st.maps['agg$paidFor']?.get(1)).toBe(75)
-    expect(st.maps['agg$paymentCount']?.get(1)).toBe(2)
+    rt.step({op: 'pay', orderId: 1, payId: 10, total: 0, amount: 10})
+    rt.step({op: 'pay', orderId: 1, payId: 12, total: 0, amount: 30})
+    expect(rt.has('payments', 10)).toBe(true)
+    expect(rt.has('payments', 12)).toBe(false)
+    expect(rt.row('payments', 10)).toEqual({orderId: 1, amount: 40})
+    expect(rt.aggregate('paidFor', 1)).toBe(75)
+    expect(rt.aggregate('paymentCount', 1)).toBe(2)
+
+    // Backwards-compatible standalone countBy/sumBy object form still works too
+    const legacy = relationalRule('legacy-agg')
+      .inputs({id: nat, grp: nat, amt: nat})
+      .tables({items: table({grp: nat, amt: nat})})
+      .aggregates({cnt: countBy('items', 'grp'), tot: sumBy('items', 'grp', r => r.amt!)})
+      .step(({id, grp, amt, items}) => ({items: items.insert(id, {grp, amt})}))
+    const lrt = legacy.runtime()
+    lrt.step({id: 1, grp: 7, amt: 12})
+    expect(lrt.aggregate('cnt', 7)).toBe(1)
+    expect(lrt.aggregate('tot', 7)).toBe(12)
   })
 
   test('refutes missing foreign-key check and missing overpayment cap', () => {

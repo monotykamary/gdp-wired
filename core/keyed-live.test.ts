@@ -14,12 +14,6 @@ describe('core/keyed-live: parameterized per-key liveness', () => {
         const cur = status.at(jobId)
         const running = op.is('poll').and(cur.is('queued'))
         const canRetry = retries.at(jobId).lt(maxRetries)
-        const nextStatus = when(
-          op.is('enqueue').and(cur.is('idle')),
-          statusKind.from('queued').init as never,
-          cur,
-        )
-        void nextStatus
         return {
           status: status.set(
             jobId,
@@ -50,17 +44,10 @@ describe('core/keyed-live: parameterized per-key liveness', () => {
       forall(k => retries.at(k).atMost(maxRetries)),
     )
 
-    const allJobsSettle = leadsToForAll(queue, 'every queued job settles', {
-      from: (k, env) => (env.status as {at: (x: unknown) => {is: (v: string) => ReturnType<typeof bool.from>}}).at(k).is('queued') as never,
-      to: (k, env) => {
-        const st = (env.status as {at: (x: unknown) => {is: (v: string) => {or: (c: unknown) => unknown}}}).at(k)
-        return st.is('done').or(st.is('dead')) as never
-      },
-      rank: (k, env) => {
-        const maxRetries = env.maxRetries as {plus: (n: number) => {minus: (x: unknown) => unknown}}
-        const retries = env.retries as {at: (x: unknown) => unknown}
-        return maxRetries.plus(1).minus(retries.at(k)) as never
-      },
+    const allJobsSettle = queue.leadsToForAll('every queued job settles', {
+      from: (k, {status}) => status.at(k).is('queued'),
+      to: (k, {status}) => status.at(k).is('done').or(status.at(k).is('dead')),
+      rank: (k, {maxRetries, retries}) => maxRetries.plus(1).minus(retries.at(k)),
       helpful: k => ({op: 1, jobId: k}),
     })
 
@@ -77,16 +64,9 @@ describe('core/keyed-live: parameterized per-key liveness', () => {
     )
 
     const allJobsSettle = leadsToForAll(broken, 'every queued job settles', {
-      from: (k, env) => (env.status as {at: (x: unknown) => {is: (v: string) => unknown}}).at(k).is('queued') as never,
-      to: (k, env) => {
-        const st = (env.status as {at: (x: unknown) => {is: (v: string) => {or: (c: unknown) => unknown}}}).at(k)
-        return st.is('done').or(st.is('dead')) as never
-      },
-      rank: (k, env) => {
-        const maxRetries = env.maxRetries as {plus: (n: number) => {minus: (x: unknown) => unknown}}
-        const retries = env.retries as {at: (x: unknown) => unknown}
-        return maxRetries.plus(1).minus(retries.at(k)) as never
-      },
+      from: (k, {status}) => status.at(k).is('queued'),
+      to: (k, {status}) => status.at(k).is('done').or(status.at(k).is('dead')),
+      rank: (k, {maxRetries, retries}) => maxRetries.plus(1).minus(retries.at(k)),
       helpful: k => ({op: 1, jobId: k}),
     })
 
@@ -98,8 +78,8 @@ describe('core/keyed-live: parameterized per-key liveness', () => {
     const queue = makeJobQueue()
     expect(() =>
       leadsToForAll(queue, 'bad', {
-        from: (k, env) => (env.retries as {at: (x: unknown) => {gt: (n: number) => unknown}}).at(k).gt(0) as never,
-        to: (k, env) => (env.retries as {at: (x: unknown) => {eq: (n: number) => unknown}}).at(k).eq(0) as never,
+        from: (k, {retries}) => retries.at(k).gt(0),
+        to: (k, {retries}) => retries.at(k).eq(0),
         helpful: k => ({op: 1, jobId: k}),
         keyParam: 'maxRetries',
       }),

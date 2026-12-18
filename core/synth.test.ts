@@ -14,7 +14,7 @@ describe('core/synth: guard synthesis and rule repair', () => {
     const bounded = draft.law('spend stays within b + m', ({s, b, m}) => s.atMost(b.plus(m)))
     expect(proveRule(draft, [bounded], {search: false}).proven).toBe(false)
 
-    const res = synthesizeGuard(draft, 'admit', [bounded], {reads: ['s', 'b', 'm']})
+    const res = draft.synthesizeGuard('admit', [bounded], {reads: ['s', 'b', 'm']})
     expect(res.proven).toBe(true)
     expect(res.checked).toBe(true)
     expect(res.weakest).toBe(true)
@@ -80,7 +80,8 @@ describe('core/synth: guard synthesis and rule repair', () => {
       .step(({used, cost, allow}) => ({used: when(allow, used.plus(cost), used)}))
 
     const law = draft.law('used <= cap', ({used, cap}) => used.atMost(cap))
-    const repaired = repairRule(draft, 'allow', [law], {reads: ['used', 'cost', 'cap']})
+    const repaired = draft.repairGuard('allow', [law], {reads: ['used', 'cost', 'cap']})
+    expect(repairRule(draft, 'allow', [law], {reads: ['used', 'cost', 'cap']}).machine.step.flags).toEqual(repaired.machine.step.flags)
 
     expect(proveRule(repaired, [law], {search: false}).checked).toBe(true)
     const run = repaired.interpreter()

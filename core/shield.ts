@@ -132,33 +132,33 @@ export function redTeam<R extends AnyRule>(
   return {safe: false, verdict, attacks}
 }
 
-export type ShieldOptions<R extends AnyRule> = {
+export type ShieldOptionsFor<P, I> = {
   laws: Law[]
   stepLaws?: StepLaw[]
-  params?: ParamsOf<R>
+  params?: P
   state?: State | SerializedShieldState
   prove?: ProveOptions
   // Record admitted steps for offline `conformTrace` verification (default true).
   recordTrace?: boolean
   // Optional callback invoked on every decision (for structured logging / telemetry).
-  onEvent?: (event: ShieldEvent<InputOf<R>>) => void
+  onEvent?(event: ShieldEvent<I>): void
 }
 
-export type PolicyShield<R extends AnyRule> = {
+export type PolicyShieldFor<P, I, Flag extends string, R extends AnyRule = AnyRule> = {
   readonly name: string
   readonly rule: R
   readonly verdict: Verdict
-  readonly params: ParamsOf<R>
+  readonly params: P
   // Step the policy machine with `input`, evaluating all flags. If `flag` is given, `allowed` reflects that flag;
   // otherwise `allowed` is true iff the request met the rule's kinds and `assume`.
-  evaluate(input: InputOf<R>, flag?: FlagOf<R>): ShieldDecision<InputOf<R>>
+  evaluate(input: I, flag?: Flag): ShieldDecision<I>
   // Enforce a named flag: steps the policy machine, invokes `action` only if `flag` held, and throws `ShieldDenied` otherwise.
-  enforce<T>(flag: FlagOf<R>, input: InputOf<R>, action: () => T): T
+  enforce<T>(flag: Flag, input: I, action: () => T): T
   // Enforce a named flag and mint a `@gdp-ts/core` proof token for `about` when allowed (returns null when denied).
   mint<K extends string, S extends AnyNamed[]>(
     prover: Prover<K>,
-    flag: FlagOf<R>,
-    input: InputOf<R>,
+    flag: Flag,
+    input: I,
     ...about: S
   ): Proof<K, NamesOf<S>> | null
   // Current decoded scalar state.
@@ -167,9 +167,12 @@ export type PolicyShield<R extends AnyRule> = {
   snapshot(): SerializedShieldState
   restore(snap: SerializedShieldState): void
   // Recorded decision events & `gdp-wired/trace`-compatible JSONL export of admitted steps.
-  readonly events: readonly ShieldEvent<InputOf<R>>[]
+  readonly events: readonly ShieldEvent<I>[]
   toTraceJsonl(): string
 }
+
+export type ShieldOptions<R extends AnyRule> = ShieldOptionsFor<ParamsOf<R>, InputOf<R>>
+export type PolicyShield<R extends AnyRule> = PolicyShieldFor<ParamsOf<R>, InputOf<R>, FlagOf<R>, R>
 
 const isSerializedState = (s: State | SerializedShieldState): s is SerializedShieldState =>
   !Object.values(s.maps).some(mp => mp instanceof Map)

@@ -41,7 +41,7 @@ describe('core/shield: provable TypeScript runtime policy shields', () => {
 
   test('enforces multi-flag policy, mints gdp-ts proofs, snapshots state, and conforms with trace', () => {
     const {policy, laws, stepLaws} = makeAgentPolicy(false)
-    const shield = createShield(policy, {laws, stepLaws, params: {budget: 100}})
+    const shield = policy.shield({laws, stepLaws, params: {budget: 100}})
 
     // Payment without approval is denied and callback never executes.
     let paid = 0

@@ -7,21 +7,23 @@ import {inheritSource} from './source-check.ts'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyRule = Rule<any, any, any, any, any, any, any, any>
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type RuleStateEnv<R> = R extends Rule<infer P, any, infer S, infer M, any, any, infer Su, any> ? P & S & M & Su : Record<string, unknown>
 type Spec = ConstructorParameters<typeof RuleClass>[0]
 const specOf = (r: AnyRule): Spec => (r as unknown as {spec: Spec}).spec
 
 export type KeyedHelpfulSpec<Env> = {
-  when?: (k: Term, env: Env) => Cond
-  request: (k: Term, env: Env) => Record<string, TermLike>
+  when?(k: Term, env: Env): Cond
+  request(k: Term, env: Env): Record<string, TermLike>
 }
 
 export type KeyedLivenessSpec<Env = Record<string, unknown>> = {
-  from: (k: Term, env: Env) => Cond
-  to: (k: Term, env: Env) => Cond
+  from(k: Term, env: Env): Cond
+  to(k: Term, env: Env): Cond
   // Helpful request(s) for key `k`: either a single `(k, env) => {input: val}` or an array of region-guarded requests.
   helpful: ((k: Term, env: Env) => Record<string, TermLike>) | KeyedHelpfulSpec<Env>[]
   // Optional rank expression(s) for key `k`. When omitted, `proveLeadsTo` discovers the rank automatically.
-  rank?: (k: Term, env: Env) => TermLike | TermLike[]
+  rank?(k: Term, env: Env): TermLike | TermLike[]
   fairness?: 'weak' | 'strong'
   // Optional custom name for the symbolic observer parameter (defaults to a fresh `k$obs`).
   keyParam?: string
@@ -59,7 +61,7 @@ function freshObserverName(r: AnyRule, preferred?: string): string {
 export function leadsToForAll<R extends AnyRule>(
   r: R,
   name: string,
-  spec: KeyedLivenessSpec<Record<string, unknown>>,
+  spec: KeyedLivenessSpec<RuleStateEnv<R>>,
 ): ForAllLiveness<R> {
   const keyParam = freshObserverName(r, spec.keyParam)
   const s = specOf(r)
@@ -71,17 +73,17 @@ export function leadsToForAll<R extends AnyRule>(
 
   const keyOf = (env: Record<string, unknown>): Term => env[keyParam] as Term
   const helpful = typeof spec.helpful === 'function'
-    ? (env: Record<string, unknown>) => (spec.helpful as (k: Term, e: Record<string, unknown>) => Record<string, TermLike>)(keyOf(env), env)
+    ? (env: Record<string, unknown>) => (spec.helpful as (k: Term, e: RuleStateEnv<R>) => Record<string, TermLike>)(keyOf(env), env as RuleStateEnv<R>)
     : spec.helpful.map(h => ({
-      ...(h.when ? {when: (env: Record<string, unknown>) => h.when!(keyOf(env), env)} : {}),
-      request: (env: Record<string, unknown>) => h.request(keyOf(env), env),
+      ...(h.when ? {when: (env: Record<string, unknown>) => h.when!(keyOf(env), env as RuleStateEnv<R>)} : {}),
+      request: (env: Record<string, unknown>) => h.request(keyOf(env), env as RuleStateEnv<R>),
     }))
 
   const liveness = parameterized.leadsTo(name, {
-    from: (env: Record<string, unknown>) => spec.from(keyOf(env), env),
-    to: (env: Record<string, unknown>) => spec.to(keyOf(env), env),
+    from: (env: Record<string, unknown>) => spec.from(keyOf(env), env as RuleStateEnv<R>),
+    to: (env: Record<string, unknown>) => spec.to(keyOf(env), env as RuleStateEnv<R>),
     helpful: helpful as never,
-    ...(spec.rank ? {rank: (env: Record<string, unknown>) => spec.rank!(keyOf(env), env)} : {}),
+    ...(spec.rank ? {rank: (env: Record<string, unknown>) => spec.rank!(keyOf(env), env as RuleStateEnv<R>)} : {}),
     ...(spec.fairness ? {fairness: spec.fairness} : {}),
   })
 

@@ -33,7 +33,8 @@ describe('core/contracts: modular assume-guarantee compositional contracts', () 
   const settlement = rule('settlement')
     .params({maxHold: nat})
     .inputs({acct: nat, capture: nat})
-    .maps({held: 0, captured: 0})
+    .assumesContract(ledgerContract)
+    .maps({captured: 0})
     .step(({acct, capture, held, captured}) => ({
       captured: captured.set(
         acct,
@@ -124,5 +125,16 @@ describe('core/contracts: modular assume-guarantee compositional contracts', () 
         invariants: [ledger.law('leaks held', ({held, maxHold}) => forall(a => held.at(a).atMost(maxHold)))],
       }),
     ).toThrow(/unexported map/)
+
+    // 5) Compile-time safety: contract-owned maps from `.assumesContract(...)` are read-only in `.step()`
+    const _readonlyContractTypeCheck = () =>
+      rule('cannot-mutate-contract')
+        .inputs({acct: nat})
+        .assumesContract(ledgerContract)
+        .step(({acct, held}) => ({
+          // @ts-expect-error held is read-only from ledgerContract
+          held: held.set(acct, 1),
+        }))
+    void _readonlyContractTypeCheck
   })
 })

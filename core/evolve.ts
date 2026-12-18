@@ -11,6 +11,12 @@ import {lift, twoRuns} from './relational.ts'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyRule = Rule<any, any, any, any, any, any, any, any>
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type ParamsOf<R> = R extends Rule<infer P, any, any, any, any, any, any, any> ? P : Record<string, Term>
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type StateOf<R> = R extends Rule<any, any, infer S, any, any, any, any, any> ? S : Record<string, Term>
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type FlagsOf<R> = R extends Rule<any, any, any, any, infer F, any, any, any> ? (keyof F & string) : string
 
 const termOf = (t: TermLike): E => (t instanceof Term ? t.e : n(Number(t)))
 
@@ -95,19 +101,22 @@ export type DiffDirectionVerdict = {
 
 export type DiffRelation = 'equivalent' | 'strictly_tighter' | 'strictly_looser' | 'incomparable' | 'unknown'
 
-export type DiffRulesOptions = {
+export type DiffRulesOptionsFor<P1, S1, F1 extends string, P2, F2 extends string> = {
   // Flag name to compare (same name on both rules, or `[oldFlag, newFlag]`).
-  compare: string | [string, string]
-  // Optional state mapping from `oldRule`'s state + params to `newRule`'s state (for schema refactors like used -> remaining).
-  stateMap?: (env: Record<string, Term>) => Record<string, TermLike>
+  compare: (F1 & F2) | [F1, F2] | string | [string, string]
+  // Optional state mapping from `oldRule`'s state + combined params to `newRule`'s state (for schema refactors like used -> remaining).
+  stateMap?(env: P1 & P2 & S1): Record<string, TermLike>
   // Optional invariants of `oldRule` (and `newRule` when synchronized) assumed to hold.
   oldLaws?: Law[]
   newLaws?: Law[]
   // Optional extra relation on params of both rules.
-  paramsRelation?: (params: Record<string, Term>) => Cond
+  paramsRelation?(params: P1 & P2): Cond
   refusals?: 'same' | 'assumed'
   prove?: ProveOptions
 }
+
+export type DiffRulesOptions<R1 extends AnyRule = AnyRule, R2 extends AnyRule = AnyRule> =
+  DiffRulesOptionsFor<ParamsOf<R1>, StateOf<R1>, FlagsOf<R1>, ParamsOf<R2>, FlagsOf<R2>>
 
 export type DiffRulesResult = {
   relation: DiffRelation
@@ -120,7 +129,11 @@ export type DiffRulesResult = {
 
 // Semantically compare a decision flag across two revisions of a Rule (`oldRule` vs `newRule`),
 // classifying their relationship as equivalent, strictly_tighter, strictly_looser, or incomparable.
-export function diffRules(oldRule: AnyRule, newRule: AnyRule, opts: DiffRulesOptions): DiffRulesResult {
+export function diffRules<R1 extends AnyRule, R2 extends AnyRule>(
+  oldRule: R1,
+  newRule: R2,
+  opts: DiffRulesOptions<R1, R2>,
+): DiffRulesResult {
   const [oldFlag, newFlag] = Array.isArray(opts.compare) ? opts.compare : [opts.compare, opts.compare]
   const mOld = oldRule.machine
   const mNew = newRule.machine
@@ -131,13 +144,13 @@ export function diffRules(oldRule: AnyRule, newRule: AnyRule, opts: DiffRulesOpt
     const rawNewFlagC = expandFlag(mNew, newFlag)
     const allParamNames = [...new Set([...mOld.params, ...mNew.params])]
     const envTerms = buildTermEnv([...allParamNames, ...Object.keys(mOld.state)])
-    const mapped = opts.stateMap(envTerms)
+    const mapped = opts.stateMap(envTerms as ParamsOf<R1> & ParamsOf<R2> & StateOf<R1>)
     const stateSubst: Record<string, E> = {}
     for (const [k0, val] of Object.entries(mapped)) stateSubst[k0] = termOf(val)
     const newFlagOnOld = renameVarsC(rawNewFlagC, stateSubst)
 
     const extraParams = mNew.params.filter(p => !mOld.params.includes(p))
-    const paramsRel = opts.paramsRelation ? opts.paramsRelation(buildTermEnv(allParamNames)).c : undefined
+    const paramsRel = opts.paramsRelation ? opts.paramsRelation(buildTermEnv(allParamNames) as ParamsOf<R1> & ParamsOf<R2>).c : undefined
     const preList = [...(mOld.pre ? [mOld.pre] : []), ...(mNew.pre ? [mNew.pre] : []), ...(paramsRel ? [paramsRel] : [])]
     const combinedPre = preList.length ? all(...preList) : undefined
     const assumeList = [
@@ -274,15 +287,15 @@ export function diffRules(oldRule: AnyRule, newRule: AnyRule, opts: DiffRulesOpt
 
 // --- Live-state migration verification ------------------------------------------------------------------------------
 
-export type ProveMigrationOptions = {
+export type ProveMigrationOptions<R1 extends AnyRule = AnyRule, R2 extends AnyRule = AnyRule> = {
   v1Laws: Law[]
   v2Laws: Law[]
-  // Pure state transformation mapping v1's state + params into v2's state variables.
-  migrate: (v1Env: Record<string, Term>) => Record<string, TermLike>
+  // Pure state transformation mapping v1's state + combined params into v2's state variables.
+  migrate: (v1Env: ParamsOf<R1> & ParamsOf<R2> & StateOf<R1>) => Record<string, TermLike>
   // Optional preservation condition relating v1's pre-migration state and v2's post-migration state.
-  preserves?: (v1Env: Record<string, Term>, v2Next: Record<string, Term>) => Cond
+  preserves?: (v1Env: ParamsOf<R1> & ParamsOf<R2> & StateOf<R1>, v2Next: ParamsOf<R1> & ParamsOf<R2> & StateOf<R2>) => Cond
   // Optional relation between v1 and v2 params.
-  paramsRelation?: (params: Record<string, Term>) => Cond
+  paramsRelation?: (params: ParamsOf<R1> & ParamsOf<R2>) => Cond
   prove?: ProveOptions
 }
 
@@ -297,7 +310,11 @@ export type ProveMigrationResult = {
 
 // Prove that migrating ANY reachable state of `v1` via `migrate` lands inside `v2`'s inductive invariants
 // (and optionally satisfies `preserves`), and that `v2`'s invariants stay inductive from every such migrated state.
-export function proveMigration(v1: AnyRule, v2: AnyRule, opts: ProveMigrationOptions): ProveMigrationResult {
+export function proveMigration<R1 extends AnyRule, R2 extends AnyRule>(
+  v1: R1,
+  v2: R2,
+  opts: ProveMigrationOptions<R1, R2>,
+): ProveMigrationResult {
   const m1 = v1.machine
   const m2 = v2.machine
   const v1KindLaws = v1.kindLaws().filter(kl => !opts.v1Laws.some(l => l.name === kl.name))
@@ -324,7 +341,7 @@ export function proveMigration(v1: AnyRule, v2: AnyRule, opts: ProveMigrationOpt
   for (const p of allParams) v2NextTerms[p] = new Term(x(p))
   for (const s of v2StateNames) v2NextTerms[s] = new Term(x(`v2_${s}'`))
 
-  const migratedRaw = opts.migrate(v1EnvTerms)
+  const migratedRaw = opts.migrate(v1EnvTerms as ParamsOf<R1> & ParamsOf<R2> & StateOf<R1>)
   const missingV2 = v2StateNames.filter(s => !(s in migratedRaw))
   if (missingV2.length) {
     return {
@@ -339,7 +356,7 @@ export function proveMigration(v1: AnyRule, v2: AnyRule, opts: ProveMigrationOpt
 
   const v1Rename: Record<string, E> = Object.fromEntries(v1StateNames.map(s => [s, x(`v1_${s}`)]))
   const v2PrimeRename: Record<string, E> = Object.fromEntries(v2StateNames.map(s => [s, x(`v2_${s}'`)]))
-  const paramsRel = opts.paramsRelation ? opts.paramsRelation(buildTermEnv(allParams)).c : undefined
+  const paramsRel = opts.paramsRelation ? opts.paramsRelation(buildTermEnv(allParams) as ParamsOf<R1> & ParamsOf<R2>).c : undefined
   const preList = [...(m1.pre ? [m1.pre] : []), ...(m2.pre ? [m2.pre] : []), ...(paramsRel ? [paramsRel] : [])]
 
   const migrationMachine: Machine = {
@@ -376,7 +393,10 @@ export function proveMigration(v1: AnyRule, v2: AnyRule, opts: ProveMigrationOpt
   if (opts.preserves) {
     landingStepLaws.push({
       name: 'migration preserves relation',
-      then: opts.preserves(v1EnvTerms, v2NextTerms).c,
+      then: opts.preserves(
+        v1EnvTerms as ParamsOf<R1> & ParamsOf<R2> & StateOf<R1>,
+        v2NextTerms as ParamsOf<R1> & ParamsOf<R2> & StateOf<R2>,
+      ).c,
     })
   }
 

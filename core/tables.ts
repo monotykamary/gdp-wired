@@ -3,8 +3,8 @@
 // Compiles multi-table schemas (orders, payments, holds) with foreign-key referential integrity and grouped
 // `sumBy` / `countBy` aggregates directly into a standard `gdp-wired` `Rule`, so every invariant, step law,
 // runtime interpreter/compiler, emitter, and Lean export works out of the box with zero new trusted code.
-import {type Choice, type Cond, type Forall, type Kind, type MapRef, type MapWrite, type Rule, type TermLike, Term, all, proveRule, rule, when, yes} from './dsl.ts'
-import type {Law} from './machine.ts'
+import {type Choice, type Cond, type Forall, type Kind, type MapRef, type MapWrite, type Raw, type Rule, type TermLike, Term, all, proveRule, rule, when, yes} from './dsl.ts'
+import {type Law, type State, interpret} from './machine.ts'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyKind = Kind<any>
@@ -81,6 +81,39 @@ export type AggregateRef = {
   at(groupKey: TermLike): Term
 }
 
+export type TableAggBuilder<Cols extends Columns = Columns> = {
+  readonly name: string
+  sumBy<G extends keyof Cols & string>(groupBy: G, value: (row: RowValues<Cols>) => TermLike): AggregateDef<RowValues<Cols>>
+  countBy<G extends keyof Cols & string>(groupBy: G, where?: (row: RowValues<Cols>) => Cond): AggregateDef<RowValues<Cols>>
+}
+
+type DecodedKindValue<V> =
+  V extends Term ? number
+  : V extends Choice<infer S> ? S
+  : V extends Cond ? boolean
+  : Raw
+
+export type DecodedRow<Cols extends Columns = Columns> = {
+  [K in keyof Cols]: Cols[K] extends Kind<infer V> ? DecodedKindValue<V> : Raw
+}
+
+export type RelationalRuntime<
+  I extends Obj = Obj,
+  S extends Obj = Obj,
+  Ts extends Obj = Obj,
+  As extends Obj = Obj,
+> = {
+  readonly state: State
+  step(input: {[K in keyof I]: Raw}): State
+  has<T extends keyof Ts & string>(tableName: T, id: number): boolean
+  row<T extends keyof Ts & string>(
+    tableName: T,
+    id: number,
+  ): (Ts[T] extends TableDef<infer Cols> ? DecodedRow<Cols> : Record<string, Raw>) | undefined
+  aggregate<A extends keyof As & string>(aggName: A, groupKey: number): number
+  scalar<K extends keyof S & string>(name: K): number
+}
+
 const asTerm = (t: TermLike): Term => (t instanceof Term ? t : new Term({op: 'const', value: Number(t)}))
 const colMapName = (tbl: string, col: string) => `${tbl}$col$${col}`
 const hasMapName = (tbl: string) => `${tbl}$has`
@@ -93,6 +126,9 @@ type AggsRecord = Record<string, AggregateDef<any>>
 
 type TableRefsOf<Ts extends Obj> = {
   [T in keyof Ts]: Ts[T] extends TableDef<infer Cols> ? TableRef<Cols> : never
+}
+type TableAggBuildersOf<Ts extends Obj> = {
+  [T in keyof Ts]: Ts[T] extends TableDef<infer Cols> ? TableAggBuilder<Cols> : never
 }
 type AggRefsOf<As extends Obj> = {
   [A in keyof As]: AggregateRef
@@ -168,8 +204,26 @@ export class RelationalRuleBuilder<
     return next as never
   }
 
-  aggregates<A extends AggsRecord>(defs: A): RelationalRuleBuilder<P, I, S, Ts, As & A> {
+  aggregates<A extends AggsRecord>(defs: A): RelationalRuleBuilder<P, I, S, Ts, As & A>
+  aggregates<A extends AggsRecord>(f: (tables: TableAggBuildersOf<Ts>) => A): RelationalRuleBuilder<P, I, S, Ts, As & A>
+  aggregates<A extends AggsRecord>(
+    defsOrFn: A | ((tables: TableAggBuildersOf<Ts>) => A),
+  ): RelationalRuleBuilder<P, I, S, Ts, As & A> {
     const next = this.clone()
+    let defs: A
+    if (typeof defsOrFn === 'function') {
+      const builders: Record<string, TableAggBuilder> = {}
+      for (const tblName of Object.keys(next._tables)) {
+        builders[tblName] = {
+          name: tblName,
+          sumBy: (groupBy, value) => sumBy(tblName, groupBy, value),
+          countBy: (groupBy, where) => countBy(tblName, groupBy, where),
+        }
+      }
+      defs = defsOrFn(builders as TableAggBuildersOf<Ts>)
+    } else {
+      defs = defsOrFn
+    }
     for (const [aggName, def] of Object.entries(defs)) {
       const tbl = next._tables[def.table]
       if (!tbl) throw new Error(`aggregate "${aggName}": unknown table "${def.table}"`)
@@ -195,7 +249,7 @@ export class RelationalRuleBuilder<
 
   step(
     f: (env: P & I & S & TableRefsOf<Ts> & AggRefsOf<As>) => TableStepUpdate<S, Ts>,
-  ): BuiltRelationalRule<P, S, Ts, As> {
+  ): BuiltRelationalRule<P, I, S, Ts, As> {
     const next = this.clone()
     next._step = f as never
     return next.build()
@@ -236,7 +290,7 @@ export class RelationalRuleBuilder<
     return env
   }
 
-  build(): BuiltRelationalRule<P, S, Ts, As> {
+  build(): BuiltRelationalRule<P, I, S, Ts, As> {
     // 1) Construct underlying Rule with all column maps, existence maps, and aggregate maps.
     let base: AnyRule = rule(this.name)
     if (this._params.length) base = base.params(Object.fromEntries(this._params))
@@ -402,12 +456,13 @@ export class RelationalRuleBuilder<
       }
     }
 
-    return new BuiltRelationalRule<P, S, Ts, As>(built, envBuilder, integrityLaws)
+    return new BuiltRelationalRule<P, I, S, Ts, As>(built, envBuilder, integrityLaws, {...this._tables}, Object.keys(this._aggs))
   }
 }
 
 export class BuiltRelationalRule<
   P extends Obj,
+  I extends Obj,
   S extends Obj,
   Ts extends Obj,
   As extends Obj,
@@ -416,6 +471,8 @@ export class BuiltRelationalRule<
     readonly rule: AnyRule,
     private readonly wrapEnv: (rawEnv: Record<string, unknown>) => Record<string, unknown>,
     readonly integrityLaws: readonly Law[],
+    private readonly tableDefs: Readonly<Record<string, TableDef<Columns>>>,
+    private readonly aggNames: readonly string[],
   ) {}
 
   law(name: string, f: (env: P & S & TableRefsOf<Ts> & AggRefsOf<As>) => Cond | Forall): Law {
@@ -425,6 +482,54 @@ export class BuiltRelationalRule<
   prove(laws: Law[] = [], opts: {includeIntegrity?: boolean} = {}) {
     const allLaws = opts.includeIntegrity === false ? laws : [...this.integrityLaws, ...laws]
     return proveRule(this.rule, allLaws)
+  }
+
+  // Ergonomic typed runtime wrapper: steps the rule and decodes table rows, existence bits, and aggregates
+  // without exposing internal `$has` / `$col$` / `agg$` map names.
+  runtime(params?: {[K in keyof P]: Raw}): RelationalRuntime<I, S, Ts, As> {
+    const run = interpret(this.rule.machine)
+    const encParams = params ? this.rule.encodeParams(params as never) : {}
+    let cur = run.init(encParams)
+    const tableDefs = this.tableDefs
+    const aggSet = new Set(this.aggNames)
+    const r = this.rule
+
+    const has = <T extends keyof Ts & string>(tableName: T, id: number): boolean => {
+      if (!(tableName in tableDefs)) throw new Error(`runtime.has: unknown table "${tableName}"`)
+      return (cur.maps[hasMapName(tableName)]?.get(id) ?? 0) === 1
+    }
+
+    return {
+      get state() { return cur },
+      step(input: {[K in keyof I]: Raw}): State {
+        const enc = r.encodeInput(input as never, params as never)
+        cur = run.step(encParams, cur, enc)
+        return cur
+      },
+      has,
+      row<T extends keyof Ts & string>(tableName: T, id: number) {
+        const def = tableDefs[tableName]
+        if (!def) throw new Error(`runtime.row: unknown table "${tableName}"`)
+        if (!has(tableName, id)) return undefined
+        const decoded: Record<string, Raw> = {}
+        for (const [col, kind] of Object.entries(def.columns)) {
+          const baseName = colMapName(tableName, col)
+          const vars: Record<string, number> = {}
+          for (const part of kind.vars(baseName)) {
+            vars[part] = cur.maps[part]?.get(id) ?? 0
+          }
+          decoded[col] = kind.decode(baseName, vars)
+        }
+        return decoded as never
+      },
+      aggregate<A extends keyof As & string>(aggName: A, groupKey: number): number {
+        if (!aggSet.has(aggName)) throw new Error(`runtime.aggregate: unknown aggregate "${aggName}"`)
+        return cur.maps[aggMapName(aggName)]?.get(groupKey) ?? 0
+      },
+      scalar<K extends keyof S & string>(name: K): number {
+        return cur.scalars[name] ?? 0
+      },
+    }
   }
 }
 

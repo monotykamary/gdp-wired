@@ -20,9 +20,9 @@ Check a registry of rules across files for five conflict classes without flatten
 import {checkConflicts} from 'gdp-wired/conflicts'
 
 const report = checkConflicts([
-  {name: 'checkout', rule: checkout, laws: [reservedUnderBalance]},
+  {rule: checkout, laws: [reservedUnderBalance]}, // `name` defaults to `rule.name`
   // Use `bindings` to link rules that name the same underlying store differently:
-  {name: 'refund', rule: refund, bindings: {acctBal: 'balance'}},
+  {rule: refund, bindings: {acctBal: 'balance'}},
 ])
 
 // report: {
@@ -53,6 +53,17 @@ const ledgerContract = contract('ledger', {
 })
 
 const certA = proveContract(ledger, ledgerContract) // proved once in isolation
+
+// Consumer imports exported maps/scalars as read-only via `.assumesContract(...)` (mutating them in `.step()` is a TS error):
+const settlement = rule('settlement')
+  .params({maxHold: nat})
+  .inputs({acct: nat, capture: nat})
+  .assumesContract(ledgerContract)
+  .maps({captured: 0})
+  .step(({acct, capture, held, captured}) => ({
+    captured: captured.set(acct, when(captured.at(acct).plus(capture).atMost(held.at(acct)), captured.at(acct).plus(capture), captured.at(acct))),
+  }))
+
 const res = proveWithContracts(settlement, [capturedUnderHeld, capturedUnderMax], [certA])
 // Fails closed on unverified/tampered certificates, scope leaks, or consumer mutations of owned state.
 ```
@@ -64,7 +75,7 @@ const res = proveWithContracts(settlement, [capturedUnderHeld, capturedUnderMax]
 Model normalized multi-table state (`orders`, `payments`, `holds`) with automatic foreign-key referential integrity laws and atomic `sumBy` / `countBy` grouped aggregates—compiling cleanly to a standard `Rule`.
 
 ```ts
-import {countBy, forall, nat, oneOf, relationalRule, sumBy, table} from 'gdp-wired'
+import {forall, nat, oneOf, relationalRule, table} from 'gdp-wired'
 
 const billing = relationalRule('orders-and-payments')
   .inputs({op: oneOf('createOrder', 'pay'), orderId: nat, payId: nat, total: nat, amount: nat})
@@ -72,10 +83,10 @@ const billing = relationalRule('orders-and-payments')
     orders: table({total: nat, status: oneOf('open', 'closed')}),
     payments: table({orderId: nat, amount: nat}).foreignKey('orderId', 'orders'),
   })
-  .aggregates({
-    paidFor: sumBy('payments', 'orderId', row => row.amount),
-    paymentCount: countBy('payments', 'orderId'),
-  })
+  .aggregates(({payments}) => ({
+    paidFor: payments.sumBy('orderId', row => row.amount),
+    paymentCount: payments.countBy('orderId'),
+  }))
   .step(({op, orderId, payId, total, amount, orders, payments, paidFor}) => ({
     orders: orders.insert(orderId, {total, status: 'open'}, op.is('createOrder')),
     payments: payments.insert(
@@ -89,6 +100,12 @@ const noOverpay = billing.law('no overpay', ({orders, paidFor}) =>
   forall(id => orders.has(id).implies(paidFor.at(id).atMost(orders.at(id).total))),
 )
 billing.prove([noGhostPaid, noOverpay]) // proves FK integrity + grouped-sum laws together
+
+// Typed runtime wrapper with automatic kind decoding (no internal `$has`/`agg$` map names):
+const rt = billing.runtime()
+rt.step({op: 'createOrder', orderId: 1, payId: 0, total: 100, amount: 0})
+rt.row('orders', 1)          // { total: 100, status: 'open' }
+rt.aggregate('paidFor', 1)   // 0
 ```
 
 ---
@@ -98,12 +115,12 @@ billing.prove([noGhostPaid, noOverpay]) // proves FK integrity + grouped-sum law
 Prove `∀k: from(k) ~> to(k)` under per-key fairness without manually polluting the rule's params with a dummy observer variable. Discharged through the existing `proveLeadsTo` kernel (`Live.lean`).
 
 ```ts
-import {leadsToForAll, proveLeadsToForAll} from 'gdp-wired/keyed-live'
+import {proveLeadsToForAll} from 'gdp-wired/keyed-live'
 
-const allJobsSettle = leadsToForAll(jobQueue, 'every queued job settles', {
-  from: (k, env) => env.status.at(k).is('queued'),
-  to: (k, env) => env.status.at(k).is('done').or(env.status.at(k).is('dead')),
-  rank: (k, env) => env.maxRetries.plus(1).minus(env.retries.at(k)),
+const allJobsSettle = jobQueue.leadsToForAll('every queued job settles', {
+  from: (k, {status}) => status.at(k).is('queued'),
+  to: (k, {status}) => status.at(k).is('done').or(status.at(k).is('dead')),
+  rank: (k, {maxRetries, retries}) => maxRetries.plus(1).minus(retries.at(k)),
   helpful: k => ({op: 1, jobId: k}),
 })
 

@@ -12,6 +12,10 @@ import {substC} from '../kernel/kernel.ts'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyRule = Rule<any, any, any, any, any, any, any, any>
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type ParamsOfRule<R> = R extends Rule<infer P, any, any, any, any, any, any, any> ? P : Record<string, Term>
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type StateEnvOfRule<R> = R extends Rule<infer P, any, infer S, any, any, any, any, any> ? P & S : Record<string, Term>
 
 const ZERO: E = n(0)
 const FALSE_C: C = less(ZERO, ZERO)
@@ -198,9 +202,9 @@ export type BoundsReport = {
   readonly lower?: BoundResult
 }
 
-export type BoundsOptions = {
+export type BoundsOptions<P = Record<string, Term>> = {
   // Optional basis terms (e.g. `({b, m}) => [b, m]`). Defaults to the machine's params.
-  over?: (env: Record<string, Term>) => TermLike[]
+  over?(env: P): TermLike[]
   // Optional helper invariants assumed alongside the bound.
   laws?: Law[]
   // Which direction(s) to solve (default 'upper').
@@ -402,18 +406,18 @@ export function boundsOfMachine(
   }
 }
 
-export function boundsOf(
-  r: AnyRule,
-  expr: (env: Record<string, Term>) => TermLike,
-  opts: BoundsOptions = {},
+export function boundsOf<R extends AnyRule>(
+  r: R,
+  expr: (env: StateEnvOfRule<R>) => TermLike,
+  opts: BoundsOptions<ParamsOfRule<R>> = {},
 ): BoundsReport {
   const m = r.machine
   const env: Record<string, Term> = Object.fromEntries(
     [...m.params, ...Object.keys(m.state)].map(nm => [nm, new Term(x(nm))]),
   )
-  const target = termOf(expr(env))
+  const target = termOf(expr(env as StateEnvOfRule<R>))
   const basis = opts.over
-    ? opts.over(env).map(termOf)
+    ? opts.over(env as ParamsOfRule<R>).map(termOf)
     : m.params.map(p => x(p))
   const kindLaws = r.kindLaws().filter(kl => !(opts.laws ?? []).some(l => l.name === kl.name))
   return boundsOfMachine(m, target, basis, {...opts, laws: [...kindLaws, ...(opts.laws ?? [])]})

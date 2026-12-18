@@ -28,7 +28,7 @@ describe('core/inspect: rule hygiene audits and tight extremal bounds', () => {
       ({unreachablePromo}) => unreachablePromo,
     )
 
-    const report = auditRule(pricing, [law], {stepLaws: [vacStep]})
+    const report = pricing.audit([law], {stepLaws: [vacStep]})
     expect(report.clean).toBe(false)
     expect(report.preUnsatisfiable).toBe(false)
     expect(report.deadFlags.map(f => f.name)).toEqual(['unreachablePromo'])
@@ -64,7 +64,7 @@ describe('core/inspect: rule hygiene audits and tight extremal bounds', () => {
       .state({s: 0})
       .step(({b, m, c, s}) => ({s: when(s.lt(b), s.plus(min(c, m)), s)}))
 
-    const report = boundsOf(budget, ({s}) => s!, {over: ({b, m}) => [b!, m!]})
+    const report = budget.bounds(({s}) => s, {over: ({b, m}) => [b, m]})
     expect(report.upper).toBeDefined()
     expect(report.upper!.proven).toBe(true)
     expect(report.upper!.checked).toBe(true)
@@ -83,8 +83,8 @@ describe('core/inspect: rule hygiene audits and tight extremal bounds', () => {
         x: when(x.plus(delta).atMost(floor.plus(span)), x.plus(delta), x),
       }))
 
-    const report = boundsOf(floored, ({x}) => x!, {
-      over: ({floor, span}) => [floor!, span!],
+    const report = boundsOf(floored, ({x}) => x, {
+      over: ({floor, span}) => [floor, span],
       direction: 'both',
     })
     expect(report.lower?.proven).toBe(true)

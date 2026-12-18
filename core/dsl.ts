@@ -65,6 +65,12 @@ import {findRing, leadsByTerms, type Ring} from './live.ts'
 import {leadsByWriteSupports} from './live-support.ts'
 import {type FreshLaw, freshLaws} from './fresh.ts'
 import {type EmitFunOptions, type EmitResult, type EmitRuleOptions, emitFold, emitFun, emitLoop, emitRule} from './emit.ts'
+import {type SynthesizeGuardOptions, type SynthesizeGuardResult, repairRule, synthesizeGuard} from './synth.ts'
+import {type PolicyShieldFor, type ShieldOptionsFor, createShield} from './shield.ts'
+import {type DiffRulesOptionsFor, type DiffRulesResult, diffRules} from './evolve.ts'
+import type {ContractCertificate, ContractReadEnv, ContractSpec} from './contracts.ts'
+import {type ForAllLiveness, type KeyedLivenessSpec, leadsToForAll} from './keyed-live.ts'
+import {type AuditOptions, type AuditReport, type BoundsOptions, type BoundsReport, auditRule, boundsOf} from './inspect.ts'
 
 // --- terms and conditions -------------------------------------------------------------------------------------------
 
@@ -2336,6 +2342,63 @@ export class Rule<P extends Obj = {}, I extends Obj = {}, S extends Obj = {}, M 
     const pair = new Rule({...s, inputs: [...s.inputs, ...s.inputs.map(([n, k]) => [b(n), k] as [string, Kind<unknown>])], carried: [...(s.carried ?? []), ...(s.carried ?? []).map(b)],
       assume: [...s.assume, ...s.assume.map(f => (env: never) => f(second(env)))], flags: [], step: undefined, record: undefined, sums: [], queries: [], keep: undefined, relations: undefined, prune: undefined})
     return pair.decide(name, env => given(env as never, second(env)), env => then(env as never, second(env)))
+  }
+
+  // Bring a provider contract's exported scalars and maps into this consumer rule's environment as read-only values,
+  // so `.flags()`, `.step()`, and `.law()` can read them with full types while mutating them in `.step()` is a TS error.
+  assumesContract<Scalars extends string = never, Maps extends string = never>(
+    specOrCert: ContractSpec<Scalars, Maps> | ContractCertificate<Scalars, Maps>,
+  ): Rule<P & ContractReadEnv<Scalars, Maps>, I, S, M, F, R, Su, Q> {
+    const c = 'contract' in specOrCert ? specOrCert.contract : specOrCert
+    const haveState = new Set(this.spec.state.map(([n]) => n))
+    const haveMaps = new Set(this.spec.maps.map(([n]) => n))
+    const extraState: [string, number][] = []
+    const extraMaps: [string, number][] = []
+    for (const s of c.exports.scalars) if (!haveState.has(s)) extraState.push([s, 0])
+    for (const mp of c.exports.maps) if (!haveMaps.has(mp)) extraMaps.push([mp, 0])
+    return this.with({
+      state: [...this.spec.state, ...extraState],
+      maps: [...this.spec.maps, ...extraMaps],
+    })
+  }
+
+  // Synthesize the weakest kernel-verified guard for `flagName` so all `laws` (and optional `stepLaws`) hold.
+  synthesizeGuard(flagName: keyof F & string, laws: Law[], opts?: SynthesizeGuardOptions): SynthesizeGuardResult<Rule<P, I, S, M, F, R, Su, Q>> {
+    return synthesizeGuard(this, flagName, laws, opts)
+  }
+
+  // Synthesize a guard for `flagName` and return the repaired rule directly (throwing if unproven).
+  repairGuard(flagName: keyof F & string, laws: Law[], opts?: SynthesizeGuardOptions): this {
+    return repairRule(this, flagName, laws, opts)
+  }
+
+  // Prove the given laws and return a fail-closed runtime PolicyShield for this rule.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  shield(opts: ShieldOptionsFor<{[k in keyof P]: Raw}, {[k in keyof I]: I[k] extends MapRef ? ReadonlySet<number> | readonly number[] | ReadonlyMap<number, number> : I[k] extends SeqRef ? readonly number[] : I[k] extends SeqTable ? readonly (readonly number[])[] : I[k] extends CarriedList<any, any> ? readonly Raw[] : Raw}>): PolicyShieldFor<{[k in keyof P]: Raw}, {[k in keyof I]: I[k] extends MapRef ? ReadonlySet<number> | readonly number[] | ReadonlyMap<number, number> : I[k] extends SeqRef ? readonly number[] : I[k] extends SeqTable ? readonly (readonly number[])[] : I[k] extends CarriedList<any, any> ? readonly Raw[] : Raw}, keyof F & string, Rule<P, I, S, M, F, R, Su, Q>> {
+    return createShield(this, opts as never) as never
+  }
+
+  // Semantically diff a decision flag between this rule and `other` (equivalent, tighter, looser, or incomparable).
+  diff<P2 extends Obj, I2 extends Obj, S2 extends Obj, M2 extends Obj, F2 extends Obj, R2 extends Obj, Su2 extends Obj, Q2 extends Obj>(
+    other: Rule<P2, I2, S2, M2, F2, R2, Su2, Q2>,
+    opts: DiffRulesOptionsFor<P, S, keyof F & string, P2, keyof F2 & string>,
+  ): DiffRulesResult {
+    return diffRules(this, other, opts as never)
+  }
+
+  // Run rule hygiene checks (dead flags, always-true flags, vacuous step laws, shadowed arms, unsat pre/assume).
+  audit(laws: Law[] = [], opts?: AuditOptions): AuditReport {
+    return auditRule(this, laws, opts)
+  }
+
+  // Discover and prove tight upper/lower linear bounds on `expr` over this rule's reachable states.
+  bounds(expr: (env: P & S) => TermLike, opts?: BoundsOptions<P>): BoundsReport {
+    return boundsOf(this, expr as never, opts as never)
+  }
+
+  // State a universally-quantified per-key liveness property `forall k: from(k) ~> to(k)` on this rule.
+  leadsToForAll(name: string, spec: KeyedLivenessSpec<P & S & M & Su>): ForAllLiveness<Rule<P, I, S, M, F, R, Su, Q>> {
+    return leadsToForAll(this, name, spec as never)
   }
 
   // --- what it compiles to ------------------------------------------------------------------------------------------
@@ -4922,13 +4985,13 @@ export {machineAssumptions, ruleOutAssumptions, type AssumptionLedger, type Assu
 // Guard synthesis and rule repair (core/synth.ts): derive weakest linear guards via Fourier-Motzkin projection, verified by the kernel.
 export {projectLinear, replaceFlag, repairRule, synthesizeGuard, synthesizeMachineGuard, type SynthesizeGuardOptions, type SynthesizeGuardResult, type TightWitness} from './synth.ts'
 // Provable TypeScript runtime policy shields (core/shield.ts): multi-flag runtime gating, gdp-ts proof minting, red-team auditing, and trace export.
-export {ShieldDenied, createShield, deserializeShieldState, redTeam, serializeShieldState, type PolicyShield, type RedTeamFinding, type RedTeamReport, type SerializedShieldState, type ShieldDecision, type ShieldDecisionKind, type ShieldEvent, type ShieldOptions} from './shield.ts'
+export {ShieldDenied, createShield, deserializeShieldState, redTeam, serializeShieldState, type PolicyShield, type PolicyShieldFor, type RedTeamFinding, type RedTeamReport, type SerializedShieldState, type ShieldDecision, type ShieldDecisionKind, type ShieldEvent, type ShieldOptions, type ShieldOptionsFor} from './shield.ts'
 // Rule evolution (core/evolve.ts): semantic rule diffing and live-state migration safety proofs.
-export {diffRules, proveMigration, type DiffDirectionVerdict, type DiffRelation, type DiffRulesOptions, type DiffRulesResult, type ProveMigrationOptions, type ProveMigrationResult} from './evolve.ts'
+export {diffRules, proveMigration, type DiffDirectionVerdict, type DiffRelation, type DiffRulesOptions, type DiffRulesOptionsFor, type DiffRulesResult, type ProveMigrationOptions, type ProveMigrationResult} from './evolve.ts'
 // Modular assume-guarantee compositional contracts (core/contracts.ts).
-export {contract, proveContract, proveWithContracts, type ContractCertificate, type ContractInput, type ContractSpec, type MapWriteShape, type ProveWithContractsResult} from './contracts.ts'
+export {contract, proveContract, proveWithContracts, type ContractCertificate, type ContractInput, type ContractReadEnv, type ContractSpec, type MapWriteShape, type ProveWithContractsResult, type ReadonlyMapRef} from './contracts.ts'
 // Relational tables, foreign keys, and grouped aggregates (core/tables.ts).
-export {BuiltRelationalRule, RelationalRuleBuilder, TableDef, countBy, relationalRule, sumBy, table, type AggregateDef, type AggregateRef, type ForeignKeyDef, type TableMutation, type TableRef} from './tables.ts'
+export {BuiltRelationalRule, RelationalRuleBuilder, TableDef, countBy, relationalRule, sumBy, table, type AggregateDef, type AggregateRef, type DecodedRow, type ForeignKeyDef, type RelationalRuntime, type TableAggBuilder, type TableMutation, type TableRef} from './tables.ts'
 // Parameterized per-key liveness (core/keyed-live.ts).
 export {leadsToForAll, proveLeadsToForAll, type ForAllLiveness, type KeyedHelpfulSpec, type KeyedLivenessSpec} from './keyed-live.ts'
 // First-class quorum and threshold counting theories (core/quorum.ts).
