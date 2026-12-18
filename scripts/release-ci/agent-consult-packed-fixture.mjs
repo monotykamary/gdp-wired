@@ -40,7 +40,7 @@ const back={op:'and',xs:[{op:'=',a:v('acquire'),b:n(0)},{op:'<',a:n(0),b:v('held
 const choose=(c,a,b)=>({op:'if',c,then:a,else:b}),plus=name=>({op:'add',a:v(name),b:n(1)})
 const accounting={unit:'permits',rule:{name:'permit accounting',params:['capacity'],inputs:['acquire'],state:{held:n(0),acquired:n(0),released:n(0)},assume:le(v('acquire'),n(1)),step:{state:{held:choose(got,plus('held'),choose(back,{op:'sub',a:v('held'),b:n(1)},v('held'))),acquired:choose(got,plus('acquired'),v('acquired')),released:choose(back,plus('released'),v('released'))}}}}
 const accountingLaws=[{name:'released never exceeds acquired',holds:le(v('released'),v('acquired'))}]
-const expected=['prove','why_not','suggest','check_change','status','check']
+const expected=['prove','why_not','suggest','check_change','audit','bounds','synthesize_guard','check_conflicts','status','check']
 assert.deepEqual([...toolNames].sort((a,b)=>a<b?-1:a>b?1:0),[...expected].sort((a,b)=>a<b?-1:a>b?1:0))
 const record=(kind,data)=>console.log(JSON.stringify({kind,...data}))
 function source(ext,version){
