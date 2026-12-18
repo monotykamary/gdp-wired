@@ -19,7 +19,7 @@ describe('core/tables: relational tables, foreign keys, and grouped aggregates',
         payments: table({orderId: nat, amount: nat}).foreignKey('orderId', 'orders'),
       })
       .aggregates({
-        paidFor: sumBy('payments', 'orderId', row => row.amount),
+        paidFor: sumBy('payments', 'orderId', row => row.amount!),
         paymentCount: countBy('payments', 'orderId'),
       })
       .step(({op, orderId, payId, total, amount, orders, payments, paidFor}) => {

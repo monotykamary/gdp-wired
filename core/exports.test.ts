@@ -264,6 +264,7 @@ test('TypeScript workflow subpaths (synth, shield, evolve, contracts, tables, ke
     ['./keyed-live', ['leadsToForAll', 'proveLeadsToForAll']],
     ['./quorum', ['quorum', 'quorumTheory', 'proveQuorumPigeonhole']],
     ['./inspect', ['auditRule', 'auditMachine', 'boundsOf', 'boundsOfMachine']],
+    ['./conflicts', ['checkConflicts', 'checkMachineConflicts']],
   ]
   const rootMod = await import(built ? pkg.name : `${root}core/dsl.ts`) as Record<string, unknown>
   for (const [sub, fns] of expected) {

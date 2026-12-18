@@ -4935,3 +4935,5 @@ export {leadsToForAll, proveLeadsToForAll, type ForAllLiveness, type KeyedHelpfu
 export {proveQuorumPigeonhole, quorum, quorumTheory, type QuorumPolicyKind, type QuorumSpec, type QuorumTheory} from './quorum.ts'
 // Rule hygiene audits and tight extremal bounds (core/inspect.ts).
 export {auditMachine, auditRule, boundsOf, boundsOfMachine, type AlwaysTrueFlagFinding, type AuditOptions, type AuditReport, type BoundResult, type BoundWitness, type BoundsOptions, type BoundsReport, type DeadFlagFinding, type ShadowedArmFinding, type VacuousStepLawFinding} from './inspect.ts'
+// Codebase-wide multi-rule conflict detection (core/conflicts.ts): schema, joint satisfiability, Owicki-Gries interference, decisions, and cross-rule dead flags.
+export {checkConflicts, checkMachineConflicts, type CheckConflictsOptions, type ConflictReport, type CrossDeadFlagConflict, type DecisionConflict, type InterferenceConflict, type MachineEntry, type RuleEntry, type SatisfiabilityConflict, type SchemaConflict} from './conflicts.ts'

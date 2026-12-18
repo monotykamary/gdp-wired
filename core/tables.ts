@@ -3,7 +3,7 @@
 // Compiles multi-table schemas (orders, payments, holds) with foreign-key referential integrity and grouped
 // `sumBy` / `countBy` aggregates directly into a standard `gdp-wired` `Rule`, so every invariant, step law,
 // runtime interpreter/compiler, emitter, and Lean export works out of the box with zero new trusted code.
-import {type Choice, type Cond, type Kind, type MapRef, type MapWrite, type Rule, type TermLike, Term, all, proveRule, rule, when, yes} from './dsl.ts'
+import {type Choice, type Cond, type Forall, type Kind, type MapRef, type MapWrite, type Rule, type TermLike, Term, all, proveRule, rule, when, yes} from './dsl.ts'
 import type {Law} from './machine.ts'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -39,7 +39,8 @@ export function table<Cols extends Columns>(columns: Cols): TableDef<Cols> {
   return new TableDef(columns)
 }
 
-export type AggregateDef<Row = Record<string, unknown>> =
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type AggregateDef<Row = any> =
   | {readonly kind: 'sum', readonly table: string, readonly groupBy: string, readonly value: (row: Row) => TermLike}
   | {readonly kind: 'count', readonly table: string, readonly groupBy: string, readonly where?: (row: Row) => Cond}
 
@@ -85,31 +86,37 @@ const colMapName = (tbl: string, col: string) => `${tbl}$col$${col}`
 const hasMapName = (tbl: string) => `${tbl}$has`
 const aggMapName = (agg: string) => `agg$${agg}`
 
+type Obj = Record<string, unknown>
 type TablesRecord = Record<string, TableDef<Columns>>
-type AggsRecord = Record<string, AggregateDef<Record<string, unknown>>>
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AggsRecord = Record<string, AggregateDef<any>>
 
-type TableRefsOf<Ts extends TablesRecord> = {
+type TableRefsOf<Ts extends Obj> = {
   [T in keyof Ts]: Ts[T] extends TableDef<infer Cols> ? TableRef<Cols> : never
 }
-type AggRefsOf<As extends AggsRecord> = {
+type AggRefsOf<As extends Obj> = {
   [A in keyof As]: AggregateRef
 }
 
 type KindsRecord = Record<string, AnyKind>
 type KindVals<K extends KindsRecord> = {[P in keyof K]: K[P] extends Kind<infer V> ? V : never}
+type TableStepUpdate<S extends Obj, Ts extends Obj> =
+  Partial<{[K in keyof S]: TermLike}> & Partial<{[T in keyof Ts]: Ts[T] extends TableDef<infer Cols> ? TableMutation<Cols> : TableMutation}>
 
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export class RelationalRuleBuilder<
-  P extends Record<string, unknown> = Record<string, never>,
-  I extends Record<string, unknown> = Record<string, never>,
-  S extends Record<string, unknown> = Record<string, never>,
-  Ts extends TablesRecord = Record<string, never>,
-  As extends AggsRecord = Record<string, never>,
+  P extends Obj = {},
+  I extends Obj = {},
+  S extends Obj = {},
+  Ts extends Obj = {},
+  As extends Obj = {},
 > {
   private _params: [string, AnyKind][] = []
   private _inputs: [string, AnyKind][] = []
   private _state: Record<string, number | bigint | ((p: never) => TermLike)> = {}
   private _tables: Record<string, TableDef<Columns>> = {}
-  private _aggs: Record<string, AggregateDef<Record<string, unknown>>> = {}
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private _aggs: Record<string, AggregateDef<any>> = {}
   private _pre: ((env: never) => Cond)[] = []
   private _assume: ((env: never) => Cond)[] = []
   private _step?: (env: never) => Record<string, unknown>
@@ -187,8 +194,7 @@ export class RelationalRuleBuilder<
   }
 
   step(
-    f: (env: P & I & S & TableRefsOf<Ts> & AggRefsOf<As>) =>
-      Partial<{[K in keyof S]: TermLike}> & Partial<{[T in keyof Ts]: TableMutation}>,
+    f: (env: P & I & S & TableRefsOf<Ts> & AggRefsOf<As>) => TableStepUpdate<S, Ts>,
   ): BuiltRelationalRule<P, S, Ts, As> {
     const next = this.clone()
     next._step = f as never
@@ -401,10 +407,10 @@ export class RelationalRuleBuilder<
 }
 
 export class BuiltRelationalRule<
-  P extends Record<string, unknown>,
-  S extends Record<string, unknown>,
-  Ts extends TablesRecord,
-  As extends AggsRecord,
+  P extends Obj,
+  S extends Obj,
+  Ts extends Obj,
+  As extends Obj,
 > {
   constructor(
     readonly rule: AnyRule,
@@ -412,7 +418,7 @@ export class BuiltRelationalRule<
     readonly integrityLaws: readonly Law[],
   ) {}
 
-  law(name: string, f: (env: P & S & TableRefsOf<Ts> & AggRefsOf<As>) => Cond | {forall: string, cond: Cond}): Law {
+  law(name: string, f: (env: P & S & TableRefsOf<Ts> & AggRefsOf<As>) => Cond | Forall): Law {
     return this.rule.law(name, (rawEnv: Record<string, unknown>) => f(this.wrapEnv(rawEnv) as never) as never)
   }
 

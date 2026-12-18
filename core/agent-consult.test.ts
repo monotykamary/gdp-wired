@@ -242,5 +242,37 @@ test('audit, bounds, and synthesize_guard tools work end-to-end through agent-co
     expect(bndRes.upper.checked).toBe(true)
     expect(bndRes.upper.text).toBe('cap')
     expect(bndRes.upper.tight).toBe(true)
+
+    const checkoutEntry={
+      unit:'checkout',
+      rule:{
+        name:'checkout',
+        params:[],
+        inputs:['amt'],
+        state:{balance:{op:'const' as const,value:0},reserved:{op:'const' as const,value:0}},
+        step:{state:{
+          balance:{op:'add' as const,a:{op:'var' as const,name:'balance'},b:{op:'var' as const,name:'amt'}},
+          reserved:{op:'if' as const,c:{op:'<=' as const,a:{op:'add' as const,a:{op:'var' as const,name:'reserved'},b:{op:'var' as const,name:'amt'}},b:{op:'var' as const,name:'balance'}},then:{op:'add' as const,a:{op:'var' as const,name:'reserved'},b:{op:'var' as const,name:'amt'}},else:{op:'var' as const,name:'reserved'}},
+        }},
+      },
+      laws:[{name:'reserved <= balance',holds:{op:'<=' as const,a:{op:'var' as const,name:'reserved'},b:{op:'var' as const,name:'balance'}}}],
+    }
+    const badRefundEntry={
+      unit:'refund',
+      rule:{
+        name:'refund',
+        params:[],
+        inputs:['amt'],
+        state:{acctBal:{op:'const' as const,value:0}},
+        step:{state:{acctBal:{op:'sub' as const,a:{op:'var' as const,name:'acctBal'},b:{op:'var' as const,name:'amt'}}}},
+      },
+      bindings:{acctBal:'balance'},
+    }
+    const conf=await session.call('check_conflicts',{subjects:[checkoutEntry,badRefundEntry],budget:limits}) as Record<string,unknown>
+    expect(conf.ok).toBe(true)
+    const confRes=conf.result as {conflictFree:boolean,interferenceConflicts:{writer:string,target:string,law:string}[]}
+    expect(confRes.conflictFree).toBe(false)
+    expect(confRes.interferenceConflicts[0]!.writer).toBe('refund')
+    expect(confRes.interferenceConflicts[0]!.target).toBe('checkout')
   }finally{await session.close()}
 },60_000)

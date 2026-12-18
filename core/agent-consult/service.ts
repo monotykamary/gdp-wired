@@ -6,6 +6,7 @@ import {inferLaws} from '../../core/infer.ts'
 import {refinement,agree} from '../../core/compose.ts'
 import {auditMachine,boundsOfMachine} from '../../core/inspect.ts'
 import {synthesizeMachineGuard} from '../../core/synth.ts'
+import {checkMachineConflicts} from '../../core/conflicts.ts'
 import {machineAssumptions} from '../../core/assumptions.ts'
 import {completeWorkProfile} from '../../core/work-profile.ts'
 import {workLedger,BudgetExpired} from '../../core/work-admission.ts'
@@ -40,7 +41,7 @@ const escalationFor=(verdicts:readonly Proof[],hasMaps:boolean):EscalationHint|n
 }
 export function failure(tool:string,e:unknown){const r=e instanceof Refusal?e:e instanceof BudgetExpired?new Refusal('work-budget-exceeded','Increase budget.work within the published cap, or check fewer laws.','The counted work allowance was exhausted.'):e instanceof RangeError?new Refusal('numeric-range-refused','Keep runtime arithmetic within nonnegative safe integers; use a separately validated bigint surface for larger values.',e.message):new Refusal('engine-refused','Use the supported natural/1-key-map AST; inspect the exact engine message and reduce/split the request.',e instanceof Error?e.message:String(e));return {schema:'gdp-wired/agent-tool/v1',tool,ok:false,refusal:{code:r.code,message:r.message,fix:r.fix},explanation:`${tool} refused: ${r.message} Fix: ${r.fix}`}}
 const context=(q:Request)=>{
-  const subjects=[q.subject,q.before,q.after].filter((u):u is Unit=>u!==undefined)
+  const subjects=[q.subject,q.before,q.after,...(q.subjects??[]).map(s=>({unit:s.unit,rule:s.rule}))].filter((u):u is Unit=>u!==undefined)
   const hasMaps=subjects.some(u=>Object.keys(u.rule.maps??{}).length>0)
   return {
     domain:hasMaps?'naturals and 1-key maps; sub is truncated subtraction':'scalar naturals; sub is truncated subtraction',
@@ -126,6 +127,11 @@ export function execute(tool:unknown,args:unknown){
         const res=invoke(()=>quietly(()=>synthesizeMachineGuard(u.rule,q.flag!,ls,{stepLaws:sls,...(q.reads?{reads:q.reads}:{}),search:false})))
         const proven=res.proven===true&&res.checked===true
         return {subject:binding(u,ls,sls),label:proven?'proven':'not adequate',result:{proven,checked:res.checked,flag:res.flag,guard:res.guard??null,guardSource:res.guardSource??null,weakest:res.weakest??null,tightWitness:res.tightWitness??null,why:res.why??null},explanation:`${u.unit}: synthesize_guard on flag "${q.flag!}" ${proven?`synthesized kernel-checked guard ${res.guardSource??''}${res.weakest?' (weakest)':''}`:`did not close (${res.why??'unknown'})`}.`}
+      }
+      if(q.tool==='check_conflicts'){
+        const entries=q.subjects!.map(s=>({name:s.unit,machine:s.rule,laws:s.laws??[],stepLaws:s.stepLaws??[],...(s.bindings?{bindings:s.bindings}:{})}))
+        const report=invoke(()=>quietly(()=>checkMachineConflicts(entries)))
+        return {result:report,label:report.provenConflictFree?'proven':'not adequate',explanation:`checked ${entries.length} rule(s): ${report.conflictFree?'no schema, satisfiability, interference, or cross-rule dead-flag conflicts found':'detected conflict(s) across rules'}.`}
       }
       return refuse('unknown-tool','Use a documented tool.','No implementation for this tool')
     }))

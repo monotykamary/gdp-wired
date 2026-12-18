@@ -53,18 +53,18 @@ describe('core/shield: provable TypeScript runtime policy shields', () => {
     // Approve, then mint a gdp-ts proof and execute payment.
     expect(shield.evaluate({tool: 'approve', cost: 0, humanApproved: true}).allowed).toBe(true)
     const PayPermitted = defineProof('PayPermitted')
-    const proof = name({id: 'req-1', amount: 40}, req =>
-      shield.mint(PayPermitted, 'allowPay', {tool: 'pay', cost: 40, humanApproved: false}, req),
+    const proofKind = name({id: 'req-1', amount: 40}, req =>
+      shield.mint(PayPermitted, 'allowPay', {tool: 'pay', cost: 40, humanApproved: false}, req)?.kind ?? null,
     )
-    expect(proof).not.toBeNull()
+    expect(proofKind).toBe('PayPermitted')
     expect(shield.values().spent).toBe(40)
     expect(shield.values().approved).toBe(false)
 
     // Second payment without fresh approval fails closed.
-    const second = name({id: 'req-2', amount: 10}, req =>
-      shield.mint(PayPermitted, 'allowPay', {tool: 'pay', cost: 10, humanApproved: false}, req),
+    const secondKind = name({id: 'req-2', amount: 10}, req =>
+      shield.mint(PayPermitted, 'allowPay', {tool: 'pay', cost: 10, humanApproved: false}, req)?.kind ?? null,
     )
-    expect(second).toBeNull()
+    expect(secondKind).toBeNull()
 
     // Snapshot & restore round-trip through plain JSON.
     const jsonSnap = JSON.parse(JSON.stringify(shield.snapshot()))

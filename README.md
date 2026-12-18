@@ -389,7 +389,9 @@ The npm package is the library. Its entry points:
 
 | Import | What |
 | --- | --- |
-| `gdp-wired` | The builders, `proveRule` and the other provers, `minimizeRun` |
+| `gdp-wired` | The builders, `proveRule` and the other provers, `minimizeRun`, plus re-exports of the TypeScript workflow subpaths below |
+| `gdp-wired/synth`, `gdp-wired/shield`, `gdp-wired/evolve`, `gdp-wired/inspect`, `gdp-wired/conflicts` | Guard synthesis (`synthesizeGuard`), runtime policy shields (`createShield`, `redTeam`), rule diffing & migration proofs (`diffRules`, `proveMigration`), hygiene audits & tight bounds (`auditRule`, `boundsOf`), and multi-rule conflict detection (`checkConflicts`) |
+| `gdp-wired/contracts`, `gdp-wired/tables`, `gdp-wired/keyed-live`, `gdp-wired/quorum` | Modular assume-guarantee contracts (`contract`, `proveWithContracts`), relational tables & grouped aggregates (`relationalRule`, `table`, `sumBy`, `countBy`), per-key liveness (`leadsToForAll`), and quorum/BFT intersection theories (`quorum`, `quorumTheory`) |
 | `gdp-wired/machine` | The runtimes: the interpreter, generated JavaScript, `search` |
 | `gdp-wired/extract`, `gdp-wired/effect`, `gdp-wired/xstate` | Rules read from TypeScript, Effect services and XState machines (need `typescript`; Effect needs `effect`) |
 | `gdp-wired/trace` | Offline JSONL trace conformance against a rule or chart (`conformTrace`, `gdp-wired conform`) |
