@@ -162,7 +162,16 @@ jobs:
         run: |
           owner=$(supercomputer status | sed -n 's/^client \([0-9a-f]*\):.*/\1/p')
           [ -n "$owner" ] || { echo "no client id"; exit 1; }
-          instabox ls --meta "sc_owner=$owner" --json | jq -r '.[].id' | xargs -r -P 16 -I{} sh -c 'instabox rm --yes "$1" >/dev/null && echo "deleted $1"' _ {}
+          instabox ls --meta "sc_owner=$owner" --json | jq -r '.[].id' | xargs -r -P 8 -I{} sh -c '
+            for attempt in 1 2 3; do
+              if timeout 45 instabox rm --yes "$1" >/dev/null 2>&1; then
+                echo "deleted $1"
+                exit 0
+              fi
+              sleep 2
+            done
+            echo "warn: could not delete $1 after 3 attempts (backstop --delete-after 24h applies)" >&2
+          ' _ {}
 
       - name: The verdict over every suite job
         run: bun scripts/release-ci/full-suite.ts verdict "$RUNNER_TEMP/suite" "${{ steps.tools.outputs.home }}" "${{ steps.tree.outputs.hash }}"
