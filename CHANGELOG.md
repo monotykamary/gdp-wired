@@ -3,6 +3,19 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.71.0
+
+### Added
+
+- **Fluent methods on `Rule` (`core/dsl.ts`):** Added `.assumesContract(specOrCert)`, `.synthesizeGuard(...)`, `.repairGuard(...)`, `.shield(...)`, `.diff(...)`, `.audit(...)`, `.bounds(...)`, and `.leadsToForAll(...)` directly on `Rule` for discoverable IDE autocomplete alongside the existing standalone functions.
+- **Compile-time read-only contract consumption (`Rule.assumesContract`, `core/contracts.ts`, `core/dsl.ts`):** `contract(...)` now preserves literal scalar and map names (`ContractSpec<Scalars, Maps>`), and `consumer.assumesContract(ledgerContract)` brings exported maps/scalars into the consumer's typed environment as read-only (`ReadonlyMapRef` / `Term`), making accidental mutations in `.step()` a TypeScript compile error without duplicating `.maps(...)`.
+- **Typed relational aggregates & decoded runtime wrapper (`core/tables.ts`):** Added callback-form `.aggregates(({payments}) => ({paidFor: payments.sumBy('orderId', row => row.amount), ...}))` with strongly typed column names and row values (keeping the standalone `sumBy`/`countBy` object form backwards-compatible), plus `BuiltRelationalRule.runtime(params?)` exposing `.step(input)`, `.has(table, id)`, `.row(table, id)` (with kind decoding), `.aggregate(name, groupKey)`, and `.scalar(name)` without leaking internal `$has`/`$col$`/`agg$` map names.
+
+### Changed
+
+- **End-to-end TypeScript callback inference (`core/keyed-live.ts`, `core/inspect.ts`, `core/evolve.ts`, `core/conflicts.ts`):** `leadsToForAll`, `boundsOf`, `diffRules`, and `proveMigration` now infer exact parameter, state, map, sum, and flag types directly from the passed `Rule`s (eliminating manual casts and `!` non-null assertions), and `checkConflicts` entries now default `name` to `entry.rule.name`.
+- **Release CI scheduling (`supercomputer/suite.json`, `.github/workflows/publish.yml`, `scripts/release-ci/full-suite.ts`):** LPT-ordered the 251 full-gate shards longest-first, raised `--max-boxes 96 --poll 5s` with parallel box teardown, and added a warm-box `bun install` lockfile stamp skip.
+
 ## 0.70.0
 
 ### Added
