@@ -1,6 +1,6 @@
 {
   "name": "gdp-wired",
-  "version": "0.69.0",
+  "version": "0.70.0",
   "description": "An automatic prover for stateful rules (budgets, caps, windows, workflows, policies): laws proven with no proof to write, checked again in Lean, counterexamples found on the GPU, the rule shipped as code",
   "keywords": [
     "verification",
@@ -235,6 +235,10 @@
     "./inspect": {
       "types": "./dist/core/inspect.d.ts",
       "default": "./dist/core/inspect.js"
+    },
+    "./conflicts": {
+      "types": "./dist/core/conflicts.d.ts",
+      "default": "./dist/core/conflicts.js"
     },
     "./browser": {
       "types": "./dist/core/browser.d.ts",

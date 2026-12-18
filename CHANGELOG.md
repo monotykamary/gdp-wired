@@ -3,6 +3,23 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.70.0
+
+### Added
+
+- **Guard synthesis & rule repair (`gdp-wired/synth`, `core/synth.ts`):** `synthesizeGuard`, `repairRule`, `synthesizeMachineGuard`, `replaceFlag`, and `projectLinear` derive the weakest linear guard for a named step flag via Fourier–Motzkin projection over allowed `reads`, verify the repaired rule through the trusted kernel (`proveSteps`), and check tightness with concrete counterexamples on relaxed guards.
+- **Provable TypeScript runtime policy shields (`gdp-wired/shield`, `core/shield.ts`):** `createShield`, `redTeam`, `ShieldDenied`, `serializeShieldState`, and `deserializeShieldState` turn a proven `Rule` into a fail-closed runtime policy gate with multi-flag routing, `@gdp-ts/core` proof minting, JSON-serializable state snapshots, `gdp-wired/trace`-compatible JSONL audit logs, and minimized pre-deploy attack traces.
+- **Semantic rule diffing & live-state migration proofs (`gdp-wired/evolve`, `core/evolve.ts`):** `diffRules` classifies flag deltas (`equivalent`, `strictly_tighter`, `strictly_looser`, `incomparable`) in state-mapped and synchronized two-run modes with kernel proofs and concrete witnesses; `proveMigration` proves `v1` invariants, landing into `v2` invariants + `preserves`, and `{from: 'any'}` inductiveness on `v2`.
+- **Modular assume-guarantee compositional contracts (`gdp-wired/contracts`, `core/contracts.ts`):** `contract`, `proveContract`, and `proveWithContracts` prove digest-pinned interface contracts once on providers and verify downstream consumers against contract-abstracted machines with provider internals erased.
+- **Relational tables, foreign keys & grouped aggregates (`gdp-wired/tables`, `core/tables.ts`):** `table`, `.foreignKey(...)`, `sumBy`, `countBy`, and `relationalRule` compile multi-table schemas, row mutations, automatic grouped aggregate deltas, and referential integrity laws directly into standard `Rule`s.
+- **Parameterized per-key liveness & quorum/threshold theories (`gdp-wired/keyed-live`, `gdp-wired/quorum`):** `leadsToForAll` / `proveLeadsToForAll` prove universally-quantified per-key liveness through the existing `proveLeadsTo` kernel (`Live.lean`); `quorum`, `proveQuorumPigeonhole`, and `quorumTheory` provide kernel-checked majority, threshold, and Byzantine intersection theories for carried-set multisig and consensus protocols.
+- **Rule hygiene audits, tight extremal bounds & codebase conflict detection (`gdp-wired/inspect`, `gdp-wired/conflicts`):** `auditRule` / `auditMachine` prove unsatisfiable `pre`/`assume`, dead/always-true flags, vacuous step-law triggers, and shadowed `if` arms; `boundsOf` / `boundsOfMachine` discover tight provable linear bounds with achieving witness runs; `checkConflicts` / `checkMachineConflicts` detect schema/kind/init mismatches, contradictory `pre`/laws, Owicki–Gries pairwise cross-rule step interference (supporting mutual writers and explicit `bindings`), decision disagreements, and cross-rule disabled flags.
+- **Expanded `gdp-wired-agent-consult` MCP surface (`core/agent-consult/`):** Adds optional `step.flags` + `flag` AST support and four new data-only counted-budget tools: `audit`, `bounds`, `synthesize_guard`, and `check_conflicts`.
+
+### Changed
+
+- **Progressive-disclosure skill docs (`skills/gdp-wired/SKILL.md`, `skills/gdp-wired/references/ts-workflows.md`, `skills/gdp-wired/references/multi-rule-and-tables.md`):** Streamlined `SKILL.md` into a concise entrypoint linking to focused reference guides loaded on demand.
+
 ## 0.69.0
 
 ### Added
