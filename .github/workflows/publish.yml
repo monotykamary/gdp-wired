@@ -151,7 +151,7 @@ jobs:
           INSTABOX_NO_UPDATE_CHECK: '1'
         run: |
           set +e
-          supercomputer run --jobs "$RUNNER_TEMP/suite.jobs.json" --out "$RUNNER_TEMP/suite" --strict-once --max-boxes 96 --poll 5s
+          supercomputer run --jobs "$RUNNER_TEMP/suite.jobs.json" --out "$RUNNER_TEMP/suite" --strict-once --max-boxes 14 --poll 5s
           echo "supercomputer exited $? (3: some job failed or was lost; the verdict below decides)"
 
       - name: Every box of this run deleted (cancelled or not)
@@ -172,6 +172,8 @@ jobs:
             done
             echo "warn: could not delete $1 after 3 attempts (backstop --delete-after 24h applies)" >&2
           ' _ {}
+          left=$(instabox ls --meta "sc_owner=$owner" --json | jq 'length')
+          echo "remaining boxes for $owner: $left"
 
       - name: The verdict over every suite job
         run: bun scripts/release-ci/full-suite.ts verdict "$RUNNER_TEMP/suite" "${{ steps.tools.outputs.home }}" "${{ steps.tree.outputs.hash }}"
