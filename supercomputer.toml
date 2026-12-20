@@ -43,4 +43,4 @@ dir = "lean-kernel"
 modules = ["Cert", "Kernel", "Cyclic", "Progress", "StepLaw", "Steps", "Sets", "History", "Live", "NonTerm", "Ghost", "Sums", "Refine", "Bridge", "BridgeRules", "Data"]
 inputs = "{m}.lean"
 outputs = "{m}.olean"
-salt = "leanprover/lean4:v4.34.0\n"
+salt = "leanprover/lean4:v4.37.1\n"

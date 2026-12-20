@@ -1,7 +1,7 @@
 import Kernel
 
 /-!
-Cyclic: one rule for every induction, proven sound. Lean 4.34.0, core only, on top of `Kernel.lean`.
+Cyclic: one rule for every induction, proven sound. Lean 4.37.1, core only, on top of `Kernel.lean`.
 
 A cyclic proof is a list of nodes, each a sequent over the environment: its hypotheses imply its conclusion, for every
 environment and every maps that meet the facts. The facts are conditions that hold at every value of their keys (a

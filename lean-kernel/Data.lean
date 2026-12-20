@@ -1,7 +1,7 @@
 import Cyclic
 
 /-!
-Data: recursive datatypes as values, for cyclic proofs. Lean 4.34.0, core only, on top of `Cyclic.lean`.
+Data: recursive datatypes as values, for cyclic proofs. Lean 4.37.1, core only, on top of `Cyclic.lean`.
 
 core/data.ts proves laws about datatypes (lists, trees, any declared with constructors whose fields are naturals or
 values of the datatype) by cyclic proofs over an encoding: every natural is a value of each datatype, a value is read

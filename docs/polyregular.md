@@ -56,14 +56,14 @@ npx gdp-wired-polyregular lean copy.ts#a copy.ts#b proof.json > Result.lean
 
 Both `equivalent` and `different` are successful verdicts. Inspect the verdict for CI assertions. An unsupported prove request exits 2. A rejected certificate exits 1. The two CLI commands that read a certificate require the same source pair and entry names.
 
-For independent replay, use Lean 4.34.0 and a fresh directory. The three library modules ship beside the package entry point. No upstream download is required.
+For independent replay, use Lean 4.37.1 and a fresh directory. The three library modules ship beside the package entry point. No upstream download is required.
 
 ```sh
 work=$(mktemp -d)
 lib=$(node --input-type=module -e "import {fileURLToPath} from 'node:url'; console.log(fileURLToPath(new URL('.', import.meta.resolve('gdp-wired/polyregular'))))")
 cp "$lib/Square.lean" "$lib/Pipeline.lean" "$lib/Lowering.lean" Result.lean "$work/"
 cd "$work"
-export ELAN_TOOLCHAIN=leanprover/lean4:v4.34.0 LEAN_PATH=.
+export ELAN_TOOLCHAIN=leanprover/lean4:v4.37.1 LEAN_PATH=.
 for m in Square Pipeline Lowering Result; do lean -DwarningAsError=true -o "$m.olean" "$m.lean" || exit 1; done
 leanchecker --fresh Result
 ```

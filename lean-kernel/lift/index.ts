@@ -42,7 +42,7 @@ export type GenericLiftManifest={
   files:Record<string,string>
   sourceProjection:{kind:GenericLiftRoute,status:'EMITTED_NOT_CHECKED',sourceTheorems:string[],publicLawNames:string[],publicLawIndices?:number[],parentPaths?:WitnessPathReceipt[],alphaTransports?:WitnessAlphaReceipt[]}
   parts?:ReturnType<typeof countedSourceProject>['parts']
-  leanVersion:'4.34.0'
+  leanVersion:'4.37.1'
   leanExecuted:false
   allSizesProven:false
   publicSourceAcceptance:'REQUIRES_LEAN_SOURCE_PROJECTION_CHECK'
@@ -118,7 +118,7 @@ export function generateGenericLift(input:LiftInput,options:GenericLiftOptions={
   if(Object.keys(project).length>maxFiles||Object.values(project).reduce((n,s)=>n+Buffer.byteLength(s),0)>maxOutputBytes)throw Error('complete project output limit exceeded')
   const files=Object.fromEntries(Object.entries(project).map(([name,text])=>[name,sha256(text)]))
   const receipt:GenericLiftManifest={schema:'gdp-lift-emission/v1',status:'EMITTED_NOT_CHECKED',inputSha256:capsuleSha256,capsuleSha256,sourceSha256,sourceId:source.id,identity:manifest.identity,route:bundle.route,projection:manifest.projection,familyTheorem,requiredTheorems,files,
-    sourceProjection:{kind,status:'EMITTED_NOT_CHECKED',sourceTheorems,publicLawNames:source.laws.map(l=>l.name),...(publicLawIndices?{publicLawIndices}:{}),...(parentPaths?{parentPaths}:{}),...(alphaTransports?.length?{alphaTransports}:{})},...(parts?{parts}:{}),leanVersion:'4.34.0',leanExecuted:false,allSizesProven:false,publicSourceAcceptance:'REQUIRES_LEAN_SOURCE_PROJECTION_CHECK'}
+    sourceProjection:{kind,status:'EMITTED_NOT_CHECKED',sourceTheorems,publicLawNames:source.laws.map(l=>l.name),...(publicLawIndices?{publicLawIndices}:{}),...(parentPaths?{parentPaths}:{}),...(alphaTransports?.length?{alphaTransports}:{})},...(parts?{parts}:{}),leanVersion:'4.37.1',leanExecuted:false,allSizesProven:false,publicSourceAcceptance:'REQUIRES_LEAN_SOURCE_PROJECTION_CHECK'}
   return {project,manifest:receipt}
 }
 

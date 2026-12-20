@@ -1,7 +1,7 @@
 import Kernel
 /-!
 Rationals: linear arithmetic over ℚ, the twin of kernel/kernel.ts's rational section and core/check.ts's derivations
-without cuts, with its soundness proof. Lean 4.34.0, core only (core's `Rat`).
+without cuts, with its soundness proof. Lean 4.37.1, core only (core's `Rat`).
 
 The rows are Cert's (integer coefficients and constant), read at a rational point, each with a strictness: `(r, false)`
 says r ≤ 0, `(r, true)` says r < 0. A derivation is Cert's steps: an input row, or a positive combination of two

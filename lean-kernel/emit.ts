@@ -2655,7 +2655,7 @@ export function leanProject(file: string, opts: {name?: string, currentFamily?: 
     ...library,
     [`${name}.lean`]: (file.includes('RowAlpha.') ? 'import RowAlpha\n' : '') + (file.includes('forall_some_of_ghostsubst_bound') ? 'import BoundGhost\n' : '') + file,
     ...(opts.assumptions ? {'assumptions.json': `${JSON.stringify(opts.assumptions, null, 2)}\n`} : {}),
-    'lean-toolchain': 'leanprover/lean4:v4.34.0\n',
+    'lean-toolchain': 'leanprover/lean4:v4.37.1\n',
     'lakefile.lean': `import Lake
 open Lake DSL
 

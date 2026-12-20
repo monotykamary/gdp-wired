@@ -50,7 +50,7 @@ function specialManifest(input:PreparedLift,result:SpecialResult,options:Generic
     :{kind:result.kind,bound:result.kind==='bound-inclusion'?result.bound:result.roles.bound}
   return {schema:'gdp-lift-emission/v1',status:'EMITTED_NOT_CHECKED',inputSha256:input.capsuleSha256,capsuleSha256:input.capsuleSha256,sourceSha256:input.sourceSha256,sourceId:input.source.id,capsuleSchema:input.manifest.schema,identity:input.manifest.identity,route:input.bundle.route,
     projection:{kind:'unqualified',reason:'source correspondence requires the generated Lean transport'},familyTheorem:result.familyTheorem,requiredTheorems,files:Object.fromEntries(files.map(([name,text])=>[name,sha256(text)])),
-    sourceProjection:{kind:result.kind,status:'EMITTED_NOT_CHECKED',sourceTheorems:result.sourceTheorems,publicLawNames:input.source.laws.map(l=>l.name),publicLawIndices:result.publicLawIndices},...('parts'in result?{parts:result.parts}:{}),transport,leanVersion:'4.34.0',leanExecuted:false,allSizesProven:false,publicSourceAcceptance:'REQUIRES_LEAN_SOURCE_PROJECTION_CHECK'}
+    sourceProjection:{kind:result.kind,status:'EMITTED_NOT_CHECKED',sourceTheorems:result.sourceTheorems,publicLawNames:input.source.laws.map(l=>l.name),publicLawIndices:result.publicLawIndices},...('parts'in result?{parts:result.parts}:{}),transport,leanVersion:'4.37.1',leanExecuted:false,allSizesProven:false,publicSourceAcceptance:'REQUIRES_LEAN_SOURCE_PROJECTION_CHECK'}
 }
 function finish(input:PreparedLift,project:Record<string,string>,manifest:LiftManifest,output:string,options:GenericLiftOptions):LiftManifest {
   const named=applyLiftTheoremNames(project,manifest,input.source.theorems),limits={...defaultPartOptions,...options.parts}

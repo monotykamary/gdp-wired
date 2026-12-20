@@ -19,7 +19,7 @@ const project = leanProject(file) // {'Proofs.lean', 'lakefile.lean', 'lean-tool
 
 Each law comes as the twin's theorem and as a plain statement over named
 variables, e.g. `theorem law0 (h : SReach budget_machine ρ μ) : ρ «s» ≤ (ρ «b» + ρ «m»)`,
-for a Lean development to cite. Lean 4.34.0, core only, standard axioms.
+for a Lean development to cite. Lean 4.37.1, core only, standard axioms.
 
 `toLean(items, {native: true})` closes each check by `native_decide` instead of `decide +kernel`: several times faster
 on a large certificate (a 64-step law in about 6 s instead of 49), but each theorem then also rests on an axiom of its
@@ -103,7 +103,7 @@ by hand or through a Lean proof agent—without trusting the proof author with t
    (`set_option pp.fullNames true in #print axioms ...`), permitting only `propext`, `Classical.choice`, and `Quot.sound`
    (no `sorry`, no `native_decide`, no shadowed axiom names), and replay the `.olean` through `leanchecker --fresh`.
 
-Keep `lean-kernel/` on Lean 4.34.0 core with zero Mathlib dependencies; use external Lean proofs only for claims that
+Keep `lean-kernel/` on Lean 4.37.1 core with zero Mathlib dependencies; use external Lean proofs only for claims that
 actually cross the wall.
 
 ## When to hand off instead of forcing it

@@ -1,4 +1,4 @@
-// Untrusted Lean 4.34.0 certificate emitter for checked accelerated refutations.
+// Untrusted Lean 4.37.1 certificate emitter for checked accelerated refutations.
 // Emits a standalone proof of `∃ ρ M, SReach source ρ M ∧ ¬ law.Holds ρ M`
 // against the unmodified SMachine, MLaw, Sets.lean, Kernel.lean, and AccelRefute.lean
 // with zero new axioms and zero proof search during replay.

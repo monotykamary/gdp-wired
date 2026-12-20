@@ -1,5 +1,5 @@
 /-
-Cert: the trusted core of gdp-wired, with its proofs. Lean 4.34.0, core only.
+Cert: the trusted core of gdp-wired, with its proofs. Lean 4.37.1, core only.
 
 A row `Σ cᵢ·xᵢ + c ≤ 0` over the integers. A certificate is a list of steps that replays into rows: an input row, a
 positive combination of two earlier rows, or a cut (an earlier row whose coefficients are all g times q, replaced by q

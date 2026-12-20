@@ -3,7 +3,7 @@ import Refine
 import History
 
 /-!
-BridgeRules: the rest of today's rules carried by cyclic proofs. Lean 4.34.0, core only, on top of `Bridge.lean`.
+BridgeRules: the rest of today's rules carried by cyclic proofs. Lean 4.37.1, core only, on top of `Bridge.lean`.
 
 Bridge.lean carries a cyclic proof's node to a machine's law about every reachable state. The rules beside the laws
 claim more: a step law (and a k-step law) is about every k allowed requests in a row from every reachable state. Here

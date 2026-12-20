@@ -1,7 +1,7 @@
 import Live
 
 /-!
-KInd: k-induction for machines with sets, proven sound. Lean 4.34.0, core only, on top of `Sets.lean` and `Live.lean`.
+KInd: k-induction for machines with sets, proven sound. Lean 4.37.1, core only, on top of `Sets.lean` and `Live.lean`.
 
 A law L (about the state, params and maps, no key) is k-inductive when
 - the base: L holds at the start (`kStartGoal`), and after every run of j steps from the start, 1 ≤ j < k; and

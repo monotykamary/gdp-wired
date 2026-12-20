@@ -1,7 +1,7 @@
 import Kernel
 
 /-!
-Count: quorum facts as a certificate kind, proven sound. Lean 4.34.0, core only; on top of `Kernel.lean` alone.
+Count: quorum facts as a certificate kind, proven sound. Lean 4.37.1, core only; on top of `Kernel.lean` alone.
 
 **The lemma.** Finite sums over the keys below a bound (`sumBelow f n` = f 0 + … + f (n − 1)) are monotone and linear,
 so a pointwise inequality sums: if g sums below f over the keys below n, some key below n has g below f there

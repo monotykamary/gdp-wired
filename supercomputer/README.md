@@ -9,7 +9,7 @@ tree's ignore patterns, the image's PATH and environment, the `runner` image, th
 | File | What |
 | --- | --- |
 | `../supercomputer.toml` | What a job here needs: instabox's `ci` template and the setup script, the box size, the toolchains first on the PATH, the tree's ignore patterns, the `runner` image (clang 18 and Temurin 17 first), the Lean twin's library as a `[[cache]]` (keyed by the toolchain and every library source), and `GDP_CYCLIC_LOG=1` before every job |
-| `setup.sh` | The image: bun, Lean 4.34.0, Node 24.22.1, clang 19, JDK 21 and Temurin 17, kotlinc, Swift, Rust, solc and anvil. `supercomputer image build` runs it on a fresh box and saves the snapshot `supercomputer.toml` names |
+| `setup.sh` | The image: bun, Lean 4.37.1, Node 24.22.1, clang 19, JDK 21 and Temurin 17, kotlinc, Swift, Rust, solc and anvil. `supercomputer image build` runs it on a fresh box and saves the snapshot `supercomputer.toml` names |
 | `suite.json` | Every runner and probe, plus the soundness fuzz as 32 seeds (`FUZZ_SEED`); also the CI shards' roster of long-suite tests (`scripts/test-shards.ts`) |
 | `fuzz.json`, `one.json`, `scale.json`, `smoke.json` | The fuzz's 32 seeds alone, one seed, the grant-scale runs, the kernel's smoke runs |
 | `stale_mutants.jsonl` | The mutants a past sweep left alive, each with its commit and where it changes the kernel (kernel/MUTANTS.md reads it) |

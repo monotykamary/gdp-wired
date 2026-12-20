@@ -49,7 +49,7 @@ test('complete cut-free projects retain every frozen-F library byte and file ord
   expect(Object.keys(project)).toEqual([...baseline.keyOrder,'Proofs.lean','lean-toolchain','lakefile.lean'])
   for(const name of baseline.keyOrder) expect(createHash('sha256').update(project[name]!).digest('hex')).toBe(baseline.hashes[name]!)
   expect(project['Proofs.lean']).toBe(file)
-  expect(project['lean-toolchain']).toBe('leanprover/lean4:v4.34.0\n')
+  expect(project['lean-toolchain']).toBe('leanprover/lean4:v4.37.1\n')
   const modules=[...baseline.keyOrder.map(name=>name.replace(/\.lean$/,'')),'Proofs']
   expect(project['lakefile.lean']).toBe(`import Lake\nopen Lake DSL\n\npackage proofs\n\n@[default_target]\nlean_lib Proofs where\n  roots := #[${modules.map(name=>'`'+name).join(', ')}]\n`)
  }

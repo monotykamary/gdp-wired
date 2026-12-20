@@ -120,7 +120,7 @@ test('write tiny split Lean projects only when requested',()=>{
   for(const [name,text] of Object.entries(project))if(name.endsWith('.lean')&&name!=='Proofs.lean'&&name!=='lakefile.lean')writeFileSync(join(dir,name),text,{flag:'wx'})
   writeFileSync(join(dir,'FamilyParts.lean'),leanSource('FamilyParts'),{flag:'wx'})
   for(const file of out.files)writeFileSync(join(dir,file.module+'.lean'),file.text,{flag:'wx'})
-  writeFileSync(join(dir,'lean-toolchain'),'leanprover/lean4:v4.34.0\n',{flag:'wx'})
+  writeFileSync(join(dir,'lean-toolchain'),'leanprover/lean4:v4.37.1\n',{flag:'wx'})
   const modules=[...Object.keys(project).filter(n=>n.endsWith('.lean')&&n!=='Proofs.lean'&&n!=='lakefile.lean').map(n=>n.slice(0,-5)),'FamilyParts',...out.files.map(f=>f.module)]
   writeFileSync(join(dir,'lakefile.lean'),`import Lake\nopen Lake DSL\npackage tiny\n@[default_target]\nlean_lib Tiny where\n  roots := #[${modules.map(n=>'`'+n).join(', ')}]\n`,{flag:'wx'})
   writeFileSync(join(dir,'EMITTED.json'),JSON.stringify({status:out.status,modules:out.files.map(f=>f.module),finalModule:out.finalModule,primaryObligations:out.primaryObligations})+'\n',{flag:'wx'})

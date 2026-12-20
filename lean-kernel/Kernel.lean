@@ -1,6 +1,6 @@
 import Cert
 /-!
-Kernel: the Lean twin of gdp-wired's kernel/kernel.ts tree check, with its soundness proof. Lean 4.34.0, core only.
+Kernel: the Lean twin of gdp-wired's kernel/kernel.ts tree check, with its soundness proof. Lean 4.37.1, core only.
 
 A goal is a variable table and hypotheses over naturals (+, ∸, × by a constant, min, max, if, map reads; ≤, <, =,
 and, or, not). A proof is a tree of splits on linear atoms, with a leaf certificate: the rows it claims, a Cert

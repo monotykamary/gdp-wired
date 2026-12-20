@@ -1,6 +1,6 @@
 # gdp-wired lean-kernel: kernel.ts checked by Lean
 
-The optional Lean path for the kernel, as `Cert.lean` is for `core/check.ts`: a Lean 4.34.0 twin of `kernel/kernel.ts`
+The optional Lean path for the kernel, as `Cert.lean` is for `core/check.ts`: a Lean 4.37.1 twin of `kernel/kernel.ts`
 (its tree check, all four of its induction rules, step flags, progress laws, step laws and k-step laws), proven sound, and an exporter that
 sends the kernel's real trees to it. `Sets.lean` adds kernel.ts's sets, and `History.lean`, on top of it, the history rule.
 
@@ -223,7 +223,7 @@ and `bun export-kernel.ts --sets` (the pre-0.41.1 text as `keyf_*`: `keyf_step_h
 refused, and `keyf_faithful_false`).
 
 ```sh
-TC=~/.elan/toolchains/leanprover--lean4---v4.34.0; export LEAN_PATH=$PWD:$TC/lib/lean
+TC=~/.elan/toolchains/leanprover--lean4---v4.37.1; export LEAN_PATH=$PWD:$TC/lib/lean
 $TC/bin/lean -o Cert.olean Cert.lean && $TC/bin/lean -o Kernel.olean Kernel.lean   # 8–17 s
 $TC/bin/lean -o Progress.olean Progress.lean                                        # ~3 s
 bun export-kernel.ts > Trees.lean && $TC/bin/lean Trees.lean                       # 13 s on the Mac, 19 s on Modal (4 CPUs)

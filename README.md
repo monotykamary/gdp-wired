@@ -289,7 +289,7 @@ The separate, off-by-default [`gdp-wired/lean-aggregate`](docs/lean-aggregate.md
 | `kernel/kernel.ts`, `core/check.ts` | **Yes** | Turns a rule and its laws into goals, and checks a proof tree for each: case splits on linear facts, then a linear refutation at each leaf |
 | `kernel/cyclic.ts` | **Yes** | Cyclic proofs: builds each node's goals (its own, and for each node it uses, that node's hypotheses and that the rank drops) and checks each tree with kernel.ts's check. Its twin is `lean-kernel/Cyclic.lean` (`cyclic_sound`), and `lean-kernel/Bridge.lean` carries a cyclic proof of a machine's law, a recurrence's lemmas or a fold's law back to the rule itself |
 | `kernel/prove.ts`, `kernel/cdcl.ts` | No | Find the proof trees: case splits, and CDCL over a goal's atoms whose refutation is unfolded into a tree. If they're wrong, the kernel rejects the tree |
-| `lean-kernel/` | Optional | The kernel's twin in Lean 4.34.0, every rule proven sound there with the standard axioms only. The exporter sends the kernel's real trees; tampered ones compute to false |
+| `lean-kernel/` | Optional | The kernel's twin in Lean 4.37.1, every rule proven sound there with the standard axioms only. The exporter sends the kernel's real trees; tampered ones compute to false |
 | `research/search/`, `research/synth/`, `research/hw/` | No | The GPU searches for breaking runs, and invariant and rank synthesis. Every hit is replayed or proven before it counts |
 | `core/dsl.ts`, `core/compose.ts`, the runtimes | No | The builders and combinators compile to the kernel's plain values; the runtimes are held to a reference evaluator |
 
@@ -437,7 +437,7 @@ The npm package is the library. Its entry points:
 | `gdp-wired/interchange` | Certificates as JSON; `npx -p gdp-wired gdp-wired-check cert.json` checks one with the kernel alone |
 
 Everything else here (examples, comparisons, the Lean twin, the GPU searches) runs from a clone with
-[Bun](https://bun.sh); Lean 4.34.0 for `lean/` and `lean-kernel/`, and a WebGPU runtime for the GPU parts.
+[Bun](https://bun.sh); Lean 4.37.1 for `lean/` and `lean-kernel/`, and a WebGPU runtime for the GPU parts.
 
 ```sh
 git clone --recursive https://github.com/monotykamary/gdp-wired && cd gdp-wired

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Opt-in independent Lean replay audit ("paranoia mode").
-# Always runs Lean 4.34.0's bundled `leanchecker --fresh <Module>` in the given
+# Always runs Lean 4.37.1's bundled `leanchecker --fresh <Module>` in the given
 # project directory (or `lake env leanchecker --fresh <Module>` when lakefile.lean
 # is present). If an external formally-consistent checker (`con-leche` or `con-ron`)
 # and `lean4export` are present on PATH, exports and cross-checks the module too.

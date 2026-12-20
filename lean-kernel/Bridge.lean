@@ -2,7 +2,7 @@ import Sets
 import Cyclic
 
 /-!
-Bridge: a cyclic proof of one of today's rules is a proof about the rule. Lean 4.34.0, core only, on top of
+Bridge: a cyclic proof of one of today's rules is a proof about the rule. Lean 4.37.1, core only, on top of
 `Sets.lean` and `Cyclic.lean`.
 
 `cyclic_sound` says what a cyclic proof's nodes say about any maps that meet its facts. core/cyclic.ts's instances say a
@@ -1016,18 +1016,18 @@ def recFacts (re : RecEnc) (zero next : E) : List Fact :=
   [⟨[], .eq (.get re.f (.const 0)) zero⟩,
    ⟨[re.k], .eq (.get re.f (.add (.var re.k) (.const 1))) (substE [(re.x, .var re.k), (re.prev, .get re.f (.var re.k))] next)⟩]
 
--- The exported facts are the equations, facts given about other functions (`given`), or true of every natural; the
+-- The exported facts are the equations, facts given about other functions (`givenFacts`), or true of every natural; the
 -- recurrence reads its own values only through prev, and nothing given reads them.
-def recOk (re : RecEnc) (zero next : E) (given facts : List Fact) : Bool :=
+def recOk (re : RecEnc) (zero next : E) (givenFacts facts : List Fact) : Bool :=
   !occME re.f zero && !occME re.f next && !occE re.k next && re.x != re.prev && re.k != re.x && re.k != re.prev
-    && given.all (fun g => !occMC re.f g.holds)
-    && facts.all (fun g => natC g.holds || (recFacts re zero next ++ given).any (factBeq g))
+    && givenFacts.all (fun g => !occMC re.f g.holds)
+    && facts.all (fun g => natC g.holds || (recFacts re zero next ++ givenFacts).any (factBeq g))
 
 theorem override_nil (vals env : Nat → Nat) : override [] vals env = env := by
   funext i; simp [override]
 
-theorem rec_facts {re : RecEnc} {zero next : E} {given facts : List Fact} (hok : recOk re zero next given facts = true)
-    (maps : Nat → Nat → Nat) (env : Nat → Nat) (hg : FactsHold given env maps) :
+theorem rec_facts {re : RecEnc} {zero next : E} {givenFacts facts : List Fact} (hok : recOk re zero next givenFacts facts = true)
+    (maps : Nat → Nat → Nat) (env : Nat → Nat) (hg : FactsHold givenFacts env maps) :
     FactsHold facts env (withMap maps re.f (recF zero next re.x re.prev env maps)) := by
   simp only [recOk, Bool.and_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq] at hok
   obtain ⟨⟨⟨⟨⟨⟨⟨hz, hn⟩, hk⟩, hxp⟩, hkx⟩, hkp⟩, hgv⟩, hfa⟩ := hok
@@ -1077,9 +1077,9 @@ theorem rec_facts {re : RecEnc} {zero next : E} {given facts : List Fact} (hok :
 /-- A cyclic proof of a recurrence's lemmas and laws between two points (`recurNodes`), checked against its equations
 (`recOk`): every node holds of the recurrence's values (`recF`), at every environment where the facts given about the
 functions it reads hold. -/
-theorem cyc_recur_sound (re : RecEnc) (zero next : E) (given facts : List Fact) (nodes : List CNode)
-    (hc : checkCyclic facts nodes = true) (hok : recOk re zero next given facts = true) (maps : Nat → Nat → Nat) (env : Nat → Nat)
-    (hg : FactsHold given env maps) : ∀ n ∈ nodes, (∀ c ∈ n.hyps, evalC env (withMap maps re.f (recF zero next re.x re.prev env maps)) c = true) →
+theorem cyc_recur_sound (re : RecEnc) (zero next : E) (givenFacts facts : List Fact) (nodes : List CNode)
+    (hc : checkCyclic facts nodes = true) (hok : recOk re zero next givenFacts facts = true) (maps : Nat → Nat → Nat) (env : Nat → Nat)
+    (hg : FactsHold givenFacts env maps) : ∀ n ∈ nodes, (∀ c ∈ n.hyps, evalC env (withMap maps re.f (recF zero next re.x re.prev env maps)) c = true) →
       evalC env (withMap maps re.f (recF zero next re.x re.prev env maps)) n.concl = true :=
   cyclic_sound facts nodes hc _ env (rec_facts hok maps env hg)
 

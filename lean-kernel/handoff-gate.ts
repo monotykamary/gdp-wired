@@ -1,5 +1,5 @@
-// Real Lean 4.34.0 + leanchecker --fresh gate for statement-pinned Lean handoff.
-// Run on supercomputer (where Lean 4.34.0 is installed) with pinned Node or Bun.
+// Real Lean 4.37.1 + leanchecker --fresh gate for statement-pinned Lean handoff.
+// Run on supercomputer (where Lean 4.37.1 is installed) with pinned Node or Bun.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs'
@@ -59,7 +59,7 @@ theorem handshakes_fact_2 : GdpHandoffSpec.handshakes_fact_2_prop := by
       omega
 `
 
-// 1. Valid nonlinear inductive proof passes Lean 4.34.0 + pp.fullNames axiom audit + leanchecker --fresh.
+// 1. Valid nonlinear inductive proof passes Lean 4.37.1 + pp.fullNames axiom audit + leanchecker --fresh.
 const bundle = emitFactObligation('handshakes', handshakes.machine, {defs})
 const ok = await verifyFactProof('handshakes', handshakes.machine, validProof, {
   defs,

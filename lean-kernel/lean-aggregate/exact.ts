@@ -7,9 +7,9 @@ import {leanLibraries, type AggregateMechanism} from './assets.ts'
 import {exactAxioms, axiomCommand, theorem} from './audit.ts'
 
 export const sha256 = (text: string | Uint8Array): string => createHash('sha256').update(text).digest('hex')
-const release = '4.34.0', toolchain = `leanprover/lean4:v${release}`
-// Official 4.34.0 release, not an RC or a toolchain with the same version prefix.
-const pinned = /^Lean \(version 4\.34\.0, [\w.-]+, commit 293d5d0c0c3f3dded4688b3ccd6a33939ac5102b, Release\)$/
+const release = '4.37.1', toolchain = `leanprover/lean4:v${release}`
+// Official 4.37.1 release, not an RC or a toolchain with the same version prefix.
+const pinned = /^Lean \(version 4\.37\.1, [\w.-]+, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release\)$/
 
 export type AggregateLeanReceipt = Readonly<{
   schema: 'gdp-wired/lean-aggregate/v1'

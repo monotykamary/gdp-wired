@@ -2,7 +2,7 @@ import Sets
 import Count
 
 /-!
-CountMachine: counts in a machine's laws and steps, proven sound. Lean 4.34.0, core only; on top of `Sets.lean` (the
+CountMachine: counts in a machine's laws and steps, proven sound. Lean 4.37.1, core only; on top of `Sets.lean` (the
 machines with sets) and `Count.lean` (the counted goal and `counted_sound`), neither changed.
 
 **What a machine may count.** A count declaration (`CDecl`) names a map `mp` whose cell at x is the number Σ_{k < below}

@@ -2,7 +2,7 @@
 
 `gdp-wired/lean-aggregate` is a separate, experimental entry for aggregate invariants. Neither `proveRule`, the standard CLI, nor the default corpus scores call this entry. Since 0.53.0, ordinary `proveRule` can check supported finite sums and weighted updates natively, without a Lean installation. The opt-in entry keeps its separate result type and runs Lean only when called.
 
-Install the official Lean **4.34.0** toolchain and put `lean` on `PATH` (with elan: `elan toolchain install leanprover/lean4:v4.34.0`). No Lake project or separate proof library is needed: the npm package ships the Lean sources used by this entry. Use this API from Node:
+Install the official Lean **4.37.1** toolchain and put `lean` on `PATH` (with elan: `elan toolchain install leanprover/lean4:v4.37.1`). No Lake project or separate proof library is needed: the npm package ships the Lean sources used by this entry. Use this API from Node:
 
 ```ts
 import {proveLeanAggregate} from 'gdp-wired/lean-aggregate'

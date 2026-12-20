@@ -1,7 +1,7 @@
 // Node-side statement-pinned Lean handoff verifier (`gdp-wired/lean-handoff`).
 // Regenerates Spec.lean from the canonical Machine AST, compiles Proof.lean in
 // isolation, checks exact type equality + pp.fullNames standard axioms via
-// Verifier.lean, and replays Verifier.olean through Lean 4.34.0's bundled
+// Verifier.lean, and replays Verifier.olean through Lean 4.37.1's bundled
 // `leanchecker --fresh`.
 import {execFile} from 'node:child_process'
 import {createHash} from 'node:crypto'
@@ -34,7 +34,7 @@ export {
 
 const sha256 = (data: string | Uint8Array): string => createHash('sha256').update(data).digest('hex')
 const toolchain = `leanprover/lean4:v${HANDOFF_LEAN_VERSION}`
-const pinned = /^Lean \(version 4\.34\.0, [\w.-]+, commit 293d5d0c0c3f3dded4688b3ccd6a33939ac5102b, Release\)$/
+const pinned = /^Lean \(version 4\.37\.1, [\w.-]+, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release\)$/
 const MAX_PROOF_BYTES = 512 * 1024
 
 const LIB_ORDER: Record<'Kernel' | 'Sets', readonly string[]> = {

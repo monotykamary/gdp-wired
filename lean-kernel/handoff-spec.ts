@@ -14,7 +14,7 @@ import {answers, standard} from './axiom-audit.ts'
 import {leanSurface, leanTerms} from './lean-terms.ts'
 
 export const HANDOFF_SCHEMA = 'gdp-wired/lean-handoff/v1'
-export const HANDOFF_LEAN_VERSION = '4.34.0'
+export const HANDOFF_LEAN_VERSION = '4.37.1'
 
 export type FactObligationItem = Readonly<{
   index: number

@@ -22,7 +22,7 @@ bun test solver.test.ts       # 3,000 random integer systems against brute force
 bun test compile.test.ts runtime.test.ts
 bun run-proofs.ts             # bounded_loss, 4 caps PROVEN; broken variants REFUTED with traces; in-flight NOT INDUCTIVE
 bun run-strengthen.ts         # inferLaws (infer.ts) finds s + 50·p <= b + 149, then the in-flight law is proven with it
-TC=~/.elan/toolchains/leanprover--lean4---v4.34.0
+TC=~/.elan/toolchains/leanprover--lean4---v4.37.1
 (cd ../research/lean && $TC/bin/lean -o Cert.olean Cert.lean)
 bun export-lean.ts > ../research/lean/Obligations.lean && (cd ../research/lean && LEAN_PATH=$PWD:$TC/lib/lean $TC/bin/lean Obligations.lean)  # 2,716 theorems, ~95 s
 bun compile-lean.ts > ../research/lean/Verdict.lean && (cd ../research/lean && LEAN_PATH=$PWD:$TC/lib/lean $TC/bin/lean Verdict.lean)        # 6 laws by omega, <1 s
