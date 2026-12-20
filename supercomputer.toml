@@ -16,7 +16,7 @@ size = "large"
 path = ["/opt/node/bin", "~/.bun/bin", "~/.elan/bin", "/usr/lib/jvm/temurin-17/bin", "/opt/sol", "/opt/foundry", "/opt/swift/usr/bin"]
 env = { JAVA_HOME = "/usr/lib/jvm/temurin-17" }
 ignore = [".pi/**", "vendor/handwired/lab/recovery-*/**", "**/*.olean", "**/*.ilean", "**/*.c", "**/node_modules/**", "**/runs/**", "runs/**",
-          "private/**", "vendor/handwired/lab/ui-exploration/**", "vendor/handwired/lab/knuth-plass/**", "vendor/handwired/assets/**", "vendor/handwired/tests/**",
+          "private/**", "rust/target/**", "rust/.target-*/**", "vendor/handwired/lab/ui-exploration/**", "vendor/handwired/lab/knuth-plass/**", "vendor/handwired/assets/**", "vendor/handwired/tests/**",
           "vendor/gdp-ts/examples/**", "**/__pycache__/**"]
 
 # "image": "runner" (GitHub's ubuntu-24.04 runner's toolchains): clang 18 and Temurin 17 first

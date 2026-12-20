@@ -1,0 +1,11 @@
+[package]
+name = "gdp-wired-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gdp-wired-ir.workspace = true
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true

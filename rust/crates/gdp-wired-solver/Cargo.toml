@@ -1,0 +1,13 @@
+[package]
+name = "gdp-wired-solver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gdp-wired-ir.workspace = true
+gdp-wired-kernel.workspace = true
+indexmap.workspace = true
+smallvec.workspace = true
+serde.workspace = true
+serde_json.workspace = true

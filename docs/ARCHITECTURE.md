@@ -58,6 +58,41 @@ Where a guard is weaker than the table might suggest:
 - The reader fuzz mutates the sources the tests read, a few mutants an extraction; its programs are near the tests',
   not arbitrary ones.
 
+## The Rust 10-crate workspace twin
+
+[`rust/Cargo.toml`](../rust/Cargo.toml) implements a 10-crate native Rust twin following the exact same
+untrusted-search / trusted-kernel split ([`rust/THREAT_MODEL.md`](../rust/THREAT_MODEL.md) enumerates every crate's
+TCB status, statement-faithfulness boundary, assumptions, and explicit non-goals, mirrored in machine-readable form by
+`TrustReport::default_claim_boundaries()`):
+
+- **Trusted Computing Base (`gdp-wired-ir`, `gdp-wired-kernel`):** `gdp-wired-ir` defines exact arbitrary-precision
+  `BigInt`/`BigRat`, canonical `Lin`/`BigLin`, the AST (`Machine`, `Law`, `StepLaw`, `Goal`, `Tree`), and the
+  reference evaluator (`eval_e`, `eval_c`, `step_state`, `eval_law`). `gdp-wired-kernel` mirrors `kernel/kernel.ts`,
+  `kernel/cyclic.ts`, and `core/check.ts` 1:1 (`check`, `check_laws`, `check_step_laws`, `check_k_induction`,
+  `check_big`, `check_q_tree`, `check_cyclic`/`refuse_cyclic`, `counts_ghost`, `word_division`) and adds
+  [`rup.rs`](../rust/crates/gdp-wired-kernel/src/rup.rs) (~200 LOC panic-free RUP/DRAT + SAT model checker) for
+  fixed-width bit-vector proofs. It has zero solver dependencies.
+- **Codec & standalone checker (`gdp-wired-interchange` + `gdp-wired-check`):** decodes and encodes v1.0/v1.1 JSON
+  certificates with the same canonical `same_json` round-trip guard (`check_document`, `goals_of`) and ships the
+  standalone native `gdp-wired-check` binary (built alongside the FFI library by
+  [`scripts/build-rust-core.ts`](../scripts/build-rust-core.ts)).
+- **Frontend & runtime enforcement boundaries (`gdp-wired-gdp`, `gdp-wired-macros`, `gdp-wired-workflows::{unsafe_safety, prophecy}`):**
+  `gdp-wired-gdp` provides zero-cost invariant-lifetime `Named`/`Brand`/`Proof` tokens and fail-closed `Guard`/`Gate`
+  constructors; `gdp-wired-macros` compiles `gdp_rule!`/`gdp_fun!`/`gdp_chart!`/`#[derive(GdpChoice)]` to both native
+  Rust and IR (held to differential execution checks); `unsafe_safety` and `prophecy` lower closed-world Stage-1
+  bounds/overflow checks and RustHornBelt `(now, fin)` `&mut` borrow contracts into standard `Goal`s with fail-closed
+  refusals on unsupported constructs.
+- **Untrusted search & workflows (`gdp-wired-solver`, `gdp-wired-discover`, `gdp-wired-workflows`, `gdp-wired`):**
+  Simplex, Fourier–Motzkin, CDCL(T), EPR, and Tseitin BV bit-blasting + RUP-certifying CDCL SAT
+  ([`bv.rs`](../rust/crates/gdp-wired-solver/src/bv.rs)), Houdini inference, k-induction, BMC, cyclic proof search,
+  guard synthesis, migration/conflict workflows, Beyond-Cedar `authz`, and `TrustReport` sit strictly outside the TCB.
+- **Untrusted FFI/WASM transport & cross-kernel parity (`gdp-wired-ffi`, [`core/rust-bridge.ts`](../core/rust-bridge.ts)):**
+  exposes a 3-symbol C-ABI / standard `wasm32` JSON RPC surface (`gdp_wired_alloc`, `gdp_wired_free`, `gdp_wired_call`)
+  with a `catch_unwind` panic barrier. Certificates produced by the Rust prover hydrate directly into TypeScript's
+  `kernel/kernel.ts` (`checkLaws`, `checkStepLaws`) and `interchange/check.ts` (`checkDocument`), and TypeScript
+  certificates verify identically in `gdp-wired-interchange` (`core/rust-bridge.test.ts`), keeping cross-kernel
+  portability and zero transport trust intact. See [`docs/RUST.md`](RUST.md) for the user guide.
+
 ## How to add a front end
 
 See [FRONTENDS.md](FRONTENDS.md). It covers the extractor's contract, the differential check, the CLI's comment-law

@@ -1,0 +1,1 @@
+{"format":"gdp-wired-interchange","version":"1.0","kind":"qgoals","goals":[{"name":"q","hyps":[{"op":"<=","a":{"op":"var","name":"a"},"b":{"op":"const","q":{"num":"2","den":"3"}}},{"op":"<","a":{"op":"const","q":{"num":"1","den":"2"}},"b":{"op":"var","name":"a"}}],"tree":{"leaf":[["input",0],["input",1],["combine",0,1,2,3]]}}]}

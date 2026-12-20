@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/gdp-wired-ir",
+    "crates/gdp-wired-kernel",
+    "crates/gdp-wired-interchange",
+    "crates/gdp-wired-solver",
+    "crates/gdp-wired-discover",
+    "crates/gdp-wired-workflows",
+    "crates/gdp-wired-gdp",
+    "crates/gdp-wired-macros",
+    "crates/gdp-wired",
+    "crates/gdp-wired-ffi",
+]
+
+[workspace.package]
+version = "0.72.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/monotykamary/gdp-wired"
+
+[workspace.dependencies]
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smallvec = "1"
+thiserror = "2"
+syn = { version = "2", features = ["full", "visit", "extra-traits"] }
+quote = "1"
+proc-macro2 = "1"
+
+gdp-wired-ir = { path = "crates/gdp-wired-ir" }
+gdp-wired-kernel = { path = "crates/gdp-wired-kernel" }
+gdp-wired-interchange = { path = "crates/gdp-wired-interchange" }
+gdp-wired-solver = { path = "crates/gdp-wired-solver" }
+gdp-wired-discover = { path = "crates/gdp-wired-discover" }
+gdp-wired-workflows = { path = "crates/gdp-wired-workflows" }
+gdp-wired-gdp = { path = "crates/gdp-wired-gdp" }
+gdp-wired-macros = { path = "crates/gdp-wired-macros" }
+gdp-wired = { path = "crates/gdp-wired" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"

@@ -1,0 +1,17 @@
+[package]
+name = "gdp-wired-workflows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gdp-wired-ir.workspace = true
+gdp-wired-kernel.workspace = true
+gdp-wired-solver.workspace = true
+gdp-wired-discover.workspace = true
+gdp-wired-gdp.workspace = true
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+syn.workspace = true
+thiserror.workspace = true

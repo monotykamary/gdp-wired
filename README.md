@@ -85,6 +85,39 @@ If a model is intentionally used at runtime, `fun(...).run()` interprets support
 `fun(...).compiled()` explicitly opts into generated JavaScript. User-supplied JavaScript helper source requires that opt-in;
 arithmetic terms, library `divBy`/`modBy` helpers, and source-free `recur` equations work with the default interpreter.
 
+## 0.72.0: Rust Core, Native Rust SDK & Frontier Capabilities
+
+`gdp-wired` now ships a 10-crate Rust workspace ([`rust/Cargo.toml`](rust/Cargo.toml)) mirroring the trusted TypeScript
+kernel 1:1, with native Rust DSLs, zero-cost compile-time proofs, frontier verification modules, and a zero-dependency
+native FFI / standard WebAssembly bridge for TypeScript ([`docs/RUST.md`](docs/RUST.md),
+[`rust/THREAT_MODEL.md`](rust/THREAT_MODEL.md), [`docs/comparison.md`](docs/comparison.md)):
+
+- **Native Rust DSLs & workflows (`gdp-wired`):** `gdp_rule!`, `gdp_fun!`, `gdp_chart!`, `#[derive(GdpChoice)]`, and
+  `RuleBuilder` compile both native Rust execution and symbolic IR for `prove_rule`, `prove_rule_auto`, `prove_steps`,
+  `prove_decision`, `prove_liveness`, `prove_k_induction`, `synthesize_guard`, `audit_rule`, `bounds_of`, `diff_rules`,
+  `prove_migration`, `check_conflicts`, runtime `PolicyShield`, standalone `#![no_std]`-capable `emit_rust`, and the
+  zero-solver `gdp-wired-check` binary.
+- **Zero-cost Rust GDP (`gdp-wired-gdp`):** compile-time invariant lifetime branding (`Named<'id, T>`, `Brand<'id>`,
+  `name`/`name2`/`name3`) with 0-byte sealed `Proof<Tag, Names>` tokens minted solely by kernel-checked `Guard`/`Gate`.
+- **Beyond-Cedar hierarchies (`authz`):** Euler-tour `TreeHierarchy`/`TreeIndex` (0 quantifiers, O(1)), 2-arity
+  `EntityDag`/`EntitySchema`, stateful `MutableHierarchyBuilder` (`MapUpdate::Each` transitive-closure grants +
+  layered grant/revoke + spend quotas), and zero-SMT-trust `PolicySpec` analyses including two-request noninterference.
+- **Proof-carrying `unsafe` Rust & Stage-1 safety (`unsafe_safety`):** Tier-1 zero-cost `RingBuffer<T>`,
+  `CheckedSlice<'a, T>`, and `InitSlot<T>` plus Tier-2 `syn 2` bounds/overflow/div-zero checking (`check_rust_safety`)
+  with `MiriReplayPlan` harnesses and fail-closed refusals on raw pointers/`transmute`/`asm!`/FFI.
+- **Fixed-width BV SAT + RUP/DRAT kernel (`bv` + `kernel::rup`):** `prove_bv` bit-blasts 1..=64-bit arithmetic and
+  checks every refutation in `gdp-wired-kernel::rup::check_rup` (~200 LOC, zero SAT-solver trust).
+- **Rattle-inspired RustHornBelt `(now, fin)` prophecy `&mut` verification (`prophecy`):** `verify_prophecy_rust` checks
+  `/// requires:` / `/// ensures:` contracts across reborrows, conditional `&mut` returns (`pick_max` + `bump_max`),
+  struct `&mut` fields, and modular callees in `gdp-wired-kernel::check` with fail-closed refusals.
+- **Unified `TrustReport` & `THREAT_MODEL.md`:** aggregates `proved`, `runtime_checked`, `tested_only`, `trusted`, and
+  `unproved` entries plus machine-readable `ClaimBoundary` tables matching [`rust/THREAT_MODEL.md`](rust/THREAT_MODEL.md).
+- **TypeScript FFI / WASM Rust core bridge ([`core/rust-bridge.ts`](core/rust-bridge.ts)):** build once with
+  `bun scripts/build-rust-core.ts` (`loadNativeBridge` via `bun:ffi` or zero-`wasm-bindgen` `loadWasmBridge`). Returned
+  proofs re-verify directly in TypeScript's `kernel/kernel.ts` (zero transport trust). Measured latency
+  (`core/rust-bridge.test.ts`): `checkDocument` **8.36 ms → 2.62 ms**, prove suite (budget + uncapped + tokens + quota)
+  **92.83 ms → 9.32 ms**, and `prove_bv` u32 `average` **17.11 ms** (safe, RUP-checked) / **0.27 ms** (overflow trap).
+
 ## Security policy candidates
 
 `gdp-wired check src/handler.ts --security --no-propose` proposes authorization, tenant
@@ -371,9 +404,10 @@ Proving and checking: a law over 64 steps proves in about 5 s, and Lean checks i
 | --- | --- |
 | `core/` | Machines, the interpreter and JS compiler, the builders, composition (`compose.ts`), the linear solver and its checker, Houdini invariants, models, the first Lean export |
 | `kernel/` | The trusted kernel and the untrusted prover, with soundness fuzz (`kernel.test.ts`, `history.test.ts`) |
+| `rust/` | 10-crate Rust workspace twin (`gdp-wired-ir`, `gdp-wired-kernel` + `rup.rs`, `gdp-wired-interchange` + `gdp-wired-check`, `gdp-wired-solver` + `bv.rs`, `gdp-wired-discover`, `gdp-wired-workflows`, `gdp-wired-gdp`, `gdp-wired-macros`, `gdp-wired`, `gdp-wired-ffi`) and [`rust/THREAT_MODEL.md`](rust/THREAT_MODEL.md) |
 | `lean-kernel/` | The kernel's Lean twin, its soundness proofs, and the exported trees |
 | `examples/` | The builders at work: `domains/` (187 rules across 21 domains, each with laws and broken variants), one file per feature (`budget.ts`, `liveness.ts`, `lemmas.ts`, `invoices.ts`, ...), `readme.ts` and `guide.ts` (the docs' code, kept proven), and `jev-fabric/` (a Bend project's 59 proven laws, ported) |
-| `docs/` | [what-it-proves.md](docs/what-it-proves.md), [writing-laws.md](docs/writing-laws.md) and [law-comments.md](docs/law-comments.md) (the reference behind this README), [ARCHITECTURE.md](docs/ARCHITECTURE.md) (the trust boundaries and what guards each), [FRONTENDS.md](docs/FRONTENDS.md) (how a language's reader plugs in), [xstate.md](docs/xstate.md) (XState machines and model-based testing with `@xstate/graph`), [minimize.md](docs/minimize.md) (shrinking refuting runs with `minimizeRun`), [interchange.md](docs/interchange.md) (certificates as JSON, for checkers in other languages), the comparison with Bend and Lean |
+| `docs/` | [RUST.md](docs/RUST.md) (Rust workspace, DSLs, zero-cost GDP, Beyond-Cedar, `unsafe` safety, BV RUP, prophecy borrows, `TrustReport`, TS FFI/WASM bridge), [what-it-proves.md](docs/what-it-proves.md), [writing-laws.md](docs/writing-laws.md) and [law-comments.md](docs/law-comments.md) (the reference behind this README), [ARCHITECTURE.md](docs/ARCHITECTURE.md) (the trust boundaries and what guards each), [FRONTENDS.md](docs/FRONTENDS.md) (how a language's reader plugs in), [xstate.md](docs/xstate.md) (XState machines and model-based testing with `@xstate/graph`), [minimize.md](docs/minimize.md) (shrinking refuting runs with `minimizeRun`), [interchange.md](docs/interchange.md) (certificates as JSON, for checkers in other languages), the [comparison](docs/comparison.md) with Bend, Lean, Cedar, CleverLang, Rattle, Kani, Verus, and Creusot |
 | `compare/` | The same three rules in gdp-wired, Bend and plain Lean, checked and measured |
 | `research/` | Everything around the library ([`research/README.md`](research/README.md)): the GPU searches (`search/`, `hw/`, `modal-gpu/`), invariant and rank synthesis (`synth/`), relational laws and guard synthesis (`next/`), bit-vector laws (`sat/`), the enumeration and benchmarks (`enum/`, `gpu/`, `perf/`), the first Lean checker (`lean/`) and the first prototype, the audit path (`audit/`) |
 | `supercomputer/` | Everything above as jobs on instabox boxes through [supercomputer](https://github.com/monotykamary/supercomputer): `suite.json` is the regression suite, `setup.sh` the boxes' image |
@@ -433,14 +467,19 @@ without importing project code. Checked model proofs are not native conformance;
 `npx skills add monotykamary/gdp-wired` installs a skill that guides coding agents (and people) through writing a rule
 the way the code does it, stating its laws, reading a refused proof and handing a claim to Lean:
 
-- [**Workflow**](skills/gdp-wired/SKILL.md#workflow): the checklist for adding or changing a rule whose invariants matter.
-- [**Writing rules**](skills/gdp-wired/references/writing-rules.md): kinds, maps, step and k-step laws, histories,
+- [**Workflow & Track Selector**](skills/gdp-wired/SKILL.md#workflow): progressive-disclosure entry point routing TypeScript, Rust, and comment-extraction projects.
+- [**Writing rules (TypeScript)**](skills/gdp-wired/references/writing-rules.md): kinds, maps, step and k-step laws, histories,
   liveness, decisions, two-run laws, loops.
+- [**Rust native SDK**](skills/gdp-wired/references/rust-native.md): 10-crate workspace, `gdp_rule!`/`gdp_fun!`/`gdp_chart!`,
+  provers, workflows, `PolicyShield`, `emit_rust`, and 0-byte `gdp-wired-gdp`.
+- [**Frontier Rust & TS Bridge**](skills/gdp-wired/references/frontier-rust-and-bridge.md): Beyond-Cedar `authz`,
+  `unsafe_safety`, BV SAT+RUP `prove_bv`, RustHornBelt prophecy `&mut` verification, `TrustReport`, and `core/rust-bridge.ts`.
 - [**Reading verdicts**](skills/gdp-wired/references/reading-verdicts.md): a bug or a missing invariant, and what to
   change.
 - [**Shipping**](skills/gdp-wired/references/shipping.md): running the proven rule, and holding existing code to it.
 - [**The Lean handoff**](skills/gdp-wired/references/lean-handoff.md): exporting the proofs, and functions proven in Lean.
-- [**Where it fits**](skills/gdp-wired/references/where-it-fits.md): gdp-wired, Lean or Bend.
+- [**Where it fits**](skills/gdp-wired/references/where-it-fits.md): gdp-wired, Cedar, CleverLang, Rattle, Kani, Verus,
+  Creusot, Lean, Bend, Everystate, and TLA-ts.
 
 ## Credits
 

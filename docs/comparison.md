@@ -173,19 +173,75 @@ engine kept honest by differential testing against that model
 | | Cedar | gdp-wired |
 | --- | --- | --- |
 | The question | Who may do what to which resource, one request at a time | Laws about rules with state: how much, how often, in what order |
-| Values | 64-bit integers (overflow is an error), strings with `like`, sets, records, entity hierarchies (`in`, transitive), tags, `decimal` (4 places), `ip`, `datetime`, `duration` ([operators](https://docs.cedarpolicy.com/policies/syntax-operators.html)) | Naturals, integers and decimals (two naturals each), strings as interned names with `like` patterns and length, choices, optional values, sets of names, lists of names |
-| Products | Two values may be multiplied: bounded integers keep the encoding decidable | Unbounded naturals: products as far as products of facts and sums of squares go (the wall above) |
-| State and history | None: a decision reads the request, the entities and the policies | The core: invariants over every run, step and k-step laws, sums over a log, liveness, refinement, composition |
-| Analysis | A policy set never errors, always or never allows, is subsumed by, equivalent to or disjoint from another ([SymCC](https://docs.rs/cedar-policy-symcc), through an SMT solver) | Laws about decisions, laws comparing two requests (`relate`), every law over every run |
-| What a proof rests on | The encoding into SMT is proven sound in Lean, and the solver's answer is trusted ([SymCert](https://www.amazon.science/publications/symcert-verifying-smt-based-policy-analyses), 2026, verifies the analyses and turns models into counterexamples) | No solver to trust: a small kernel checks every proof tree, and Lean checks the same trees against a twin proven sound |
+| Values | 64-bit integers (overflow is an error), strings with `like`, sets, records, entity hierarchies (`in`, transitive), tags, `decimal` (4 places), `ip`, `datetime`, `duration` ([operators](https://docs.cedarpolicy.com/policies/syntax-operators.html)) | Naturals, integers and decimals (two naturals each), strings as interned names with `like` patterns and length, choices, optional values, sets of names, lists of names, plus fixed-width 1..=64-bit BV (`prove_bv`) and entity hierarchies (`authz`: Euler-tour trees and 2-arity DAGs) |
+| Products | Two values may be multiplied: bounded integers keep the encoding decidable | Unbounded naturals: products as far as products of facts and sums of squares go (the wall above); fixed-width BV multiplication via `prove_bv` |
+| State and history | None: a decision reads the request, the entities and the policies | The core: invariants over every run, step and k-step laws, sums over a log, liveness, refinement, composition, and mutable hierarchies with grant/revoke + quotas (`MutableHierarchyBuilder`) |
+| Analysis | A policy set never errors, always or never allows, is subsumed by, equivalent to or disjoint from another ([SymCC](https://docs.rs/cedar-policy-symcc), through an SMT solver) | All SymCC-style analyses (`PolicySpec`: always/never allows, subsumption, equivalence, disjointness), two-request noninterference (`relate` / `two_request_noninterference_obligation`), plus every stateful invariant and step law over every run |
+| What a proof rests on | The encoding into SMT is proven sound in Lean, and the solver's answer is trusted ([SymCert](https://www.amazon.science/publications/symcert-verifying-smt-based-policy-analyses), 2026, verifies the analyses and turns models into counterexamples) | No solver to trust: a small kernel checks every proof tree (`kernel/kernel.ts` / `gdp-wired-kernel` + `rup`), and Lean checks the same trees against a twin proven sound |
 | Breaking inputs | Counterexamples from the solver's models | A breaking run, from the prover's witness or the GPU search |
 | Maturity | A production Rust engine behind Amazon Verified Permissions, its Lean model and proofs open source, differential random testing run daily | Young, one author; held by its conformance tests, the builder cross-check, and ports like jev-fabric's |
 
-So they compose rather than compete. Cedar decides the permission; gdp-wired proves the quotas, budgets, rate limits and
-lifecycles around it, which Cedar leaves outside by design. A permission check can also be written as a gdp-wired
-decision (attributes, choices, strings with patterns) and its laws proven, including two-request laws Cedar's analyses
-don't state; what it can't take is Cedar's hierarchy: an entity graph's transitive `in` is induction, the wall again,
-unless the runtime supplies membership as an input.
+They still compose cleanly when you already run Cedar/Amazon Verified Permissions for authorization and add gdp-wired
+around it for quotas, rate limits, and workflows. When you want authorization and stateful limits in one zero-solver-trust
+kernel, the Rust `authz` module ([`docs/RUST.md`](RUST.md)) now goes **beyond Cedar** with zero changes to
+`gdp-wired-kernel`:
+
+- **Euler-tour tree hierarchies (`TreeHierarchy`, `TreeIndex`):** encode `child in ancestor` as
+  `enter[ancestor] <= enter[child] && exit[child] <= exit[ancestor]` — arbitrary depth, zero quantifiers, O(1) runtime
+  checks, reflexivity and transitivity free in QF_LIA.
+- **Arbitrary EPR entity DAGs (`EntityDag`, `EntitySchema`):** encode Cedar's full `e1 in e2` relation as a 2-arity
+  tuple-keyed 0/1 map `in_rel[tup(x, y)]` with reflexivity, transitivity, optional antisymmetry, and schema parent-type
+  constraints.
+- **Stateful grant/revoke + quotas (`MutableHierarchyBuilder`):** monotonic DAG edge grants via exact quantifier-free
+  `MapUpdate::Each` transitive-closure updates, and layered schema DAGs (e.g., `User -> Team -> Dept -> Org`) supporting
+  both grant and revoke composed directly with spending quotas and kernel-checked post-revocation denial.
+- **Zero-SMT-trust policy analyses (`PolicySpec`):** `always_allows`, `never_allows`, `subsumption`, `equivalence`,
+  `disjointness`, and two-request noninterference, all discharged and checked inside `gdp-wired-kernel`.
+
+## Against CleverLang
+
+CleverLang demonstrates two sharp ideas for verified systems: fixed-width bit-vector SAT backed by a tiny RUP/DRAT
+proof checker (zero SAT-solver trust) and an explicit per-build trust ledger separating what was proved from what was
+only tested or trusted. `gdp-wired` brings both directly into existing Rust and TypeScript codebases instead of
+requiring a clean-slate language:
+
+| | CleverLang | gdp-wired |
+| --- | --- | --- |
+| Adoption model | Clean-slate verified language | Incremental library/CLI inside existing TypeScript and Rust projects (plus comment-law extraction for 10+ other languages) |
+| Fixed-width BV & RUP/DRAT | First-class language verification via BV SAT + RUP/DRAT | `prove_bv` (`gdp-wired-solver::bv` + ~200 LOC `gdp-wired-kernel::rup::check_rup`), also callable from TS via `core/rust-bridge.ts` (`rustProveBv`) |
+| Unbounded state machines & liveness | Focused on function/program correctness | Core strength: unbounded $\mathbb{N}/\mathbb{Z}/\mathbb{Q}$ invariants, step/k-step laws, fairness liveness, migrations, Owicki–Gries conflicts, Lean 4 replay |
+| Build-level trust ledger | Explicit per-build trust breakdown | Unified `TrustReport` (`proved`, `runtime_checked`, `tested_only`, `trusted`, `unproved`) + machine-readable `ClaimBoundary`s matching [`rust/THREAT_MODEL.md`](../rust/THREAT_MODEL.md) |
+
+## Against Rattle (AnTT)
+
+Rattle applies Attributed/Annotated Type Theory (AnTT) over Rust MIR with RustHornBelt-style mutable borrow reasoning
+and explicit per-layer claim/threat boundaries. It targets deeper whole-program Rust verification; `gdp-wired` targets
+fast automatic stateful-rule verification and lightweight incremental adoption:
+
+| | Rattle (AnTT) | gdp-wired |
+| --- | --- | --- |
+| Verification level | Whole-program safe Rust MIR & AnTT refinement types | Stateful rules (`gdp_rule!`/`rule()`), authorization, fixed-width BV, and closed-world `syn 2` RustHornBelt `(now, fin)` prophecy `&mut` borrow contracts (`verify_prophecy_rust`) |
+| Liveness, protocols & evolution | Not its focus | Built-in fairness liveness (`leadsTo`, `prove_leads_to_for_all`), quorum/BFT theories, `diff_rules`, `prove_migration`, multi-rule Owicki–Gries `check_conflicts` |
+| Incremental adoption | Rust-only MIR pipeline | Native TS, native Rust, standalone `emit_rust` / `emitRule`, runtime `PolicyShield`, zero-cost `gdp-wired-gdp`/`gdp-ts`, and `gdp-wired-cli check` across 12 languages |
+| Prophecy `&mut` borrows | Deep MIR borrow & refinement integration | Lightweight `verify_prophecy_rust`: handles reborrows, conditional `&mut` returns (`pick_max` + `bump_max`), struct `&mut` fields, and modular callees in QF_LIA with `gdp-wired-kernel::check` and fail-closed refusals on unsupported Rust (relying on `rustc`'s borrow checker for `&mut` exclusivity) |
+| Threat-model discipline | Explicit claim & threat-model boundaries | [`rust/THREAT_MODEL.md`](../rust/THREAT_MODEL.md) + `TrustReport::default_claim_boundaries()` |
+
+## Against Kani, Verus, Creusot, and `unsafe` Rust
+
+`gdp-wired`'s Rust `unsafe_safety` and `prophecy` modules are deliberately scoped and **do not replace** MIR-level
+`unsafe` or deductive Rust verifiers:
+
+| | `gdp-wired` (`unsafe_safety` + `prophecy`) | Kani | Verus | Creusot |
+| --- | --- | --- | --- | --- |
+| Primary mechanism | Tier-1 0-byte proof-carrying primitives (`RingBuffer`, `CheckedSlice`, `InitSlot`) + Tier-2 Stage-1 `syn 2` bounds/overflow/div-zero extractor (`check_rust_safety`) + `(now, fin)` prophecy contracts (`verify_prophecy_rust`), all checked by `gdp-wired-kernel` | CBMC bit-precise bounded model checking on compiled Rust MIR | Deductive SMT-backed Rust verification (ghost permissions, `PCell`, concurrency) | Deductive RustHornBelt prophecy verifier on Rust MIR lowered to Why3/SMT |
+| Proof effort | None for `unsafe_safety`; lightweight `/// requires:`/`/// ensures:` comments for `prophecy` | Harnesses + loop unwind bounds | Proof blocks, ghost lemmas, invariants | Pearlite specs + proof hints |
+| Raw pointers, `transmute`, FFI, interior mutability | **Refused fail-closed** (never silently assumed); broken Stage-1 sites emit `MiriReplayPlan` harnesses | Supported up to unwind/input bounds | Supported via ghost permissions & raw-pointer specs | Safe Rust + trusted `extern_spec` / ghost specs |
+| Trust model | Zero solver trust (`gdp-wired-kernel`); relies on `rustc` borrow checker for safe slice/`&mut` exclusivity and Miri on Tier-1 primitives | CBMC / SAT solver + MIR lowering | Z3 SMT solver + Rust borrow checker | Why3 + SMT solvers + Rust borrow checker |
+
+Use `gdp-wired` for zero-cost proof-carrying `unsafe` wrappers (`RingBuffer`, `CheckedSlice`, `InitSlot`), fast Stage-1
+slice/overflow/div-zero checks, and lightweight linear `&mut` prophecy contracts. Escalate to **Miri** for dynamic UB
+checks, **Kani** for bounded checking of raw-pointer/FFI `unsafe` code, **Creusot** for full MIR trait/loop prophecy
+verification, or **Verus** for large deductive systems proofs with custom ghost state and concurrency.
 
 ## Against LLM Lean and Rocq verification agents
 

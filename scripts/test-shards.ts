@@ -32,7 +32,7 @@ const units: Unit[] = [
     effect-schedule.test.ts effect-stm.test.ts effect-queue.test.ts effect-schema.test.ts effect-native.test.ts calendar.test.ts count-facts.test.ts count-ranges.test.ts count-write-frames.test.ts counts-completion-order.test.ts count-completion.test.ts count-witness.test.ts count-unions.test.ts count-witness-flags.test.ts count-focused.test.ts count-cases.test.ts count-focus-proof.test.ts count-recovery-order.test.ts count-cert-grow.test.ts field-laws.test.ts count-cubes.test.ts finite-tiny.test.ts finite-tiny-houdini.test.ts bitsets.test.ts sample-cache.test.ts small-laws.test.ts cube-width.test.ts exists-support.test.ts carry.test.ts scan-prefix.test.ts
     runtime-keys.test.ts sample-step.test.ts small-counts.test.ts early-stop-replay.test.ts exists-refute.test.ts symbolic-search.test.ts cube-rows.test.ts quorum-laws.test.ts wall.test.ts count-demand.test.ts count-cert-transport.test.ts count-tier-budget.test.ts work-admission-perf.test.ts i6-meter.test.ts prover-row-budget.test.ts count-attempt-expiration.test.ts common-counted.test.ts hard-cap.test.ts work-observe.test.ts
     lemma-cuts.test.ts count-support.test.ts count-admission.test.ts counts-preflight.test.ts counts-structured.test.ts relevance.test.ts support-order.test.ts tla.test.ts embed.test.ts assumptions.test.ts
-    synth.test.ts shield.test.ts evolve.test.ts contracts.test.ts tables.test.ts keyed-live.test.ts quorum.test.ts inspect.test.ts conflicts.test.ts`),
+    synth.test.ts shield.test.ts evolve.test.ts contracts.test.ts tables.test.ts keyed-live.test.ts quorum.test.ts inspect.test.ts conflicts.test.ts rust-bridge.test.ts`),
   // Explicit quick coverage for tests absent from the legacy roster.
   ...tests('core', `
     count-attempt-tickets.test.ts count-boolean-partition.test.ts count-case-compose.test.ts
@@ -165,6 +165,7 @@ const unitConfig: Record<string, UnitConfig> = {
   'core/count-proof-rescope.test.ts': rootProcess,
   'core/count-scope-row-reuse.test.ts': {...rootProcess, timeoutMs: 120000},
   'core/embed.test.ts': {timeoutMs: 120000},
+  'core/rust-bridge.test.ts': {rootCwd: true, isolated: true, timeoutMs: 300000},
 }
 for (const [name, config] of Object.entries(unitConfig)) {
   const unit = units.find(u => u.name === name)
@@ -196,7 +197,7 @@ const native = new Set([
   'core/extract-c-safety.test.ts', 'core/extract-sol.test.ts', 'core/sol-concrete.test.ts', 'research/security/score.test.ts',
   'gates/bar.test.ts', 'research/security/surface-lowering.test.ts', 'research/security/mutants/mutants.test.ts',
   'research/security/mutants-upstream/upstream.test.ts', 'core/cli-deadline.test.ts', 'core/extract-step-native.test.ts', 'core/extract-py-decorator.test.ts',
-  'core/tla.test.ts', 'core/embed.test.ts',
+  'core/tla.test.ts', 'core/embed.test.ts', 'core/rust-bridge.test.ts',
 ])
 for (const name of native) if (!units.some(u => u.name === name)) throw new Error(`native set has no quick unit: ${name}`)
 

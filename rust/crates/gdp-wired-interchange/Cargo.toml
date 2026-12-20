@@ -1,0 +1,17 @@
+[package]
+name = "gdp-wired-interchange"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "gdp-wired-check"
+path = "src/bin/gdp_wired_check.rs"
+
+[dependencies]
+gdp-wired-ir.workspace = true
+gdp-wired-kernel.workspace = true
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

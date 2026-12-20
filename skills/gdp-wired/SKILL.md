@@ -1,81 +1,92 @@
 ---
 name: gdp-wired
-description: "Prove, synthesize, audit, diff, compose, and ship stateful rules in TypeScript with gdp-wired (an automatic kernel-checked prover with Lean 4 replay and zero proof files), or check laws in other languages via `npx gdp-wired-cli check`. Use when adding, changing, repairing, migrating, or auditing budgets, caps, quotas, rate limits, sliding windows, workflows, ledgers, relational tables, quorum/multisig protocols, AI-agent runtime policy shields, or access policies; when checking conflicting rules across a codebase; when code imports from 'gdp-wired' or uses XState, Effect, or gdp-ts; when consulting `gdp-wired-agent-consult`; or when deciding between gdp-wired, Lean, or Bend."
+description: "Prove, synthesize, audit, diff, compose, and ship stateful rules in TypeScript or Rust with gdp-wired (an automatic zero-solver-trust kernel-checked prover with Lean 4 replay and zero proof files), or check laws in other languages via `npx gdp-wired-cli check`. Use when adding, changing, repairing, migrating, or auditing budgets, caps, quotas, rate limits, sliding windows, workflows, ledgers, relational tables, quorum/multisig protocols, AI-agent runtime policy shields, or Beyond-Cedar authorization hierarchies; when proving Rust proof-carrying `unsafe` / Stage-1 bounds safety, fixed-width BV SAT+RUP arithmetic, Rattle-style RustHornBelt `(now, fin)` prophecy `&mut` borrows, or emitting a build `TrustReport`; when checking multi-rule conflicts; when code imports `gdp-wired` (TS/Rust), XState, Effect, or `gdp-ts`; when consulting `gdp-wired-agent-consult`; or when deciding between gdp-wired, Cedar, CleverLang, Rattle, Kani, Verus, Creusot, Lean, or Bend."
 ---
 
 # gdp-wired
 
-**In TypeScript the native API is the default, and the proven rule is what ships.** `npm install gdp-wired`; author rules with `rule()`, `fun()`, `chart()`, or `relationalRule()`; state laws with `.law`, `.stepLaw`, `.stepsLaw`, `.leadsTo`, `.leadsToForAll`, and `.decide`; prove with `proveRule`, `proveSteps`, and `proveLeadsTo` (`{from: 'any'}` wherever state is reloaded, requiring `proven && checked && !assumes`); synthesize missing guards (`r.synthesizeGuard` / `r.repairGuard`), audit hygiene/bounds (`r.audit`, `r.bounds`), diff/migrate versions (`r.diff`, `proveMigration`), check multi-rule conflicts (`checkConflicts`) or modular contracts (`contract`, `r.assumesContract`, `proveWithContracts`); and ship the proven rule directly (`rule.interpreter()`, `rule.compiled()`, `r.shield()`, `relationalRule.runtime()`, `emitRule()`, or `gdp-ts` `guard`/`gate`).
+Automatic, zero-solver-trust verification for stateful rules, authorization policies, and Rust safety properties. Every proof is independently checked by a small kernel (`kernel/kernel.ts` / `gdp-wired-kernel`, with Lean 4 replay); false laws return minimized counterexample runs.
+
+## Choose your track
+
+| Project / Task | Default Track | Load these references |
+|---|---|---|
+| **TypeScript / JS project** | Native TS API (`npm install gdp-wired`: `rule()`, `fun()`, `chart()`, `relationalRule()`, `createShield()`, optional ~10× faster Rust FFI/WASM engine via `core/rust-bridge.ts`). | **TypeScript native** + **Shared** only. (Add `frontier-rust-and-bridge.md` if using `core/rust-bridge.ts`.) |
+| **Rust project** | Native Rust crates (`gdp-wired`: `gdp_rule!`, `gdp_fun!`, `gdp_chart!`, `#[derive(GdpChoice)]`, 0-byte `gdp-wired-gdp` `Named`/`Proof`/`Guard`/`Gate`, `PolicyShield`, `emit_rust`, `authz`, `unsafe_safety`, `prove_bv`, `verify_prophecy_rust`, `TrustReport`). | **Rust native & Frontier** + **Shared** only. Skip TS-only references. |
+| **Existing Python, Go, Ruby, Elixir, Java, Kotlin, Swift, C, C++, Solidity** (or unmigrated TS/Rust) | Comment-law extraction: `npx gdp-wired-cli check <file\|dir>` with `# gdp: law ...` / `// gdp: law ...`, differential runtime check, `gdp: env`, `gdp.toml`. | `reading-verdicts.md` and `where-it-fits.md` only. |
+
+## Quickstart
+
+**TypeScript** (`npm install gdp-wired`):
 
 ```ts
 import {min, nat, proveRule, rule, when} from 'gdp-wired'
 import {search} from 'gdp-wired/machine'
 
 const budget = rule('budget')
-  .params({b: nat, m: nat})
-  .inputs({c: nat})
-  .state({s: 0})
+  .params({b: nat, m: nat}).inputs({c: nat}).state({s: 0})
   .step(({b, m, c, s}) => ({s: when(s.lt(b), s.plus(min(c, m)), s)}))
 const bounded = budget.law('spend stays within b + m', ({s, b, m}) => s.atMost(b.plus(m)))
 
 proveRule(budget, [bounded]) // {proven: true, checked: true}
-
-const uncapped = budget.step(({b, c, s}) => ({s: when(s.lt(b), s.plus(c), s)}))
-proveRule(uncapped, [bounded]) // {proven: false, goal: '... @step', stuck: 'sat', witness: {...}}
-search(uncapped.machine, bounded) // {params: {b: 1, m: 0}, trace: [{c: 2}]}
+// Break it (drop `min(c, m)`) -> search(uncapped.machine, bounded) => {params: {b: 1, m: 0}, trace: [{c: 2}]}
 ```
 
----
+**Rust** (`use gdp_wired::prelude::*;`):
 
-## Core workflow
+```rust
+gdp_rule! {
+    crate = ::gdp_wired::ir; // omit if `gdp-wired-ir` is a direct Cargo dependency
+    pub rule Budget {
+        params { b: Nat, m: Nat } inputs { c: Nat } state { s: Nat = 0 }
+        flags  { admit = s < b; }
+        step   { s = if flag::admit { s + min(c, m) } else { s }; }
+        law bounded("spend stays within b + m") { s <= b + m }
+    }
+}
+let v = prove_rule(&Budget::machine(), &Budget::laws());
+assert!(v.proven && v.checked);
+```
 
-1. **Write the rule as the code does it.** Declare params, inputs, state, maps/tables, flags, and one step (`rule`, `chart`, `fun`, `ratRule`, `relationalRule`). Use kinds (`nat`, `int`, `bool`, `oneOf`, `maybe`, `decimal(0..38)`, `str`, `record`, `variant`).
-2. **State the laws a reviewer would ask about.** Invariants (`law`), 1-step/k-step laws (`stepLaw`, `stepsLaw`), liveness (`leadsTo`, `leadsToForAll`), request decisions (`decide`), and two-run laws (`noninterference`, `isolation`, `agreement`).
-3. **Prove & audit.** Require `proven && checked`. Run `auditRule` to catch dead flags, vacuous triggers, or shadowed branches, and `boundsOf` to check whether bounds are tight.
-4. **Read verdicts before editing.** `stuck: 'sat'` at `@step` means either a real bug (`search` / `minimizeRun` finds a breaking run) or a missing helper invariant (`inferLaws` / `discover`, or `synthesizeGuard` to derive the weakest missing guard). Never weaken a real requirement to make a proof pass.
-5. **Check evolution & multi-rule interactions.** On rule changes, run `diffRules` and `proveMigration`. Across multiple rules sharing state or policies, run `checkConflicts` (Owicki–Gries interference, schema/init, satisfiability, decision diffs, cross-rule dead flags) or modular `contract` + `proveWithContracts`.
-6. **Ship the proven rule & keep the broken variant.** Run `rule.interpreter()`, `rule.compiled()`, `createShield()`, `gdp-wired-cli emit`, or `gdp-ts` `guard`/`gate`, and keep a broken variant asserted to be refuted as a regression test.
-7. **Escalate cleanly at the wall.** For custom functions past linear/degree-2/cyclic/datatype induction, use `recur` + `discover`, or hand off to Lean with statement-pinned `emitFactObligation` / `verifyFactProof` (`gdp-wired/lean-handoff`).
+## Workflow
 
----
+1. **Model the rule directly.** Author params, inputs, state, maps/tables, flags, and one step (`rule`/`fun`/`chart`/`relationalRule` in TS; `gdp_rule!`/`gdp_fun!`/`gdp_chart!`/`RuleBuilder` in Rust).
+2. **State reviewer-grade laws.** Invariants (`law`), 1-step/k-step transitions (`stepLaw`/`step_law`), liveness (`leadsTo`/`prove_liveness`), decisions, and two-run noninterference.
+3. **Prove, audit, and check bounds.** Require `proven && checked` (and no untrusted `assumes`). Run `auditRule`/`audit_rule` (dead flags, vacuous triggers, shadowed arms) and `boundsOf`/`bounds_of`.
+4. **Diagnose before editing.** On `stuck: 'sat'` at `@step`, run `search` + `minimizeRun`/`minimize_run` to confirm a real bug, or `inferLaws`/`infer_laws`, `prove_rule_auto`, `prove_k_induction`, or `synthesizeGuard`/`synthesize_guard` for missing invariants/guards. Never weaken a real requirement to make a proof pass.
+5. **Verify evolution & composition.** Use `diffRules`/`diff_rules`, `proveMigration`/`prove_migration`, `checkConflicts`/`check_conflicts` (Owicki–Gries interference), and modular `contract`/`proveWithContracts`/`prove_with_contracts`.
+6. **Ship the proven rule & keep a broken regression test.** Ship via compiled/interpreter runtimes, `createShield`/`PolicyShield`, `emitRule`/`emit_rust`, or `guard`/`gate` (`gdp-ts` / 0-byte `gdp-wired-gdp`), and assert a broken variant is refuted.
+7. **Escalate cleanly at the wall.** Hand deep induction or nonlinear arithmetic to Lean 4 via `lean-handoff.md` (`emitFactObligation`/`verifyFactProof`).
 
 ## Progressive disclosure: load only the reference you need
 
+### TypeScript native
+
 | Reference | Load when |
 |---|---|
-| [`references/writing-rules.md`](references/writing-rules.md) | Authoring rules: kinds, decimals, maps, sets, lists, histories, charts, XState, Effect, recurrences, datatypes, two-run laws, loops, TLA+/Everystate/TLA-ts. |
-| [`references/ts-workflows.md`](references/ts-workflows.md) | Guard synthesis (`synthesizeGuard`, `repairRule`), runtime policy shields (`createShield`, `redTeam`), rule diffing & migrations (`diffRules`, `proveMigration`), hygiene audits & tight bounds (`auditRule`, `boundsOf`), and `gdp-wired-agent-consult` MCP tools. |
-| [`references/multi-rule-and-tables.md`](references/multi-rule-and-tables.md) | Multi-rule conflict detection (`checkConflicts`), modular assume-guarantee contracts (`contract`, `proveWithContracts`), relational tables & grouped aggregates (`relationalRule`, `table`, `sumBy`, `countBy`), per-key liveness (`leadsToForAll`), and quorum/BFT theories (`quorum`, `quorumTheory`). |
-| [`references/reading-verdicts.md`](references/reading-verdicts.md) | Interpreting `stuck: 'sat'`, `stuck: 'unknown'`, `assumes`, `found`, witnesses, and search results. |
-| [`references/shipping.md`](references/shipping.md) | Shipping proven rules (`compiled`, `interpreter`, `emitRule`), encoding runtime values, `crossCheck`, `compare`, and offline `conformTrace`. |
-| [`references/gdp-ts.md`](references/gdp-ts.md) | Minting `@gdp-ts/core` proofs from proven checks (`guard`, `gate`, `createShield().mint`). |
-| [`references/lean-handoff.md`](references/lean-handoff.md) | Exporting proofs to Lean (`toLean`, `leanProject`), statement-pinned `.fns` discharge (`emitFactObligation`, `verifyFactProof`), and `recur`/`discover`. |
-| [`references/where-it-fits.md`](references/where-it-fits.md) | Deciding whether a claim belongs to `gdp-wired`, Lean, Bend, Everystate, or TLA-ts. |
+| [`references/writing-rules.md`](references/writing-rules.md) | Authoring TS rules: kinds, decimals, maps, sets, lists, histories, charts, XState, Effect, recurrences, datatypes, two-run laws, loops, TLA+/Everystate/TLA-ts. |
+| [`references/ts-workflows.md`](references/ts-workflows.md) | TS guard synthesis (`synthesizeGuard`, `repairRule`), `createShield`/`redTeam`, `diffRules`/`proveMigration`, `auditRule`/`boundsOf`, and `gdp-wired-agent-consult` MCP. |
+| [`references/multi-rule-and-tables.md`](references/multi-rule-and-tables.md) | TS `checkConflicts`, modular `contract`/`proveWithContracts`, `relationalRule`/`table`/`sumBy`/`countBy`, `leadsToForAll`, and `quorum`/`quorumTheory`. |
+| [`references/gdp-ts.md`](references/gdp-ts.md) | Minting `@gdp-ts/core` proofs from proven TS checks (`guard`, `gate`, `createShield().mint`). |
+| [`references/shipping.md`](references/shipping.md) | Shipping TS rules (`compiled`, `interpreter`, `emitRule`), runtime encoding, `crossCheck`, `compare`, and offline `conformTrace`. |
 
----
+### Rust native & Frontier
 
-## Subpath map
-
-| Import | Purpose |
+| Reference | Load when |
 |---|---|
-| `gdp-wired` | Builders (`rule`, `fun`, `chart`, `loop`, `fold`), kinds, provers, plus re-exports of `emit`, `minimize`, `assumptions`, `synth`, `shield`, `evolve`, `contracts`, `tables`, `keyed-live`, `quorum`, `inspect`, `conflicts`. |
-| `gdp-wired/synth` | `synthesizeGuard`, `repairRule`, `synthesizeMachineGuard`, `replaceFlag`, `projectLinear`. |
-| `gdp-wired/shield` | `createShield`, `redTeam`, `ShieldDenied`, `serializeShieldState`, `deserializeShieldState`. |
-| `gdp-wired/evolve` | `diffRules`, `proveMigration`. |
-| `gdp-wired/contracts` | `contract`, `proveContract`, `proveWithContracts`. |
-| `gdp-wired/tables` | `table`, `sumBy`, `countBy`, `relationalRule`. |
-| `gdp-wired/keyed-live` | `leadsToForAll`, `proveLeadsToForAll`. |
-| `gdp-wired/quorum` | `quorum`, `quorumTheory`, `proveQuorumPigeonhole`. |
-| `gdp-wired/inspect` | `auditRule`, `auditMachine`, `boundsOf`, `boundsOfMachine`. |
-| `gdp-wired/conflicts` | `checkConflicts`, `checkMachineConflicts`. |
-| `gdp-wired/gdp` | `@gdp-ts/core` proof minting (`guard`, `gate`, `Unproven`). |
-| `gdp-wired/compose`, `gdp-wired/relational` | `product`, `interleave`, `refinement`, `ghost`, `steps`; `noninterference`, `isolation`, `agreement`, `proveTwoRuns`. |
-| `gdp-wired/infer`, `gdp-wired/discover`, `gdp-wired/cycles`, `gdp-wired/data`, `gdp-wired/rationals` | Invariant/lemma/cycle discovery, recursive datatypes, exact rationals. |
-| `gdp-wired/trace`, `gdp-wired/tla`, `gdp-wired/xstate`, `gdp-wired/effect` | Offline JSONL trace conformance, TLA+/Everystate/TLA-ts companions, XState MBT, Effect services/schedules/Schema. |
-| `gdp-wired/emit`, `gdp-wired/minimize`, `gdp-wired/browser`, `gdp-wired/worker` | Zero-dep TS emission, counterexample minimization, pure zero-dep browser & Web Worker core. |
-| `gdp-wired/lean`, `gdp-wired/lean-handoff`, `gdp-wired/interchange` | Lean 4.34.0 export, statement-pinned `.fns` handoff, standalone JSON certificates (`gdp-wired-check`). |
-| `gdp-wired/agent-consult` | Data-only stdio MCP server (`gdp-wired-agent-consult`: `prove`, `why_not`, `suggest`, `check_change`, `audit`, `bounds`, `synthesize_guard`, `check_conflicts`, `status`, `check`). |
+| [`references/rust-native.md`](references/rust-native.md) | Rust 10-crate workspace, `Cargo.toml` prod/dev split, `gdp_rule!`/`gdp_fun!`/`gdp_chart!`/`#[derive(GdpChoice)]`/`RuleBuilder`, provers, discovery, workflows, `PolicyShield`, `emit_rust`, `gdp-wired-check`, and 0-byte `gdp-wired-gdp` (`Named`/`Proof`/`Guard`/`Gate`). |
+| [`references/frontier-rust-and-bridge.md`](references/frontier-rust-and-bridge.md) | Beyond-Cedar `authz` hierarchies, `unsafe_safety` (Tier-1 `RingBuffer`/`CheckedSlice`/`InitSlot` + Tier-2 Stage-1 `check_rust_safety`), BV SAT+RUP `prove_bv`, RustHornBelt `(now, fin)` prophecy `&mut` verification (`verify_prophecy_rust`), `TrustReport`/`ClaimBoundary`, and TS `core/rust-bridge.ts` (native FFI & WASM). |
 
-## Other languages (when requested)
+### Shared / Verification / Escalation
 
-`npx gdp-wired-cli check <file|dir>` reads existing Python, Ruby, Elixir, Java, Kotlin, Go, Rust, Swift, C, C++, Solidity, or plain TypeScript code with `# gdp: law ...` / `// gdp: law ...` comments, checks extractions differentially against the real runtime, and supports `gdp: env` concurrency tags and `gdp.toml` configuration. Only use comment-extraction when working on non-TS code or explicitly asked; prefer the native TypeScript API above.
+| Reference | Load when |
+|---|---|
+| [`references/reading-verdicts.md`](references/reading-verdicts.md) | Interpreting `stuck: 'sat'`, `stuck: 'unknown'`, `assumes`, witnesses, and counterexample search results. |
+| [`references/lean-handoff.md`](references/lean-handoff.md) | Exporting proofs to Lean 4 (`toLean`, `leanProject`), statement-pinned `.fns` discharge (`emitFactObligation`, `verifyFactProof`), and `recur`/`discover`. |
+| [`references/where-it-fits.md`](references/where-it-fits.md) | Deciding between `gdp-wired`, Cedar, CleverLang, Rattle, Kani, Verus, Creusot, Lean 4, Bend, Everystate, and TLA-ts (including `unsafe` Rust boundaries). |
+
+## CLI, MCP & cross-checking notes
+
+- **TS subpath shortcut:** `gdp-wired` re-exports core builders, provers, and workflow subpaths (`synth`, `shield`, `evolve`, `contracts`, `tables`, `keyed-live`, `quorum`, `inspect`, `conflicts`); specialized imports live at `gdp-wired/{machine,gdp,compose,relational,infer,discover,cycles,data,rationals,trace,tla,xstate,effect,emit,minimize,browser,worker,lean,lean-handoff,interchange,agent-consult}`.
+- **Agent consult MCP:** `gdp-wired-agent-consult` exposes data-only stdio tools (`prove`, `why_not`, `suggest`, `check_change`, `audit`, `bounds`, `synthesize_guard`, `check_conflicts`, `status`, `check`).
+- **Standalone checker:** `gdp-wired-check [--json] [--goals <out.json>] <cert.json>` (both TS and Rust binary) verifies v1.0/v1.1 JSON certificates with zero solver code.

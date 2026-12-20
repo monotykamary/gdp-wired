@@ -40,6 +40,9 @@ lean-kernel/KindExamples.lean
 
 # The Rust reader's build (core/extract-rs.ts builds it once per version of its source)
 core/rs/target/
+# The Rust core workspace builds
+rust/target/
+rust/.target-*
 # The regulated corpus's fetched sources (the code is its authors'; fetched again at the pinned commit)
 /research/regulated/corpus/.cache/
 
