@@ -3,6 +3,24 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.72.0
+
+### Added
+
+- **Native Rust 10-crate workspace & core engine (`rust/`):** Added a complete, clippy-clean (`-D warnings`, 209 debug + release tests) Rust core and native Rust SDK across 10 workspace crates (`gdp-wired-ir`, `gdp-wired-kernel`, `gdp-wired-interchange`, `gdp-wired-solver`, `gdp-wired-discover`, `gdp-wired-workflows`, `gdp-wired-gdp`, `gdp-wired-macros`, `gdp-wired`, `gdp-wired-ffi`).
+  - **Trusted Rust kernel & standalone checker (`gdp-wired-kernel`, `gdp-wired-interchange`):** 1:1 twin of `core/check.ts`, `kernel/kernel.ts`, `kernel/cyclic.ts`, and `interchange` v1.0/v1.1 (all 13 certificate kinds, `same_json` read-back guard, 2.70 MiB native `gdp-wired-check` binary with byte-for-byte CLI parity against `interchange/cli.ts` and `interchange/py/check.py` on 29 TS fixtures).
+  - **Untrusted Rust core prover & discovery (`gdp-wired-solver`, `gdp-wired-discover`):** Exact Fourier–Motzkin + Omega cuts + BigInt solver, hybrid `f64`/`BigRat` incremental dual Simplex, 1-UIP CDCL(T) with resolution DAG, DAG-split, EPR, Houdini invariant inference, $k$-induction, BMC, Craig interpolation (IMC), cyclic translation, lexicographic/SCC rank synthesis, nontermination (`check_recur`), existential/ghost synthesis, acceleration, counterexample minimization, composition, relational laws, and `system::in_env`.
+  - **Idiomatic Rust proc-macro DSL & zero-cost GDP (`gdp-wired-macros`, `gdp-wired-gdp`, `gdp-wired`):** `gdp_rule!`, `gdp_fun!`, flat/hierarchical `gdp_chart!`, `#[derive(GdpChoice)]` (compile-time scope checks + zero-overhead compiled Rust structs + symbolic `Machine` IR), plus 0-byte lifetime-branded `Named<'id, T>`, `Proof<Tag, Names>`, `define_proof!`, fail-closed `Guard` and `Gate`, `PolicyShield`, `conform_trace`, `emit_rust`, and all high-level workflows (`synth`, `evolve`, `contracts`, `conflicts`, `inspect`, `tables`, `quorum`, `keyed_live`).
+- **Beyond-Cedar entity hierarchies & stateful authorization (`gdp-wired-workflows::authz`):** Euler-tour `TreeHierarchy`/`TreeIndex` (0-quantifier kernel-proved transitivity), 2-arity tuple-keyed EPR `EntityDag`/`EntitySchema`, stateful `MutableHierarchyBuilder` (`MapUpdate::Each` transitive closure on `add_edge`, layered grant+revoke, spend-quota composition where revocation immediately blocks spend), and Cedar-style `PolicySpec` equivalence/subsumption/disjointness + two-request noninterference analyses with zero solver trust.
+- **Proof-carrying `unsafe` boundaries & Stage-1 Rust safety (`gdp-wired-workflows::unsafe_safety`):** Zero-cost proof-carrying `RingBuffer<T>`, `CheckedSlice<'a, T>`, and `InitSlot<T>` (kernel-verified invariants and step laws gating internal `unsafe`), plus a `syn 2` Stage-1 bounds/overflow/div-zero obligation extractor with fail-closed refusals (raw pointers, `transmute`, `asm!`, FFI, unions) and `MiriReplayPlan` generation.
+- **Fixed-width bit-vector SAT + RUP/DRAT kernel lane & unified `TrustReport` (`gdp-wired-kernel::rup`, `gdp-wired-solver::bv`, `gdp-wired-workflows::trust_report`):** 245-LOC trusted 2-WL RUP/DRAT checker and 1..=64-bit Tseitin bit-blaster + RUP-certifying CDCL SAT prover (proves `u32` `a + (b - a) / 2` in ~17 ms and catches `(a + b) / 2` overflow in ~0.27 ms), plus a unified per-build `TrustReport` and `ClaimBoundary` ledger.
+- **Rattle-inspired RustHornBelt `(now, fin)` prophecy `&mut` borrow verification & threat model (`gdp-wired-workflows::prophecy`, `rust/THREAT_MODEL.md`):** Encodes `&mut` borrows, modular callee contracts, and `&mut`-returning functions (`pick_max` + `*pick_max(a, b) += 1` conservation) into first-order goals checked by `gdp-wired-kernel`, alongside an explicit per-crate `THREAT_MODEL.md`.
+- **Native TypeScript FFI & WebAssembly Rust bridge (`gdp-wired-ffi`, `core/rust-bridge.ts`, `scripts/build-rust-core.ts`):** Zero-dependency C/WASM ABI (`libgdp_wired_ffi.so` via `bun:ffi` + standard `WebAssembly.instantiate` loader) exposing 21 RPC operations with cross-kernel proof portability into TS `kernel/kernel.ts` (measured: `checkDocument` 8.36 ms → 2.62 ms, prove suite 92.83 ms → 9.32 ms).
+
+### Changed
+
+- **Progressive-disclosure skills & Rust/frontier documentation (`skills/gdp-wired/`, `docs/RUST.md`, `docs/ARCHITECTURE.md`, `docs/comparison.md`, `README.md`):** Separated TypeScript native, Rust native, and CLI comment-extraction tracks in `SKILL.md`, added dedicated `rust-native.md` and `frontier-rust-and-bridge.md` references, and expanded comparisons with Cedar, CleverLang, Rattle, Kani, Verus, and Creusot.
+
 ## 0.71.0
 
 ### Added
