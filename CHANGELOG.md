@@ -3,6 +3,12 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.72.1
+
+### Changed
+
+- **Lean 4 toolchain & kernel twin upgraded from `4.34.0` to `4.37.1` (`lean-kernel/`, `scripts/`, `.github/workflows/kernel-primitives.yml`, `supercomputer/`):** Renamed the `given` parameter in `lean-kernel/Bridge.lean` (`recOk`, `rec_facts`, `cyc_recur_sound` → `givenFacts`) for Lean 4.37 keyword compatibility, pinned the official `v4.37.1` release commit (`6be762c4573d467cf3159beda61a8e74cc269a36`) in `lean-kernel/handoff.ts` and `lean-kernel/lean-aggregate/exact.ts`, regenerated `lean-kernel/library.ts` and `LIBRARY-SHA256.json`, and verified all 71 Lean modules, `leanchecker --fresh`, `lake build` (832 theorems), `generic-packaged-gate.sh`, and `handoff-gate.ts` under Lean `4.37.1`.
+
 ## 0.72.0
 
 ### Added
