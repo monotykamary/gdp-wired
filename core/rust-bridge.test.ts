@@ -1,7 +1,10 @@
 // Comprehensive cross-engine parity, cross-kernel proof portability, workflow, WASM transport,
 // and latency tests for the native Rust `gdp-wired` FFI bridge (`core/rust-bridge.ts`).
 import {beforeAll, describe, expect, test} from 'bun:test'
+import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
+
+const PKG_VERSION = (JSON.parse(readFileSync(join(import.meta.dir, '..', 'package.json'), 'utf8')) as {version: string}).version
 import {forall, min, nat, rule, when, yes} from './dsl.ts'
 import {type Law, type Machine, atMost, ite, min as eMin, n, plus, x} from './machine.ts'
 import {
@@ -205,7 +208,7 @@ describe('Rust FFI & WASM bridge basics', () => {
     expect(libPath).toContain('gdp_wired_ffi')
 
     const info = rustVersion()
-    expect(info.version).toBe('0.72.0')
+    expect(info.version).toBe(PKG_VERSION)
     expect(info.engine).toBe('rust')
     expect(info.features).toContain('interchange-1.1')
     expect(info.features).toContain('bitvector-rup')

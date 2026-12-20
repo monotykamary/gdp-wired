@@ -10,4 +10,5 @@ const root = new URL('../', import.meta.url).pathname
 const set = (f: string, edit: (s: string) => string) => writeFileSync(`${root}${f}`, edit(readFileSync(`${root}${f}`, 'utf8')))
 set('package.json', s => s.replace(/("version":\s*)"[^"]*"/, `$1"${v}"`))
 set('packages/cli/package.json', s => s.replace(/("version":\s*)"[^"]*"/, `$1"${v}"`).replace(/("gdp-wired":\s*)"[^"]*"/, `$1"${v}"`))
-console.log(`gdp-wired and gdp-wired-cli at ${v}`)
+set('rust/Cargo.toml', s => s.replace(/(\[workspace\.package\]\s*\nversion\s*=\s*)"[^"]*"/, `$1"${v}"`))
+console.log(`gdp-wired, gdp-wired-cli, and rust workspace at ${v}`)

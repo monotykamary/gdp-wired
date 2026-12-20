@@ -1305,7 +1305,6 @@ mod tests {
         assert!(v.ok);
         let res = v.result.unwrap();
         assert_eq!(res["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(res["version"], "0.72.0");
         assert_eq!(res["version"], gdp_wired_workflows::GDP_WIRED_VERSION);
         assert_eq!(res["engine"], "rust");
         assert!(res["features"].as_array().unwrap().len() >= 10);
