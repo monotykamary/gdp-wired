@@ -13,9 +13,9 @@ setup = "supercomputer/setup.sh"
 snapshot = "sc-gdp-wired-c83ffd1d29c5"
 size = "large"
 # (the image's toolchains first: pinned Node 24.22.1, Temurin 17 before the system's JDK, solc and anvil, swift)
-path = ["/opt/node/bin", "~/.bun/bin", "~/.elan/bin", "/usr/lib/jvm/temurin-17/bin", "/opt/sol", "/opt/foundry", "/opt/swift/usr/bin"]
+path = ["/opt/node/bin", "~/.bun/bin", "~/.elan/bin", "~/.forge/bin", "/usr/lib/jvm/temurin-17/bin", "/opt/sol", "/opt/foundry", "/opt/swift/usr/bin"]
 env = { JAVA_HOME = "/usr/lib/jvm/temurin-17" }
-ignore = [".pi/**", "vendor/handwired/lab/recovery-*/**", "**/*.olean", "**/*.ilean", "**/*.c", "**/node_modules/**", "**/runs/**", "runs/**",
+ignore = [".pi/**", ".native-cache/**", "vendor/handwired/lab/recovery-*/**", "**/*.olean", "**/*.ilean", "**/*.c", "**/node_modules/**", "**/runs/**", "runs/**",
           "private/**", "rust/target/**", "rust/.target-*/**", "vendor/handwired/lab/ui-exploration/**", "vendor/handwired/lab/knuth-plass/**", "vendor/handwired/assets/**", "vendor/handwired/tests/**",
           "vendor/gdp-ts/examples/**", "**/__pycache__/**"]
 

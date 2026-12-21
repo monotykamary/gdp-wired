@@ -18,6 +18,10 @@ use crate::inspect::AuditReport;
 use crate::prophecy::{ProphecyReport, ProphecyStatus};
 use crate::shield::PolicyShield;
 use crate::trace::TraceConformanceReport;
+use crate::unsafe_bv::{BvSafetyReport, BvSiteStatus};
+use crate::unsafe_concurrency::ConcurrentProtocolReport;
+use crate::unsafe_loops_and_structs::{LoopSafetyReport, UnsafeStructReport};
+use crate::unsafe_mir::MirSafetyReport;
 use crate::unsafe_safety::{SafetyReport, SiteStatus};
 use gdp_wired_ir::Verdict;
 use gdp_wired_solver::BvVerdict;
@@ -211,13 +215,36 @@ impl TrustReport {
             ClaimBoundary {
                 layer: "gdp-wired-workflows::unsafe_safety".into(),
                 trusted: true,
-                claim: "Statement-faithfulness boundary for Stage-1 `syn 2` Rust bounds/overflow/div-zero extraction and Tier-1 proof-carrying `unsafe` primitives (`RingBuffer`, `CheckedSlice`, `InitSlot`), with fail-closed refusals.".into(),
+                claim: "Statement-faithfulness boundary for Stage-1 `syn 2` Rust bounds/overflow/div-zero extraction, exact 64-bit BV+RUP safety (`unsafe_bv`), inductive loops & struct/unwind init-bitmap checks (`unsafe_loops_and_structs`), and Tier-1 proof-carrying `unsafe` primitives (`RingBuffer`, `FastRingBuffer`, `PowerOfTwoRingBuffer`, `CheckedSlice`, `InitSlot`, `VerifiedSmallVec`, `VerifiedSlab`), with fail-closed refusals.".into(),
                 assumptions: vec![
-                    "Closed-world Stage-1 AST scope and safe Rust slice/array non-aliasing.".into(),
+                    "Closed-world AST scope and safe Rust slice/array non-aliasing.".into(),
                     "Miri dynamic UB validation on Tier-1 primitives and counterexample replays.".into(),
                 ],
                 non_goals: vec![
-                    "Raw-pointer aliasing/provenance, `transmute`, inline `asm!`, FFI, or unbounded `unsafe` loops outside Stage-1 refusals.".into(),
+                    "Arbitrary raw-pointer aliasing/provenance, non-POD `transmute`, inline `asm!`, or FFI (all refused fail-closed).".into(),
+                ],
+            },
+            ClaimBoundary {
+                layer: "gdp-wired-workflows::unsafe_mir".into(),
+                trusted: true,
+                claim: "Statement-faithfulness boundary for Stage-2 stable `rustc --emit=mir` single-allocation raw-pointer verification (`ptr::add`/`sub`, deref, `copy_nonoverlapping` bounds + same-allocation disjointness, `from_raw_parts`, `get_unchecked`); every obligation is checked by `gdp-wired-kernel`.".into(),
+                assumptions: vec![
+                    "`rustc` type-checking, borrow-checking (disjointness of distinct safe slice/array allocations), and MIR fidelity.".into(),
+                    "Single-allocation pointer model `(alloc_id, offset, alloc_len)` without exposed provenance.".into(),
+                ],
+                non_goals: vec![
+                    "Tree/Stacked Borrows provenance across raw-pointer parameters, integer-to-pointer casts, cyclic pointer graphs, `asm!`, or FFI (refused fail-closed).".into(),
+                ],
+            },
+            ClaimBoundary {
+                layer: "gdp-wired-workflows::unsafe_concurrency".into(),
+                trusted: true,
+                claim: "Protocol-level concurrent `unsafe` verification (SPSC ring, `Arc` refcount, `RwLock`, `OnceLock`) proving state-machine invariants + Owicki-Gries interference freedom via `gdp-wired-kernel`.".into(),
+                assumptions: vec![
+                    "Correct `Acquire`/`Release`/`SeqCst` atomic synchronization matching the protocol state transitions.".into(),
+                ],
+                non_goals: vec![
+                    "Weak-memory `Ordering::Relaxed` axiomatic/promising-semantics proofs or hardware memory-model verification.".into(),
                 ],
             },
             ClaimBoundary {
@@ -654,6 +681,368 @@ impl TrustReport {
                 format!("unsafe_safety:refusal[{i}]"),
                 "unsafe_safety:refused",
                 refusal.clone(),
+                None,
+            ));
+        }
+        self
+    }
+
+    /// Record an exact fixed-width BV+RUP Rust safety report from [`crate::unsafe_bv::check_rust_bv_safety`].
+    pub fn record_bv_safety(&mut self, report: &BvSafetyReport) -> &mut Self {
+        for (i, assumption) in report.assumptions.iter().enumerate() {
+            self.record_trusted(
+                format!("unsafe_bv:assumption[{i}]"),
+                "tcb:unsafe_bv_assumption",
+                assumption.clone(),
+            );
+        }
+        for res in &report.results {
+            let loc = format!(
+                "{} (line {}): {}",
+                res.site.function, res.site.span_line, res.site.description
+            );
+            match res.status {
+                BvSiteStatus::Proven if res.kernel_checked => {
+                    let digest = digest_json(&res.verdict);
+                    self.proved.push(TrustEntry::new(
+                        res.site.id.clone(),
+                        "kernel:rup:unsafe_bv",
+                        format!("{loc} (rup_steps={})", res.rup_steps),
+                        digest,
+                    ));
+                }
+                BvSiteStatus::Proven => {
+                    self.unproved.push(TrustEntry::new(
+                        res.site.id.clone(),
+                        "unsafe_bv:unchecked",
+                        format!("BV site marked Proven without RUP kernel check: {loc}"),
+                        None,
+                    ));
+                }
+                BvSiteStatus::Broken => {
+                    self.unproved.push(TrustEntry::new(
+                        res.site.id.clone(),
+                        "unsafe_bv:broken",
+                        format!("{loc} (counterexample={:?})", res.counterexample),
+                        None,
+                    ));
+                }
+                BvSiteStatus::Unproven => {
+                    self.unproved.push(TrustEntry::new(
+                        res.site.id.clone(),
+                        "unsafe_bv:unproven",
+                        loc,
+                        None,
+                    ));
+                }
+                BvSiteStatus::Refused => {
+                    self.unproved.push(TrustEntry::new(
+                        res.site.id.clone(),
+                        "unsafe_bv:refused",
+                        loc,
+                        None,
+                    ));
+                }
+            }
+        }
+        for (i, refusal) in report.refusals.iter().enumerate() {
+            self.unproved.push(TrustEntry::new(
+                format!("unsafe_bv:refusal[{i}]"),
+                "unsafe_bv:refused",
+                refusal.clone(),
+                None,
+            ));
+        }
+        self
+    }
+
+    /// Record an inductive `while`/`loop` `unsafe` safety report from [`crate::unsafe_loops_and_structs::check_rust_loop_safety`].
+    pub fn record_loop_safety(&mut self, report: &LoopSafetyReport) -> &mut Self {
+        for (i, assumption) in report.assumptions.iter().enumerate() {
+            self.record_trusted(
+                format!("unsafe_loop:assumption[{i}]"),
+                "tcb:unsafe_loop_assumption",
+                assumption.clone(),
+            );
+        }
+        for res in &report.results {
+            let loc = format!(
+                "{} (line {}): {}",
+                res.function, res.span_line, res.description
+            );
+            match res.status {
+                SiteStatus::Proven => {
+                    if let Some(v) = &res.verdict {
+                        if v.proven && v.checked {
+                            let digest = v.proof.as_ref().and_then(digest_json);
+                            self.proved.push(TrustEntry::new(
+                                res.id.clone(),
+                                "kernel:unsafe_loop",
+                                loc,
+                                digest,
+                            ));
+                        } else {
+                            self.unproved.push(TrustEntry::new(
+                                res.id.clone(),
+                                "unsafe_loop:unchecked",
+                                format!("loop site marked Proven without checked verdict: {loc}"),
+                                None,
+                            ));
+                        }
+                    } else {
+                        self.unproved.push(TrustEntry::new(
+                            res.id.clone(),
+                            "unsafe_loop:unchecked",
+                            format!("loop site marked Proven without attached verdict: {loc}"),
+                            None,
+                        ));
+                    }
+                }
+                SiteStatus::Broken => {
+                    self.unproved.push(TrustEntry::new(
+                        res.id.clone(),
+                        "unsafe_loop:broken",
+                        loc,
+                        None,
+                    ));
+                }
+                SiteStatus::Unproven => {
+                    self.unproved.push(TrustEntry::new(
+                        res.id.clone(),
+                        "unsafe_loop:unproven",
+                        loc,
+                        None,
+                    ));
+                }
+                SiteStatus::Refused => {
+                    self.unproved.push(TrustEntry::new(
+                        res.id.clone(),
+                        "unsafe_loop:refused",
+                        loc,
+                        None,
+                    ));
+                }
+            }
+        }
+        for (i, refusal) in report.refusals.iter().enumerate() {
+            self.unproved.push(TrustEntry::new(
+                format!("unsafe_loop:refusal[{i}]"),
+                "unsafe_loop:refused",
+                refusal.clone(),
+                None,
+            ));
+        }
+        self
+    }
+
+    /// Record a struct-level invariant, `MaybeUninit` init-bitmap & unwind-safety report from
+    /// [`crate::unsafe_loops_and_structs::verify_unsafe_struct_rust`].
+    pub fn record_unsafe_struct(&mut self, report: &UnsafeStructReport) -> &mut Self {
+        for (i, assumption) in report.assumptions.iter().enumerate() {
+            self.record_trusted(
+                format!("unsafe_struct:assumption[{i}]"),
+                "tcb:unsafe_struct_assumption",
+                assumption.clone(),
+            );
+        }
+        for res in &report.results {
+            let loc = format!(
+                "{} (line {}): {}",
+                res.struct_name, res.span_line, res.description
+            );
+            match res.status {
+                SiteStatus::Proven => {
+                    if let Some(v) = &res.verdict {
+                        if v.proven && v.checked {
+                            let digest = v.proof.as_ref().and_then(digest_json);
+                            self.proved.push(TrustEntry::new(
+                                res.id.clone(),
+                                "kernel:unsafe_struct",
+                                loc,
+                                digest,
+                            ));
+                        } else {
+                            self.unproved.push(TrustEntry::new(
+                                res.id.clone(),
+                                "unsafe_struct:unchecked",
+                                format!("struct obligation marked Proven without checked verdict: {loc}"),
+                                None,
+                            ));
+                        }
+                    } else {
+                        self.unproved.push(TrustEntry::new(
+                            res.id.clone(),
+                            "unsafe_struct:unchecked",
+                            format!("struct obligation marked Proven without attached verdict: {loc}"),
+                            None,
+                        ));
+                    }
+                }
+                SiteStatus::Broken => {
+                    self.unproved.push(TrustEntry::new(
+                        res.id.clone(),
+                        "unsafe_struct:broken",
+                        loc,
+                        None,
+                    ));
+                }
+                SiteStatus::Unproven => {
+                    self.unproved.push(TrustEntry::new(
+                        res.id.clone(),
+                        "unsafe_struct:unproven",
+                        loc,
+                        None,
+                    ));
+                }
+                SiteStatus::Refused => {
+                    self.unproved.push(TrustEntry::new(
+                        res.id.clone(),
+                        "unsafe_struct:refused",
+                        loc,
+                        None,
+                    ));
+                }
+            }
+        }
+        for (i, refusal) in report.refusals.iter().enumerate() {
+            self.unproved.push(TrustEntry::new(
+                format!("unsafe_struct:refusal[{i}]"),
+                "unsafe_struct:refused",
+                refusal.clone(),
+                None,
+            ));
+        }
+        self
+    }
+
+    /// Record a Stage-2 stable `rustc --emit=mir` safety report from [`crate::unsafe_mir::check_rust_mir_safety`].
+    pub fn record_mir_safety(&mut self, report: &MirSafetyReport) -> &mut Self {
+        for (i, assumption) in report.assumptions.iter().enumerate() {
+            self.record_trusted(
+                format!("unsafe_mir:assumption[{i}]"),
+                "tcb:unsafe_mir_assumption",
+                assumption.clone(),
+            );
+        }
+        for (i, err) in report.compile_errors.iter().enumerate() {
+            self.unproved.push(TrustEntry::new(
+                format!("unsafe_mir:compile_error[{i}]"),
+                "unsafe_mir:compile_error",
+                err.clone(),
+                None,
+            ));
+        }
+        for res in &report.results {
+            let loc = format!(
+                "{} ({}): {}",
+                res.site.function, res.site.block, res.site.description
+            );
+            match res.status {
+                SiteStatus::Proven => {
+                    if let Some(v) = &res.verdict {
+                        if v.proven && v.checked {
+                            let digest = v.proof.as_ref().and_then(digest_json);
+                            self.proved.push(TrustEntry::new(
+                                res.site.id.clone(),
+                                "kernel:unsafe_mir",
+                                loc,
+                                digest,
+                            ));
+                        } else {
+                            self.unproved.push(TrustEntry::new(
+                                res.site.id.clone(),
+                                "unsafe_mir:unchecked",
+                                format!("MIR site marked Proven without checked verdict: {loc}"),
+                                None,
+                            ));
+                        }
+                    } else {
+                        self.unproved.push(TrustEntry::new(
+                            res.site.id.clone(),
+                            "unsafe_mir:unchecked",
+                            format!("MIR site marked Proven without attached verdict: {loc}"),
+                            None,
+                        ));
+                    }
+                }
+                SiteStatus::Broken => {
+                    self.unproved.push(TrustEntry::new(
+                        res.site.id.clone(),
+                        "unsafe_mir:broken",
+                        loc,
+                        None,
+                    ));
+                }
+                SiteStatus::Unproven => {
+                    self.unproved.push(TrustEntry::new(
+                        res.site.id.clone(),
+                        "unsafe_mir:unproven",
+                        loc,
+                        None,
+                    ));
+                }
+                SiteStatus::Refused => {
+                    self.unproved.push(TrustEntry::new(
+                        res.site.id.clone(),
+                        "unsafe_mir:refused",
+                        loc,
+                        None,
+                    ));
+                }
+            }
+        }
+        for (i, refusal) in report.refusals.iter().enumerate() {
+            self.unproved.push(TrustEntry::new(
+                format!("unsafe_mir:refusal[{i}]"),
+                "unsafe_mir:refused",
+                refusal.clone(),
+                None,
+            ));
+        }
+        self
+    }
+
+    /// Record a concurrent `unsafe` protocol report from [`crate::unsafe_concurrency::verify_concurrent_protocol`].
+    pub fn record_concurrent_protocol(
+        &mut self,
+        report: &ConcurrentProtocolReport,
+    ) -> &mut Self {
+        for (i, assumption) in report.assumptions.iter().enumerate() {
+            self.record_trusted(
+                format!("unsafe_concurrency:{}:assumption[{i}]", report.name),
+                "tcb:unsafe_concurrency_assumption",
+                assumption.clone(),
+            );
+        }
+        if report.all_proven
+            && report.machine_proven
+            && report.machine_checked
+            && report.owicki_gries_conflict_free
+            && report.owicki_gries_checked
+        {
+            let digest = report.verdict.proof.as_ref().and_then(digest_json);
+            self.proved.push(TrustEntry::new(
+                format!("concurrent_protocol:{}", report.name),
+                "kernel:unsafe_concurrency",
+                format!(
+                    "protocol `{}` (roles: {}) kernel-proven + Owicki-Gries interference-free",
+                    report.name,
+                    report.roles.join(", ")
+                ),
+                digest,
+            ));
+        } else {
+            self.unproved.push(TrustEntry::new(
+                format!("concurrent_protocol:{}", report.name),
+                "unsafe_concurrency:unproved",
+                format!(
+                    "protocol `{}` failed verification (machine_proven={}, machine_checked={}, og_free={}, og_checked={})",
+                    report.name,
+                    report.machine_proven,
+                    report.machine_checked,
+                    report.owicki_gries_conflict_free,
+                    report.owicki_gries_checked,
+                ),
                 None,
             ));
         }

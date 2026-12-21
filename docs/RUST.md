@@ -38,14 +38,30 @@ cargo test --manifest-path rust/Cargo.toml
 Build the release FFI shared library and standalone `gdp-wired-check` binary:
 
 ```sh
+# Host release build (prefers Prism Forge when installed locally, falls back to cargo)
 bun scripts/build-rust-core.ts
+
+# Portable 6-target cross-build + audit + WASM (Prism Forge + cargo-portable)
+bun scripts/build-rust-core.ts --all-targets --audit --wasm
+# Or build a subset of targets (darwin-arm64, darwin-x64, linux-x64, linux-arm64, win32-x64, win32-arm64):
+bun scripts/build-rust-core.ts --target linux-x64,darwin-arm64 --audit
 ```
 
-On Linux x86-64 outside CI, this script prefers [Forge v0.2.3](https://github.com/0xtlt/forge/releases/tag/v0.2.3)
-when its installer alias `$FORGE_HOME/bin/rforge` exists and reports that version. The default home is
-`~/.forge`. Other versions, platforms and CI use Cargo. The script never installs a compiler.
-Set `GDP_RUST_BUILDER=cargo` to force Cargo or `GDP_RUST_BUILDER=forge` to require the tested Forge version.
-Forge runs with LLVM fallback disabled. A failed build stays visible. Direct Cargo commands are unchanged.
+Outside CI on Linux x86-64 and macOS, [`scripts/build-rust-core.ts`](../scripts/build-rust-core.ts) **requires**
+[Prism Forge](https://forge.prismsdk.dev/) (`$FORGE_HOME/bin/rforge` or `rforge`/`forge` on `PATH` verified via
+`--forge-version` so Foundry's `forge` is never invoked) and runs with `FORGE_NO_LLVM_FALLBACK=1`. Set
+`GDP_RUST_BUILDER=cargo` to opt out explicitly to Cargo (CI defaults to Cargo unless `GDP_RUST_BUILDER=forge`).
+
+In `--all-targets` / `--portable` / `--target` mode (following the `pi-fabric` pattern), the script pairs Prism Forge
+(`cargo portable env --target <triple>`) with [`cargo-portable`](https://github.com/messense/cargo-portable)
+(`cargo portable build` + `cargo portable audit`) and content-addressed caching under
+`.native-cache/gdp-wired-rust/`:
+- `gdp-wired-check` builds as a static musl binary on Linux (`x86_64`/`aarch64-unknown-linux-musl`), Mach-O on macOS
+  (`aarch64`/`x86_64-apple-darwin`), and static-CRT PE on Windows (`x86_64`/`aarch64-pc-windows-gnullvm`).
+- `gdp-wired-ffi` (`cdylib`) pins glibc 2.17 on Linux (`x86_64`/`aarch64-unknown-linux-gnu.2.17`) for broad `dlopen`
+  compatibility alongside macOS `.dylib`, Windows `.dll`, and optional `--wasm` (`wasm32-unknown-unknown`).
+- Reproduce the full Forge + `cargo-portable` 6-target matrix + audit on `supercomputer`:
+  `supercomputer run --jobs supercomputer/portable-forge.json --out runs/sc/portable-forge`.
 
 **Production vs. dev split:** keep `gdp-wired` in `[dev-dependencies]` when you emit zero-dependency standalone Rust
 with `emit_rust` (including `#![no_std]` targets), or depend on the lightweight runtime crates (`gdp-wired-ir`,
@@ -168,24 +184,45 @@ standard `gdp-wired-ir` with **zero changes to `gdp-wired-kernel`**:
 
 ---
 
-## Proof-Carrying `unsafe` Rust & Stage-1 Safety (`unsafe_safety`)
+## Proof-Carrying `unsafe` Rust, BV+RUP, Loops, Struct/Unwind, Stage-2 MIR & Concurrency
 
-- **Tier 1 — Zero-cost proof-carrying `unsafe` primitives (built on `gdp-wired-gdp`):**
-  - `RingBuffer<T>` (`ring_buffer_machine()`): kernel-proves `len <= cap`, `head < cap`, `tail < cap`,
-    `len == 0 => head == tail`, and `(head + len == tail) || (head + len == tail + cap)` to gate internal
-    `MaybeUninit` / unchecked slot access behind 0-byte `InBounds`, `HasSpace`, and `NonEmpty` tokens.
-  - `CheckedSlice<'a, T>` (`slice_bounds_machine()`): mints 0-byte `Proof<SliceInBounds, (Brand<'i>, Brand<'s>)>`
-    for zero-check `CheckedSlice::unsafe_get_unchecked`.
-  - `InitSlot<T>` (`init_slot_machine()`): proves `SlotPhase::{Uninit, Init, Dropped}` lifecycle invariants (no
-    double-init, no read-before-init, no double-drop) behind 0-byte `SlotUninit`, `SlotInitialized`, `SlotDropped`.
-- **Tier 2 — Stage-1 `syn 2` Rust safety extractor (`extract_rust_safety_obligations`, `check_rust_safety`):**
+Every layer below compiles down to `gdp-wired-kernel` (`check`, `check_laws`, `check_step_laws`,
+`check_k_induction`, or `rup::check_rup`) with **zero solver trust** and **zero changes to the core kernel**:
+
+- **Tier 1 — Zero-cost proof-carrying `unsafe` primitives (`unsafe_safety`, `fast_primitives`, `gdp-wired-gdp`):**
+  - `GhostToken<'id>` / `GhostCell<'id, T>` (`gdp-wired-gdp`): zero-cost invariant-lifetime interior mutability (`size_of::<GhostToken>() == 0`, `as_slice_of_cells`) enabling cyclic/graph data structures without `RefCell` or raw-pointer aliasing UB.
+  - `RingBuffer<T>` & zero-runtime-overhead `FastRingBuffer<T>` (`ring_buffer_machine()`), plus bitwise `PowerOfTwoRingBuffer<T>` backed by a RUP-checked BV proof (`verify_power_of_two_mask_bv()`).
+  - `CheckedSlice<'a, T>` (`slice_bounds_machine()`): 0-byte `Proof<SliceInBounds, (Brand<'i>, Brand<'s>)>` tokens for zero-check `unsafe_get_unchecked`.
+  - `InitSlot<T>` (`init_slot_machine()`), stack-allocated unwind-safe `VerifiedSmallVec<T, N>` (`small_vec_machine(N)` with `init: Map` ghost), and index-based arena `VerifiedSlab<T>` (`slab_machine()`).
+- **Tier 2 — Stage-1 `syn 2` Rust safety (`check_rust_safety`):**
   Tracks local primitive integer bounds, SSA reassignments, and branch/assert path conditions to prove or refute
   `UncheckedIndex`, `SliceGetUnchecked`, `UncheckedArithmetic`, `DivOrRemByZero`, `UnreachableUnchecked`, and
-  `SignedOverflow` sites (`SiteStatus::{Proven, Broken, Unproven, Refused}`). Broken sites include an actionable
-  `MiriReplayPlan` (`cargo +nightly miri test` harness + counterexample).
-- **Honest fail-closed boundary:** raw pointer derefs/casts/arithmetic, `transmute`, inline `asm!`, `extern` FFI,
-  `union`, mutable `static`, `from_raw_parts`/`set_len`/`assume_init`, and unbounded loops containing `unsafe` are
-  explicitly refused in `refusals` (never silently assumed). Use Miri, Kani, or Verus past this boundary.
+  `SignedOverflow` sites (`SiteStatus::{Proven, Broken, Unproven, Refused}`), emitting `MiriReplayPlan` harnesses on
+  broken sites.
+- **Exact 64-bit BV+RUP `unsafe` safety (`unsafe_bv::check_rust_bv_safety`):**
+  Proves exact `1..=64`-bit unchecked arithmetic & signed overflow (no `2^50` cap), power-of-two bitmask slice
+  indexing (`i & (arr.len() - 1)`), alignment math, `NonZero*::new_unchecked`, `char::from_u32_unchecked` (including
+  `0xD800..=0xDFFF` surrogates), `Layout::from_size_align_unchecked`, and `#[repr(u*)]` unit-enum discriminant
+  `transmute`, independently verified by `gdp_wired_kernel::rup::check_rup`.
+- **Inductive `while`/`loop` & Struct/Unwind `unsafe` safety (`unsafe_loops_and_structs`):**
+  - `check_rust_loop_safety`: lowers `while`/`loop` blocks (including binary search `lo + (hi - lo) / 2`, strided and
+    two-pointer loops) into a `Machine` and proves unbounded safety via Houdini invariant inference / k-induction.
+  - `verify_unsafe_struct_rust`: proves `struct` representation invariants + `MaybeUninit` `init` bitmaps across
+    constructors, `&mut self` methods (`set_len`, `assume_init_*`), and **panic/unwind safety** at potentially-panicking
+    calls (`UnwindInvariantSafety`).
+- **Stage-2 Stable `rustc --emit=mir` Single-Allocation Pointer Verifier (`unsafe_mir::check_rust_mir_safety`):**
+  Compiles Rust through stable `rustc --emit=mir` (rejecting ill-typed or borrow-checker-invalid code fail-closed) and
+  verifies structured single-allocation raw pointers `(alloc_id, offset, alloc_len)` across `ptr::add`/`sub`, `*ptr`,
+  `ptr::read`/`write`, `copy_nonoverlapping` (bounds + same-allocation interval disjointness), `slice::from_raw_parts`,
+  and `get_unchecked`.
+- **Concurrent `unsafe` Protocols (`unsafe_concurrency::verify_concurrent_protocol`):**
+  Kernel-proves invariants + Owicki–Gries interference freedom for `spsc_ring_protocol`, `arc_refcount_protocol`,
+  `rwlock_protocol`, and `once_lock_protocol` (under `Acquire`/`Release`/`SeqCst` synchronization assumptions).
+- **Honest fail-closed boundary:** arbitrary raw-pointer parameters/provenance (Tree/Stacked Borrows across unknown
+  allocations), non-POD/unknown `transmute`, inline `asm!`, `extern` FFI, `union`, mutable `static`, and `Relaxed`
+  weak-memory atomics remain explicitly refused. Pair with Miri, Kani, or Verus past this boundary; all verdicts
+  aggregate into `TrustReport` (`record_safety`, `record_bv_safety`, `record_loop_safety`, `record_unsafe_struct`,
+  `record_mir_safety`, `record_concurrent_protocol`).
 
 ---
 

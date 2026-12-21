@@ -50,7 +50,8 @@ pub use gdp_wired_macros::{gdp_chart, gdp_fun, gdp_rule, GdpChoice};
 // =================================================================================================
 
 pub use gdp_wired_gdp::{
-    define_proof, name, name2, name3, Brand, Gate, Guard, Named, Proof, ProofTag, Prover, Unproven,
+    define_proof, name, name2, name3, Brand, Gate, GhostCell, GhostToken, Guard, Named, Proof,
+    ProofTag, Prover, Unproven,
 };
 
 // =================================================================================================
@@ -66,29 +67,41 @@ pub use gdp_wired_interchange::{check_document, from_interchange, to_interchange
 pub use gdp_wired_kernel::{check_laws, check_rup, check_step_laws, refuse_cyclic};
 pub use gdp_wired_solver::{BvCond, BvExpr, BvVerdict, ProveOptions};
 pub use gdp_wired_workflows::{
-    always_allows_obligation, audit_rule, bounds_of, check_conflicts, check_policy_obligation_at,
-    check_rust_safety, check_rust_safety_with, conform_trace, diff_rules, disjointness_obligation,
-    emit_rust, equivalence_obligation, extract_rust_safety_obligations, fin_var,
-    format_trace_report, init_slot_machine, never_allows_obligation, now_var,
-    prophecy_assumptions, prove_contract, prove_leads_to_for_all, prove_machine_laws,
-    prove_machine_steps, prove_migration, prove_qf_goal, prove_with_contracts, red_team,
-    repair_rule, replace_flag, ring_buffer_machine, slice_bounds_machine, subsumption_obligation,
-    synthesize_guard, synthesize_guard_with_steps, two_request_noninterference_obligation,
-    verify_policy_obligation, verify_prophecy_function, verify_prophecy_module,
-    verify_prophecy_rust, AuditReport, BoundDirection, BoundsReport, CheckConflictsOptions,
-    CheckedSlice, ClaimBoundary, ConflictReport, Contract, ContractCertificate, DiffKind,
-    DiffOptions, DiffRulesResult, EmitRsOptions, EmitRsResult, EntityDag, EntitySchema,
-    ExtremalBound, HasSpace, InBounds, InitSlot, KeyedLivenessSpec, MachineEntry,
-    MigrationOptions, MigrationResult, MutableHierarchyBuilder, MutableHierarchySpec, NonEmpty,
-    PolicyRule, PolicyShield, PolicySpec, ProphecyBoolExpr, ProphecyBorrow, ProphecyCallArg,
-    ProphecyContract, ProphecyFieldKind, ProphecyFnReport, ProphecyFnSpec, ProphecyFunction,
-    ProphecyObligationKind, ProphecyObligationResult, ProphecyParam, ProphecyParamKind,
-    ProphecyReport, ProphecyReturn, ProphecyStatus, ProphecyStmt, ProphecyValExpr, RedTeamAttack,
-    RedTeamReport, RingBuffer, SafetyReport, SafetySiteKind, ShieldDenied, ShieldError,
-    ShieldInitError, ShieldSnapshot, SiteStatus, SliceInBounds, SlotInitialized, SlotPhase,
+    always_allows_obligation, arc_refcount_protocol, audit_rule, bounds_of, bv_safety_assumptions,
+    check_conflicts, check_mir_text, check_mir_text_with_options, check_policy_obligation_at,
+    check_rust_bv_safety, check_rust_bv_safety_with_budget, check_rust_loop_safety,
+    check_rust_mir_safety, check_rust_mir_safety_with_options, check_rust_safety,
+    check_rust_safety_with, concurrent_protocol_assumptions, conform_trace, diff_rules,
+    disjointness_obligation, emit_mir_for_rust_source, emit_rust, equivalence_obligation,
+    extract_rust_bv_obligations, extract_rust_safety_obligations, fin_var, format_trace_report,
+    init_slot_machine, loop_safety_assumptions, mir_safety_assumptions, never_allows_obligation,
+    now_var, once_lock_protocol, power_of_two_mask_bv_claim, prophecy_assumptions, prove_contract,
+    prove_leads_to_for_all, prove_machine_laws, prove_machine_steps, prove_migration,
+    prove_qf_goal, prove_with_contracts, red_team, repair_rule, replace_flag, ring_buffer_machine,
+    rwlock_protocol, slab_machine, slice_bounds_machine, small_vec_machine, spsc_ring_protocol,
+    struct_safety_assumptions, subsumption_obligation, synthesize_guard,
+    synthesize_guard_with_steps, two_request_noninterference_obligation,
+    verify_concurrent_protocol, verify_policy_obligation, verify_power_of_two_mask_bv,
+    verify_prophecy_function, verify_prophecy_module, verify_prophecy_rust, verify_slab_machine,
+    verify_small_vec_machine, verify_unsafe_struct_rust, AuditReport, BoundDirection,
+    BoundsReport, BvSafetyExtraction, BvSafetyKind, BvSafetyReport, BvSafetySite,
+    BvSiteCheckResult, BvSiteStatus, CheckConflictsOptions, CheckedSlice, ClaimBoundary,
+    ConcurrentProtocolReport, ConcurrentProtocolSpec, ConflictReport, Contract,
+    ContractCertificate, DiffKind, DiffOptions, DiffRulesResult, EmitRsOptions, EmitRsResult,
+    EntityDag, EntitySchema, ExtremalBound, FastRingBuffer, HasSpace, InBounds, InitSlot,
+    KeyedLivenessSpec, LoopObligationResult, LoopSafetyReport, LoopSiteKind, MachineEntry,
+    MigrationOptions, MigrationResult, MirCheckOptions, MirSafetyReport, MirSafetySite,
+    MirSiteKind, MirSiteResult, MutableHierarchyBuilder, MutableHierarchySpec, NonEmpty,
+    PolicyRule, PolicyShield, PolicySpec, PowerOfTwoRingBuffer, ProphecyBoolExpr, ProphecyBorrow,
+    ProphecyCallArg, ProphecyContract, ProphecyFieldKind, ProphecyFnReport, ProphecyFnSpec,
+    ProphecyFunction, ProphecyObligationKind, ProphecyObligationResult, ProphecyParam,
+    ProphecyParamKind, ProphecyReport, ProphecyReturn, ProphecyStatus, ProphecyStmt,
+    ProphecyValExpr, RedTeamAttack, RedTeamReport, RingBuffer, SafetyReport, SafetySiteKind,
+    ShieldDenied, ShieldError, ShieldInitError, ShieldSnapshot, SiteStatus, SliceInBounds,
+    SlotInitialized, SlotPhase, StructObligationKind, StructObligationResult,
     SynthesizeGuardOptions, SynthesizeGuardResult, ThreatSummary, TraceConformanceReport,
-    TraceEntry, TreeError, TreeHierarchy, TreeIndex, TrustEntry, TrustReport, RESULT_FIN_VAR,
-    RESULT_NOW_VAR, RESULT_VAR,
+    TraceEntry, TreeError, TreeHierarchy, TreeIndex, TrustEntry, TrustReport, UnsafeStructReport,
+    VerifiedSlab, VerifiedSmallVec, RESULT_FIN_VAR, RESULT_NOW_VAR, RESULT_VAR,
 };
 
 // =================================================================================================
@@ -212,8 +225,8 @@ pub mod prelude {
         // Proc-macro DSLs
         gdp_chart, gdp_fun, gdp_rule, GdpChoice,
         // Zero-cost GDP
-        define_proof, gate, guard, name, name2, name3, Brand, Gate, Guard, Named, Proof, ProofTag,
-        Prover, Unproven,
+        define_proof, gate, guard, name, name2, name3, Brand, Gate, GhostCell, GhostToken, Guard,
+        Named, Proof, ProofTag, Prover, Unproven,
         // Default prover-wired entry points
         prove_bv, prove_decision, prove_liveness, prove_rule, prove_rule_auto, prove_steps, shield,
         // Solver & BV types
@@ -251,10 +264,23 @@ pub mod prelude {
         prove_qf_goal, subsumption_obligation, two_request_noninterference_obligation,
         verify_policy_obligation, EntityDag, EntitySchema, MutableHierarchyBuilder,
         MutableHierarchySpec, PolicyRule, PolicySpec, TreeError, TreeHierarchy, TreeIndex,
-        // Proof-carrying unsafe Rust & Stage-1 safety verification
-        check_rust_safety, check_rust_safety_with, extract_rust_safety_obligations,
-        init_slot_machine, ring_buffer_machine, slice_bounds_machine, CheckedSlice, HasSpace,
-        InBounds, InitSlot, NonEmpty, RingBuffer, SafetyReport, SafetySiteKind, SiteStatus,
-        SliceInBounds, SlotInitialized, SlotPhase,
+        // Proof-carrying unsafe Rust, Stage-1/Stage-2 MIR, BV+RUP, Loops, Structs & Concurrency
+        arc_refcount_protocol, bv_safety_assumptions, check_mir_text, check_mir_text_with_options,
+        check_rust_bv_safety, check_rust_bv_safety_with_budget, check_rust_loop_safety,
+        check_rust_mir_safety, check_rust_mir_safety_with_options, check_rust_safety,
+        check_rust_safety_with, concurrent_protocol_assumptions, emit_mir_for_rust_source,
+        extract_rust_bv_obligations, extract_rust_safety_obligations, init_slot_machine,
+        loop_safety_assumptions, mir_safety_assumptions, once_lock_protocol,
+        power_of_two_mask_bv_claim, ring_buffer_machine, rwlock_protocol, slab_machine,
+        slice_bounds_machine, small_vec_machine, spsc_ring_protocol, struct_safety_assumptions,
+        verify_concurrent_protocol, verify_power_of_two_mask_bv, verify_slab_machine,
+        verify_small_vec_machine, verify_unsafe_struct_rust, BvSafetyExtraction, BvSafetyKind,
+        BvSafetyReport, BvSafetySite, BvSiteCheckResult, BvSiteStatus, CheckedSlice,
+        ConcurrentProtocolReport, ConcurrentProtocolSpec, FastRingBuffer, HasSpace, InBounds,
+        InitSlot, LoopObligationResult, LoopSafetyReport, LoopSiteKind, MirCheckOptions,
+        MirSafetyReport, MirSafetySite, MirSiteKind, MirSiteResult, NonEmpty,
+        PowerOfTwoRingBuffer, RingBuffer, SafetyReport, SafetySiteKind, SiteStatus, SliceInBounds,
+        SlotInitialized, SlotPhase, StructObligationKind, StructObligationResult,
+        UnsafeStructReport, VerifiedSlab, VerifiedSmallVec,
     };
 }

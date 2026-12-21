@@ -12,6 +12,7 @@ tree's ignore patterns, the image's PATH and environment, the `runner` image, th
 | `setup.sh` | The image: bun, Lean 4.37.1, Node 24.22.1, clang 19, JDK 21 and Temurin 17, kotlinc, Swift, Rust, solc and anvil. `supercomputer image build` runs it on a fresh box and saves the snapshot `supercomputer.toml` names |
 | `suite.json` | Every runner and probe, plus the soundness fuzz as 32 seeds (`FUZZ_SEED`); also the CI shards' roster of long-suite tests (`scripts/test-shards.ts`) |
 | `forge.json`, `forge.sh` | Compare Forge v0.2.3 and Cargo on Rust 1.100.1. The job installs Forge on the box, disables LLVM fallback, times separate release builds of the FFI and checker, and runs the bridge and workspace tests for each compiler. |
+| `portable-forge.json`, `portable-forge.sh` | Install Prism Forge v0.2.3 + `cargo-portable` v0.9.1, run `forge test --workspace` with `FORGE_NO_LLVM_FALLBACK=1`, cross-compile & `cargo portable audit` all 6 desktop/server targets + WASM via `scripts/build-rust-core.ts --all-targets --audit --wasm`, and run `rust-bridge.test.ts` against the portable glibc-2.17 `cdylib`. |
 | `fuzz.json`, `one.json`, `scale.json`, `smoke.json` | The fuzz's 32 seeds alone, one seed, the grant-scale runs, the kernel's smoke runs |
 | `stale_mutants.jsonl` | The mutants a past sweep left alive, each with its commit and where it changes the kernel (kernel/MUTANTS.md reads it) |
 
@@ -19,6 +20,7 @@ tree's ignore patterns, the image's PATH and environment, the `runner` image, th
 supercomputer run --jobs supercomputer/suite.json --out runs/sc/suite                        # the whole suite
 supercomputer run --jobs supercomputer/forge.json --out runs/sc/forge --timing               # fresh box for compiler comparison
 supercomputer run --jobs supercomputer/forge-bench.json --out runs/sc/forge-bench --timing   # native rebuilds and WASM
+supercomputer run --jobs supercomputer/portable-forge.json --out runs/sc/portable-forge      # Prism Forge + cargo-portable 6-target matrix & audit
 supercomputer run --jobs supercomputer/suite.json --out runs/sc/usual --env GDP_CERT=usual   # the proofs' usual certificates
 supercomputer batch fetch runs/sc/suite                                                      # pick a batch up again, from any checkout
 supercomputer status                                                                         # the warm pool and this client's boxes

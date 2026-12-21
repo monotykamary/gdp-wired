@@ -1429,3 +1429,138 @@ fn facade_liveness_contracts_bmc_loops_and_fail_closed_refusals() {
     assert!(fail_closed::try_bad_guard().is_err());
     assert!(fail_closed::try_bad_gate().is_err());
 }
+
+// =================================================================================================
+// Pillar 11: Full-Stack Rust `unsafe` Verification (`GhostCell`, Fast Primitives, BV+RUP, Loops,
+// Struct/Unwind, Stage-2 MIR Single-Alloc Pointers, Concurrent Protocols & Unified `TrustReport`)
+// =================================================================================================
+
+#[test]
+fn pillar_11_full_rust_unsafe_verification_stack_and_trust_report() {
+    // 1. Zero-cost GhostToken / GhostCell cyclic-safe interior mutability
+    let sum = GhostToken::new(|mut tok| {
+        let a = GhostCell::new(10u64);
+        let b = GhostCell::new(32u64);
+        *a.borrow_mut(&mut tok) += 5;
+        *a.borrow(&tok) + *b.borrow(&tok)
+    });
+    assert_eq!(sum, 47);
+
+    // 2. Zero-runtime-overhead Tier-1 primitives
+    let mut frb = FastRingBuffer::new(4);
+    assert!(frb.push(10u32).is_ok());
+    assert!(frb.push(20u32).is_ok());
+    assert_eq!(frb.pop(), Some(10));
+
+    let mut pow2 = PowerOfTwoRingBuffer::new(4);
+    assert!(pow2.push(99u32).is_ok());
+    assert_eq!(pow2.pop(), Some(99));
+
+    let mut sv: VerifiedSmallVec<u32, 4> = VerifiedSmallVec::new();
+    assert!(sv.push(7).is_ok());
+    assert_eq!(sv.as_slice(), &[7]);
+
+    let mut slab = VerifiedSlab::new(4);
+    let slot = slab.insert(123u32).unwrap();
+    assert_eq!(slab.get(slot), Some(&123));
+
+    // 3. Exact 64-bit BV+RUP safety
+    let bv_rep = check_rust_bv_safety(
+        r#"
+        pub fn mask_read(arr: &[u32], i: usize) -> u32 {
+            if arr.len().is_power_of_two() {
+                unsafe { *arr.get_unchecked(i & (arr.len() - 1)) }
+            } else {
+                0
+            }
+        }
+        pub fn ascii_char(b: u32) -> char {
+            unsafe { char::from_u32_unchecked(b & 0x7F) }
+        }
+        "#,
+    );
+    assert!(bv_rep.all_proven, "BV safety report must prove cleanly: {bv_rep:?}");
+
+    // 4. Inductive loop safety
+    let loop_rep = check_rust_loop_safety(
+        r#"
+        pub fn scan_sum(arr: &[u32]) -> u32 {
+            let mut i = 0usize;
+            let mut acc = 0u32;
+            while i < arr.len() {
+                acc = acc.wrapping_add(unsafe { *arr.get_unchecked(i) });
+                i += 1;
+            }
+            acc
+        }
+        "#,
+    );
+    assert!(loop_rep.all_proven, "Loop safety report must prove cleanly: {loop_rep:?}");
+
+    // 5. Struct representation invariant + MaybeUninit init-bitmap + unwind safety
+    let struct_rep = verify_unsafe_struct_rust(
+        r#"
+        /// invariant: self.len <= self.cap
+        /// invariant: forall i: i < self.len => self.init[i] == 1
+        pub struct MiniBuf<T> {
+            buf: [std::mem::MaybeUninit<T>; 16],
+            len: usize,
+            cap: usize,
+        }
+        impl<T: Clone> MiniBuf<T> {
+            pub fn new() -> Self {
+                Self { buf: [const { std::mem::MaybeUninit::uninit() }; 16], len: 0, cap: 16 }
+            }
+            pub fn push_cloned(&mut self, val: &T) {
+                if self.len < self.cap {
+                    let c = val.clone();
+                    unsafe { self.buf.get_unchecked_mut(self.len).write(c); }
+                    self.len += 1;
+                }
+            }
+        }
+        "#,
+    );
+    assert!(struct_rep.all_proven, "Struct/unwind report must prove cleanly: {struct_rep:?}");
+
+    // 6. Stage-2 stable `rustc --emit=mir` single-allocation pointer verification
+    let mir_rep = check_rust_mir_safety(
+        r#"
+        pub fn copy_disjoint(src: &[u8], dst: &mut [u8], n: usize) {
+            if n <= src.len() && n <= dst.len() {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr(), n);
+                }
+            }
+        }
+        "#,
+    );
+    assert!(mir_rep.all_proven, "Stage-2 MIR report must prove cleanly: {mir_rep:?}");
+
+    // 7. Concurrent `unsafe` protocol verification (SPSC + RwLock)
+    let spsc_rep = verify_concurrent_protocol(&spsc_ring_protocol());
+    let rw_rep = verify_concurrent_protocol(&rwlock_protocol());
+    assert!(spsc_rep.all_proven && rw_rep.all_proven);
+
+    // 8. Unified TrustReport aggregates every layer and stays CLEAN!
+    let mut report = TrustReport::new();
+    report
+        .record_bv_safety(&bv_rep)
+        .record_loop_safety(&loop_rep)
+        .record_unsafe_struct(&struct_rep)
+        .record_mir_safety(&mir_rep)
+        .record_concurrent_protocol(&spsc_rep)
+        .record_concurrent_protocol(&rw_rep);
+
+    assert!(
+        report.is_clean(),
+        "Unified TrustReport across all unsafe layers must be clean:\n{}",
+        report.render_text()
+    );
+    let text = report.render_text();
+    assert!(text.contains("kernel:rup:unsafe_bv"));
+    assert!(text.contains("kernel:unsafe_loop"));
+    assert!(text.contains("kernel:unsafe_struct"));
+    assert!(text.contains("kernel:unsafe_mir"));
+    assert!(text.contains("kernel:unsafe_concurrency"));
+}

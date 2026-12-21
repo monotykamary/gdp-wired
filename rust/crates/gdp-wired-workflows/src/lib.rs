@@ -13,6 +13,7 @@ pub mod conflicts;
 pub mod contracts;
 pub mod emit_rs;
 pub mod evolve;
+pub mod fast_primitives;
 pub mod inspect;
 pub mod keyed_live;
 pub mod prophecy;
@@ -22,6 +23,10 @@ pub mod synth;
 pub mod tables;
 pub mod trace;
 pub mod trust_report;
+pub mod unsafe_bv;
+pub mod unsafe_concurrency;
+pub mod unsafe_loops_and_structs;
+pub mod unsafe_mir;
 pub mod unsafe_safety;
 
 pub use authz::{
@@ -77,7 +82,32 @@ pub use tables::{
 pub use trace::{
     TraceConformanceReport, TraceFailure, TraceFailureKind, conform_trace, format_trace_report,
 };
+pub use fast_primitives::{
+    FastRingBuffer, PowerOfTwoRingBuffer, VerifiedSlab, VerifiedSmallVec,
+    power_of_two_mask_bv_claim, slab_machine, small_vec_machine, verify_power_of_two_mask_bv,
+    verify_slab_machine, verify_small_vec_machine,
+};
 pub use trust_report::*;
+pub use unsafe_bv::{
+    BvSafetyExtraction, BvSafetyKind, BvSafetyReport, BvSafetySite, BvSiteCheckResult,
+    BvSiteStatus, bv_safety_assumptions, check_rust_bv_safety, check_rust_bv_safety_with_budget,
+    extract_rust_bv_obligations,
+};
+pub use unsafe_concurrency::{
+    ConcurrentProtocolReport, ConcurrentProtocolSpec, arc_refcount_protocol,
+    concurrent_protocol_assumptions, once_lock_protocol, rwlock_protocol, spsc_ring_protocol,
+    verify_concurrent_protocol,
+};
+pub use unsafe_loops_and_structs::{
+    LoopObligationResult, LoopSafetyReport, LoopSiteKind, StructObligationKind,
+    StructObligationResult, UnsafeStructReport, check_rust_loop_safety, loop_safety_assumptions,
+    struct_safety_assumptions, verify_unsafe_struct_rust,
+};
+pub use unsafe_mir::{
+    MirCheckOptions, MirSafetyReport, MirSafetySite, MirSiteKind, MirSiteResult, check_mir_text,
+    check_mir_text_with_options, check_rust_mir_safety, check_rust_mir_safety_with_options,
+    emit_mir_for_rust_source, mir_safety_assumptions,
+};
 pub use unsafe_safety::{
     CheckedSlice, HasSpace, InBounds, InitSlot, MiriReplayOutcome, MiriReplayPlan, NonEmpty,
     RingBuffer, SafetyExtraction, SafetyReport, SafetySite, SafetySiteKind, SiteCheckResult,

@@ -3,6 +3,22 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.73.0
+
+### Added
+
+- **Zero-cost `GhostToken<'id>` / `GhostCell<'id, T>` (`gdp-wired-gdp::ghost_cell`):** Invariant-lifetime interior mutability (`size_of::<GhostToken>() == 0`, `#[repr(transparent)]`, `as_slice_of_cells`) enabling cyclic/graph data structures without `RefCell` panics or raw-pointer aliasing UB.
+- **Zero-runtime-overhead proof-carrying `unsafe` primitives (`gdp-wired-workflows::fast_primitives`):** Added `FastRingBuffer<T>` (zero hot-path `Gate`/`Env` overhead), `PowerOfTwoRingBuffer<T>` (bitwise `& (cap - 1)` wraparound backed by RUP-checked `verify_power_of_two_mask_bv()`), stack-allocated unwind-safe `VerifiedSmallVec<T, N>` (backed by `small_vec_machine(N)` with `init: Map` ghost), and index-based `VerifiedSlab<T>` (`slab_machine()`).
+- **Exact 64-bit BV+RUP Rust `unsafe` safety verifier (`gdp-wired-workflows::unsafe_bv`):** `check_rust_bv_safety` proves exact `1..=64`-bit unchecked arithmetic & signed overflow, power-of-two bitmask slice bounds, alignment math, `NonZero*::new_unchecked`, `char::from_u32_unchecked` (including `0xD800..=0xDFFF` surrogate checks), `Layout::from_size_align_unchecked`, and `#[repr(u*)]` unit-enum discriminant `transmute`, independently verified by `gdp_wired_kernel::rup::check_rup`.
+- **Inductive `while`/`loop` & struct/`MaybeUninit`/unwind safety verifiers (`gdp-wired-workflows::unsafe_loops_and_structs`):** `check_rust_loop_safety` lowers `while`/`loop` blocks (including binary search `lo + (hi - lo) / 2`, strided scans, and two-pointer loops) into kernel-checked `Machine`s with targeted Houdini invariant discovery and k-induction; `verify_unsafe_struct_rust` verifies `struct` representation invariants, `MaybeUninit` `init` bitmaps (`set_len`, `assume_init_*`), and panic/unwind safety (`UnwindInvariantSafety`).
+- **Stage-2 stable `rustc --emit=mir` single-allocation pointer verifier (`gdp-wired-workflows::unsafe_mir`):** `check_rust_mir_safety` compiles through stable `rustc --emit=mir` (failing closed on type/borrow errors) and verifies `(alloc_id, offset, alloc_len)` obligations for `ptr::add`/`sub`, derefs, `ptr::read`/`write`, `copy_nonoverlapping` (bounds + same-allocation interval disjointness), `slice::from_raw_parts`, and `get_unchecked`.
+- **Concurrent `unsafe` protocol verifier (`gdp-wired-workflows::unsafe_concurrency`):** `verify_concurrent_protocol` proves invariants + Owicki–Gries interference freedom for `spsc_ring_protocol`, `arc_refcount_protocol`, `rwlock_protocol`, and `once_lock_protocol`.
+- **Unified `TrustReport`, FFI & portable 6-target Rust build (`trust_report`, `gdp-wired-ffi`, `scripts/build-rust-core.ts`, `supercomputer/portable-forge.*`):** Added `TrustReport::record_{bv_safety,loop_safety,unsafe_struct,mir_safety,concurrent_protocol}`, 4 new FFI RPC operations, and `--all-targets`/`--portable`/`--audit`/`--wasm` cross-compilation combining Prism Forge + `cargo-portable` across `darwin`/`linux`/`win32` (`arm64`/`x64`) + `wasm32`.
+
+### Changed
+
+- **Prism Forge required for local dev Rust builds (`scripts/build-rust-core.ts`, `supercomputer/setup.sh`, `supercomputer.toml`, `docs/RUST.md`):** On Linux x86-64 and macOS outside CI, `scripts/build-rust-core.ts` now requires Prism Forge (`FORGE_NO_LLVM_FALLBACK=1`) by default unless explicitly opting out via `GDP_RUST_BUILDER=cargo`; CI continues to default to Cargo unless `GDP_RUST_BUILDER=forge`.
+
 ## 0.72.2
 
 ### Changed

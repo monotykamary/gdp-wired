@@ -26,11 +26,13 @@ use gdp_wired_solver::{
     prove_loop, prove_step_laws,
 };
 use gdp_wired_workflows::{
-    AuditReport, BoundDirection, BoundsReport, CheckConflictsOptions, ConflictReport, DiffOptions,
-    DiffRulesResult, EmitRsOptions, EmitRsResult, MachineEntry,
-    MigrationOptions, MigrationResult, ProphecyReport, SafetyReport, SynthesizeGuardOptions,
-    audit_rule, bounds_of, check_conflicts, check_rust_safety, diff_rules, emit_rust,
-    prove_migration, synthesize_guard, verify_prophecy_rust,
+    AuditReport, BoundDirection, BoundsReport, BvSafetyReport, CheckConflictsOptions,
+    ConflictReport, DiffOptions, DiffRulesResult, EmitRsOptions, EmitRsResult, LoopSafetyReport,
+    MachineEntry, MigrationOptions, MigrationResult, MirSafetyReport, ProphecyReport, SafetyReport,
+    SynthesizeGuardOptions, UnsafeStructReport, audit_rule, bounds_of, check_conflicts,
+    check_rust_bv_safety, check_rust_loop_safety, check_rust_mir_safety, check_rust_safety,
+    diff_rules, emit_rust, prove_migration, synthesize_guard, verify_prophecy_rust,
+    verify_unsafe_struct_rust,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -479,6 +481,18 @@ pub enum RpcRequest {
 
     #[serde(rename = "check_rust_safety")]
     CheckRustSafety { source: String },
+
+    #[serde(rename = "check_rust_bv_safety")]
+    CheckRustBvSafety { source: String },
+
+    #[serde(rename = "check_rust_loop_safety")]
+    CheckRustLoopSafety { source: String },
+
+    #[serde(rename = "verify_unsafe_struct")]
+    VerifyUnsafeStruct { source: String },
+
+    #[serde(rename = "check_rust_mir_safety")]
+    CheckRustMirSafety { source: String },
 
     #[serde(rename = "verify_prophecy")]
     VerifyProphecy { source: String },
@@ -1198,6 +1212,26 @@ pub fn dispatch_request(req: RpcRequest) -> RpcResponse {
 
         RpcRequest::CheckRustSafety { source } => {
             let report: SafetyReport = check_rust_safety(&source);
+            RpcResponse::ok(&report)
+        }
+
+        RpcRequest::CheckRustBvSafety { source } => {
+            let report: BvSafetyReport = check_rust_bv_safety(&source);
+            RpcResponse::ok(&report)
+        }
+
+        RpcRequest::CheckRustLoopSafety { source } => {
+            let report: LoopSafetyReport = check_rust_loop_safety(&source);
+            RpcResponse::ok(&report)
+        }
+
+        RpcRequest::VerifyUnsafeStruct { source } => {
+            let report: UnsafeStructReport = verify_unsafe_struct_rust(&source);
+            RpcResponse::ok(&report)
+        }
+
+        RpcRequest::CheckRustMirSafety { source } => {
+            let report: MirSafetyReport = check_rust_mir_safety(&source);
             RpcResponse::ok(&report)
         }
 

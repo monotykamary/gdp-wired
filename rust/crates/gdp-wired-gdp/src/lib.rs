@@ -23,12 +23,14 @@
 
 pub mod brand;
 pub mod gate;
+pub mod ghost_cell;
 pub mod guard;
 pub mod proof;
 pub mod verify;
 
 pub use brand::{name, name2, name3, Brand, Named};
 pub use gate::Gate;
+pub use ghost_cell::{GhostCell, GhostToken};
 pub use guard::Guard;
 pub use proof::{Proof, ProofTag, Prover};
 pub use verify::{FnVerifier, ProofVerifier, Unproven};

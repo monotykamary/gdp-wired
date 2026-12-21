@@ -1,0 +1,1 @@
+[{"name":"portable-forge","cmd":"bash supercomputer/portable-forge.sh","cpu":8,"memory":12288,"timeout":1200}]
