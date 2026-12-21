@@ -41,6 +41,12 @@ Build the release FFI shared library and standalone `gdp-wired-check` binary:
 bun scripts/build-rust-core.ts
 ```
 
+On Linux x86-64 outside CI, this script prefers [Forge v0.2.3](https://github.com/0xtlt/forge/releases/tag/v0.2.3)
+when its installer alias `$FORGE_HOME/bin/rforge` exists and reports that version. The default home is
+`~/.forge`. Other versions, platforms and CI use Cargo. The script never installs a compiler.
+Set `GDP_RUST_BUILDER=cargo` to force Cargo or `GDP_RUST_BUILDER=forge` to require the tested Forge version.
+Forge runs with LLVM fallback disabled. A failed build stays visible. Direct Cargo commands are unchanged.
+
 **Production vs. dev split:** keep `gdp-wired` in `[dev-dependencies]` when you emit zero-dependency standalone Rust
 with `emit_rust` (including `#![no_std]` targets), or depend on the lightweight runtime crates (`gdp-wired-ir`,
 `gdp-wired-macros`, `gdp-wired-gdp`) in `[dependencies]` and run full proof suites in tests/CI.
@@ -299,3 +305,20 @@ TypeScript projects can accelerate proving, certificate checking, and access Rus
   - `checkDocument` (interchange certificate suite): **8.36 ms (TS) -> 2.62 ms (Rust FFI)**
   - Prove suite (`budget` + `uncapped` + `one_time_tokens` + `quota`): **92.83 ms (TS) -> 9.32 ms (Rust FFI)**
   - `prove_bv` u32 `average`: **17.11 ms** (safe, RUP-checked) / **0.27 ms** (broken overflow trap)
+
+## Reproducing the compiler comparison
+
+From a source checkout with supercomputer configured, run the following jobs on separate fresh machines.
+
+```sh
+supercomputer run --jobs supercomputer/forge.json --out runs/sc/forge --timing
+supercomputer run --jobs supercomputer/forge-bench.json --out runs/sc/forge-bench --timing
+```
+
+The first job runs the native bridge and Rust workspace tests with each compiler. The second times
+release builds of the FFI library from scratch, without changes, after a comment and after adding an
+exported function. The edits happen on the remote machine. It also builds the original source for
+`wasm32-unknown-unknown`. Each backend solves a capped and an uncapped budget 100 times per sample.
+The harness checks the verdicts and replays a certificate in TypeScript. It reports the median of
+seven samples after one warmup. This measures end-to-end bridge latency for those rules, including
+serialization. It does not measure cross-machine cache reuse.

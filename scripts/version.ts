@@ -11,4 +11,5 @@ const set = (f: string, edit: (s: string) => string) => writeFileSync(`${root}${
 set('package.json', s => s.replace(/("version":\s*)"[^"]*"/, `$1"${v}"`))
 set('packages/cli/package.json', s => s.replace(/("version":\s*)"[^"]*"/, `$1"${v}"`).replace(/("gdp-wired":\s*)"[^"]*"/, `$1"${v}"`))
 set('rust/Cargo.toml', s => s.replace(/(\[workspace\.package\]\s*\nversion\s*=\s*)"[^"]*"/, `$1"${v}"`))
+set('rust/Cargo.lock', s => s.replace(/(name = "gdp-wired(?:-[a-z-]+)?"\nversion = ")[^"]*"/g, `$1${v}"`))
 console.log(`gdp-wired, gdp-wired-cli, and rust workspace at ${v}`)

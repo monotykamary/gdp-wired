@@ -3,6 +3,15 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.72.2
+
+### Changed
+
+- The native Rust build script prefers Forge v0.2.3 on Linux x86-64 outside CI when installed. Set
+  `GDP_RUST_BUILDER=cargo` to use Cargo. The npm runtime and direct Cargo commands are unchanged.
+- Added reproducible native and WebAssembly compiler comparisons under `supercomputer/`.
+- Release version updates now keep Rust workspace entries in Cargo.lock aligned with Cargo.toml.
+
 ## 0.72.1
 
 ### Changed
