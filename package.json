@@ -1,7 +1,7 @@
 {
   "name": "gdp-wired",
   "version": "0.72.2",
-  "description": "An automatic prover for stateful rules (budgets, caps, windows, workflows, policies): laws proven with no proof to write, checked again in Lean, counterexamples found on the GPU, the rule shipped as code",
+  "description": "An automatic, kernel-checked prover for stateful rules in TypeScript and Rust (budgets, caps, windows, workflows, policies): laws proven with no proof to write, re-checked in Lean 4, counterexamples found on the GPU, shipped as JS or native Rust",
   "keywords": [
     "verification",
     "theorem-proving",
@@ -11,6 +11,8 @@
     "policy",
     "gdp-ts",
     "lean",
+    "typescript",
+    "rust",
     "automatic-prover",
     "theorem-prover",
     "formal-verification"
@@ -21,7 +23,7 @@
     "type": "git",
     "url": "git+https://github.com/monotykamary/gdp-wired.git"
   },
-  "homepage": "https://github.com/monotykamary/gdp-wired#readme",
+  "homepage": "https://gdpwired.dev",
   "bugs": {
     "url": "https://github.com/monotykamary/gdp-wired/issues"
   },

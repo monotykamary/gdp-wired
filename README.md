@@ -5,48 +5,23 @@
 
 # gdp-wired
 
-Use gdp-wired **as a dev dependency, in tests and CI; ship plain application code**. It proves laws for stateful
-rules—budgets, caps, rate limits, workflows, access policies—with no proof to write, checks proof trees in its
-kernel, and can export them for Lean to check again. A false law can be refuted by a real run.
+An **automatic, kernel-checked prover for stateful rules in TypeScript and Rust**—budgets, caps, rate limits,
+workflows, access policies, and distributed protocols. Write the rule and its laws with no proof to write:
+`gdp-wired` proves them automatically, checks every proof tree in a small trusted kernel, exports them for Lean 4
+to check again, and refutes false laws with concrete counterexample runs. Use it as a dev dependency in tests and CI,
+ship plain compiled JavaScript or native Rust, or check existing code in 11 languages via the CLI.
 
-## Prove a law in ordinary TypeScript
+Docs and interactive guide: [gdpwired.dev](https://gdpwired.dev) · [Guide](https://gdpwired.dev/guide) ·
+[Rust SDK & Frontiers](https://gdpwired.dev/guide/rust) · [Multi-language CLI](https://gdpwired.dev/languages)
 
-Save [this example](examples/billing.ts) as `billing.ts`. The function caps a running total at the limit.
-
-```ts
-// gdp: law never overspend: result <= limit
-export function charge(spent: number, cost: number, limit: number): number {
-  return Math.min(spent + cost, limit)
-}
-```
-
-```sh
-npm install --save-dev gdp-wired typescript
-npx gdp-wired-cli check billing.ts
-```
-
-The kernel checks the proof for all inputs of the integer model. The CLI reports **source translation
-sampled** separately. It ran the TypeScript on samples to check agreement with the model. Use safe
-integer inputs and intermediates. Fractions, infinities, `NaN` and overflowing arithmetic fall outside
-this example's contract.
-
-Remove the cap by returning `spent + cost`, then run `npx gdp-wired-cli check billing.ts --emit-test`.
-When native replay finds a violation, the CLI writes a failing test beside the source. Run
-`bun test ./billing.ts.charge-never-overspend.test.mjs` before and after restoring the cap.
-
-The [CI-only guide](docs/ci-only.md) covers reader selection, source evidence, regression tests and
-explicit runtime opt-in. For an inductive proof over a sequence of requests, see the budget below.
-The [checker comparison](compare/tla/README.md) runs the same rules through symbolic proof,
-Everystate and TLA-ts.
-
-[![How gdp-wired works: certificates, the kernel, the frontier (15 min)](https://raw.githubusercontent.com/monotykamary/gdp-wired/main/static/explainer.jpg)](https://gdpwired.dev/#explainer)
-
-How it works, in 15 minutes: what a certificate is, why the kernel is small, and the frontier. [Watch it on gdpwired.dev](https://gdpwired.dev/#explainer), with captions.
-
-## Prove a stateful rule
+## Prove a stateful rule (TypeScript & Rust)
 
 New to formal verification? [The guide](https://gdpwired.dev/guide) takes a rule from ordinary TypeScript to a proof in
 seven steps, with recipes for limits, workflows, permissions and orders with line items.
+
+```sh
+npm install --save-dev gdp-wired typescript   # or: npm install gdp-wired
+```
 
 ```ts
 import {min, nat, proveRule, rule, when} from 'gdp-wired'
@@ -62,6 +37,26 @@ const bounded = budget.law('spend stays within b + m', ({s, b, m}) => s.atMost(b
 proveRule(budget, [bounded]) // {proven: true, checked: true}
 ```
 
+And the same rule in the native Rust SDK (`rust/crates/gdp-wired/`, [`docs/RUST.md`](docs/RUST.md)):
+
+```rust
+use gdp_wired::prelude::*;
+
+gdp_rule! {
+    pub rule Budget {
+        params { b: Nat, m: Nat }
+        inputs { c: Nat }
+        state  { s: Nat = 0 }
+        flags  { admit = s < b; }
+        step   { s = if flag::admit { s + min(c, m) } else { s }; }
+        law bounded("spend stays within b + m") { s <= b + m }
+    }
+}
+
+let v = prove_rule(&Budget::machine(), &Budget::laws());
+assert!(v.proven && v.checked);
+```
+
 Names are typed: `({s, bb}) => …` or a law that reads the request `c` is a TypeScript error, not a runtime surprise.
 Forget the cap (`s.plus(c)`) and the kernel refuses the proof; a search from the start turns it into a real run:
 `{params: {b: 1, m: 0}, trace: [{c: 2}]}`. `bun examples/budget.ts` runs all of it, including the generated JavaScript,
@@ -70,16 +65,13 @@ protocols, commerce, supply chains, games, education, healthcare, energy, networ
 governance, insurance, bookings, safety and IoT, mobility, media), each checked three ways: the kernel proves every law
 and refutes every broken variant, random runs of both runtimes agree, and Lean checks the trees.
 
+[![How gdp-wired works: certificates, the kernel, the frontier (15 min)](https://raw.githubusercontent.com/monotykamary/gdp-wired/main/static/explainer.jpg)](https://gdpwired.dev/#explainer)
+
+How it works, in 15 minutes: what a certificate is, why the kernel is small, and the frontier. [Watch it on gdpwired.dev](https://gdpwired.dev/#explainer), with captions.
+
 The experimental [Boolean array comparison API](docs/polyregular.md) checks whether two TypeScript
 copying pipelines agree for every finite Boolean list. It emits a replayable certificate and a Lean theorem
 about the extracted operations. The TypeScript translation remains unchecked.
-
-For supported TypeScript decisions, put `// gdp: law ...` comments on the plain source and check it directly:
-**no duplicate model and no runtime dependency are needed**. For code outside the reader's subset, keep the model
-in tests and compare it with the implementation. [The CI-only guide](docs/ci-only.md) covers direct source checks,
-exhaustive finite input comparisons, mutation checks, and explicit runtime opt-in. A comparison is a test, not a proof.
-Standalone record arguments must be immutable plain-data snapshots with stable own data properties: accessors
-and Proxies are outside the contract, even if their TypeScript types match (see the guide's record-argument section).
 
 If a model is intentionally used at runtime, `fun(...).run()` interprets supported terms without dynamic code generation.
 `fun(...).compiled()` explicitly opts into generated JavaScript. User-supplied JavaScript helper source requires that opt-in;
@@ -89,6 +81,39 @@ For native builds from the [source repository](https://github.com/monotykamary/g
 `bun scripts/build-rust-core.ts`. On Linux x86-64 outside CI it prefers Forge v0.2.3 when installed.
 Use `GDP_RUST_BUILDER=cargo` to select Cargo. The npm packages require neither compiler for ordinary
 TypeScript use. See the [Rust build guide](https://github.com/monotykamary/gdp-wired/blob/main/docs/RUST.md).
+
+## Check existing TypeScript in CI (without a separate model)
+
+For supported TypeScript decisions, you can also put `// gdp: law ...` comments directly on plain source and check it
+in CI with **no duplicate model and no runtime dependency**. Save [this example](examples/billing.ts) as `billing.ts`:
+
+```ts
+// gdp: law never overspend: result <= limit
+export function charge(spent: number, cost: number, limit: number): number {
+  return Math.min(spent + cost, limit)
+}
+```
+
+```sh
+npx gdp-wired-cli check billing.ts
+```
+
+The kernel checks the proof for all inputs of the integer model. The CLI reports **source translation
+sampled** separately. It ran the TypeScript on samples to check agreement with the model. Use safe
+integer inputs and intermediates. Fractions, infinities, `NaN` and overflowing arithmetic fall outside
+this example's contract.
+
+Remove the cap by returning `spent + cost`, then run `npx gdp-wired-cli check billing.ts --emit-test`.
+When native replay finds a violation, the CLI writes a failing test beside the source. Run
+`bun test ./billing.ts.charge-never-overspend.test.mjs` before and after restoring the cap.
+
+For code outside the reader's subset, keep the model in tests and compare it with the implementation.
+The [CI-only guide](docs/ci-only.md) covers reader selection, source evidence, exhaustive finite input comparisons,
+mutation checks, regression tests, and explicit runtime opt-in. A comparison is a test, not a proof.
+Standalone record arguments must be immutable plain-data snapshots with stable own data properties: accessors
+and Proxies are outside the contract, even if their TypeScript types match (see the guide's record-argument section).
+The [checker comparison](compare/tla/README.md) runs the same rules through symbolic proof,
+Everystate and TLA-ts.
 
 ## 0.72.0: Rust Core, Native Rust SDK & Frontier Capabilities
 

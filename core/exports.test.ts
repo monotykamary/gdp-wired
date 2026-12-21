@@ -310,7 +310,7 @@ test('the packed tarball holds every export, the bin and every runtime asset the
   expect(named).toContain('py/harness.py')
   expect(named.filter(f => !(f.endsWith('/') ? [...files].some(p => p.startsWith(`dist/core/${f}`)) : files.has(`dist/core/${f}`)))).toEqual([])
   const cli = pack(`${root}packages/cli`)
-  expect([...cli].filter(f => f !== 'package.json')).toEqual(['bin.js'])
+  expect([...cli].filter(f => f !== 'package.json').sort()).toEqual(['README.md', 'bin.js'])
 }, 300_000)
 
 // A check never waits on a harness that can't start: a missing asset is a clear error, and a harness that exits before

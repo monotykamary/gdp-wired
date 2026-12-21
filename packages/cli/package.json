@@ -1,7 +1,7 @@
 {
   "name": "gdp-wired-cli",
   "version": "0.72.2",
-  "description": "gdp-wired's command line with TypeScript beside it: `npx gdp-wired-cli check <file|dir>` reads the rule in the code (Python, Ruby, Elixir, Java, Kotlin, Go, Rust, Swift, C, C++, TypeScript), checks it against the code and proves the laws stated in its comments",
+  "description": "Companion CLI for gdp-wired (the automatic, kernel-checked prover for stateful rules in TypeScript & Rust): runs `npx gdp-wired-cli check <file|dir>` to extract and prove laws across 11 languages",
   "license": "MIT",
   "author": "Tom X Nguyen",
   "repository": {
@@ -9,14 +9,15 @@
     "url": "git+https://github.com/monotykamary/gdp-wired.git",
     "directory": "packages/cli"
   },
-  "homepage": "https://github.com/monotykamary/gdp-wired#readme",
+  "homepage": "https://gdpwired.dev/languages",
   "keywords": ["verification", "invariants", "cli", "gdp-wired"],
   "type": "module",
   "bin": {
     "gdp-wired-cli": "bin.js"
   },
   "files": [
-    "bin.js"
+    "bin.js",
+    "README.md"
   ],
   "engines": {
     "node": ">=20"
