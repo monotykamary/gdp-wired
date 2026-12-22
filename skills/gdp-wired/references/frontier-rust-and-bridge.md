@@ -57,21 +57,46 @@ Default-deny + forbid-overrides-permit semantics (`policy.permit(...)`, `policy.
 
 ---
 
-## 2. Rust `unsafe` Safety (`unsafe_safety`)
+## 2. Full-Stack Rust `unsafe` Verification (`unsafe_safety`, `fast_primitives`, `unsafe_bv`, `unsafe_loops_and_structs`, `unsafe_mir`, `unsafe_concurrency`)
+
+Every layer compiles down to `gdp-wired-kernel` (`check`, `check_laws`, `check_step_laws`, `check_k_induction`, or `rup::check_rup`) with zero solver trust and zero changes to the core kernel:
 
 ### Tier 1: Zero-cost proof-carrying `unsafe` primitives (built on `gdp-wired-gdp`)
 
-Each primitive gates internal `unsafe` (`get_unchecked`, `MaybeUninit::{write, assume_init_ref, assume_init_read, assume_init_drop}`) behind sealed 0-byte `Proof<Tag, ...>` tokens backed by kernel-proven state machines:
+Each primitive gates internal `unsafe` (`get_unchecked`, `MaybeUninit::{write, assume_init_ref, assume_init_read, assume_init_drop}`) behind sealed 0-byte `Proof<Tag, ...>` tokens or invariant lifetimes backed by kernel-proven state machines:
 
-- **`RingBuffer<T>`** (`ring_buffer_machine()`): kernel-proves `len <= cap`, `head < cap`, `tail < cap`, `len == 0 => head == tail`, and `(head + len == tail) || (head + len == tail + cap)`. Uses sealed 0-byte `InBounds`, `HasSpace`, `NonEmpty`. Methods: `new`, `try_new`, `try_new_with_verifier`, `push`, `pop`, `peek`, `len`, `capacity`, `is_empty`, `is_full` (exact `Drop` drains live elements).
+- **`GhostToken<'id>` / `GhostCell<'id, T>`** (`gdp-wired-gdp::ghost_cell`): zero-cost invariant-lifetime interior mutability (`size_of::<GhostToken>() == 0`, `#[repr(transparent)]`, `as_slice_of_cells`) for cyclic/graph structures without `RefCell` panics or raw-pointer aliasing UB.
+- **`RingBuffer<T>` & `FastRingBuffer<T>`** (`ring_buffer_machine()`): kernel-proves `len <= cap`, `head < cap`, `tail < cap`, `len == 0 => head == tail`, and wraparound invariants (`FastRingBuffer<T>` eliminates hot-path `Gate`/`Env` overhead).
+- **`PowerOfTwoRingBuffer<T>`** (`fast_primitives`): bitwise `& (cap - 1)` wraparound backed by RUP-checked `verify_power_of_two_mask_bv()`.
 - **`CheckedSlice<'a, T>`** (`slice_bounds_machine()`): mints 0-byte `Proof<SliceInBounds, (Brand<'i>, Brand<'s>)>` via `check(&slice_n, &idx_n)` for zero-check `CheckedSlice::unsafe_get_unchecked(slice_n, idx_n, proof)` (or ergonomic `.get(idx)`).
-- **`InitSlot<T>`** (`init_slot_machine()`): `SlotPhase::{Uninit, Init, Dropped}` lifecycle proving no double-init, no read-before-init, and no double-drop (`SlotUninit`, `SlotInitialized`, `SlotDropped`; methods `new`, `init`, `get`, `with_proof`, `drop_in_place`, `phase`).
+- **`InitSlot<T>`** (`init_slot_machine()`): `SlotPhase::{Uninit, Init, Dropped}` lifecycle proving no double-init, no read-before-init, and no double-drop.
+- **`VerifiedSmallVec<T, N>`** (`small_vec_machine(N)` with `init: Map` ghost) & **`VerifiedSlab<T>`** (`slab_machine()`): stack-allocated unwind-safe small-vector and index-based arena backed by kernel-proven invariants.
 
 ### Tier 2: Stage-1 `syn 2` Rust safety extractor (`check_rust_safety`)
 
 - `extract_rust_safety_obligations(source) -> SafetyExtraction` parses Rust items with `syn 2`, tracks local integer bounds, SSA updates, and branch/assert path conditions, and emits a `gdp_wired_ir::Goal` per site (`SafetySiteKind::{UncheckedIndex, SliceGetUnchecked, UncheckedArithmetic, DivOrRemByZero, UnreachableUnchecked, SignedOverflow}`).
 - `check_rust_safety(source) -> SafetyReport` (or `check_rust_safety_with`) classifies every site as `SiteStatus::{Proven, Broken, Unproven, Refused}` and attaches a `MiriReplayPlan` (`command`, `counterexample`, `harness_source`, `is_miri_available()`, `run_if_available()`) on any `Broken` site.
-- **Fail-closed refusals:** explicitly populates `refusals` (and sets `all_proven = false`) for raw pointer params/casts/derefs, `ptr::read/write/offset/copy`, `transmute`/`transmute_copy`, `asm!`/`global_asm!`, `extern` FFI, `union`, mutable `static`, `from_raw_parts`/`set_len`/`assume_init`, and unbounded loops containing `unsafe`. Every report carries `stage1_rust_assumptions()`.
+
+### Exact 64-bit BV+RUP `unsafe` verifier (`unsafe_bv::check_rust_bv_safety`)
+
+- Proves exact `1..=64`-bit unchecked arithmetic & signed overflow (no `2^50` cap), power-of-two bitmask slice indexing (`i & (arr.len() - 1)`), alignment math, `NonZero*::new_unchecked`, `char::from_u32_unchecked` (including `0xD800..=0xDFFF` surrogates), `Layout::from_size_align_unchecked`, and `#[repr(u*)]` unit-enum discriminant `transmute`, independently verified by `gdp_wired_kernel::rup::check_rup`.
+
+### Inductive `while`/`loop` & struct/`MaybeUninit`/unwind safety (`unsafe_loops_and_structs`)
+
+- `check_rust_loop_safety(source)`: lowers `while`/`loop` blocks (including binary search `lo + (hi - lo) / 2`, strided scans, and two-pointer loops) into kernel-checked `Machine`s with targeted pairwise Houdini invariant inference and k-induction.
+- `verify_unsafe_struct_rust(source)`: proves `struct` representation invariants, `MaybeUninit` `init` bitmaps across constructors and `&mut self` methods (`set_len`, `assume_init_*`), and panic/unwind safety at potentially-panicking calls (`UnwindInvariantSafety`).
+
+### Stage-2 stable `rustc --emit=mir` pointer verifier (`unsafe_mir::check_rust_mir_safety`)
+
+- Compiles Rust through stable `rustc --emit=mir` (failing closed on type/borrow errors) and verifies structured single-allocation raw pointers `(alloc_id, offset, alloc_len)` across `ptr::add`/`sub`, derefs, `ptr::read`/`write`, `copy_nonoverlapping` (bounds + same-allocation interval disjointness), `slice::from_raw_parts`, and `get_unchecked`.
+
+### Concurrent `unsafe` protocols (`unsafe_concurrency::verify_concurrent_protocol`)
+
+- Kernel-proves invariants + Owicki–Gries interference freedom for `spsc_ring_protocol`, `arc_refcount_protocol`, `rwlock_protocol`, and `once_lock_protocol` under `Acquire`/`Release`/`SeqCst` synchronization assumptions.
+
+### Honest fail-closed boundary
+
+- Arbitrary raw-pointer parameters/provenance (Tree/Stacked Borrows across unknown allocations), non-POD/unknown `transmute`, inline `asm!`, `extern` FFI, `union`, mutable `static`, and `Ordering::Relaxed` weak-memory atomics remain explicitly refused fail-closed. Pair with Miri, Kani, or Verus past this boundary.
 
 ---
 
@@ -137,6 +162,11 @@ report
     .record_bv_verdict("safe_average_u32", &safe_bv)
     .record_audit(&audit_rep)
     .record_safety(&safety_rep)
+    .record_bv_safety(&bv_safety_rep)
+    .record_loop_safety(&loop_safety_rep)
+    .record_unsafe_struct(&struct_rep)
+    .record_mir_safety(&mir_rep)
+    .record_concurrent_protocol(&spsc_rep)
     .record_prophecy(&prophecy_rep)
     .record_conflicts(&conflict_rep)
     .record_policy_shield(&live_shield, "Runtime fail-closed budget enforcement")
@@ -156,10 +186,14 @@ let json = report.to_json();
 
 Run the Rust core engine from TypeScript with zero IPC overhead via `bun:ffi` or pure standard WebAssembly (zero `wasm-bindgen`, works in Bun, Node, Deno, and browsers):
 
-1. **Build the native library & standalone checker:**
+1. **Build the native library & standalone checker (Prism Forge + `cargo-portable`):**
    ```sh
+   # Local host release build (requires Prism Forge on Linux x86-64 / macOS; set GDP_RUST_BUILDER=cargo to opt out)
    bun scripts/build-rust-core.ts
    # Produces rust/target/release/libgdp_wired_ffi.{so,dylib,dll} and gdp-wired-check
+
+   # Portable 6-target cross-build + audit + WASM (Prism Forge + cargo-portable)
+   bun scripts/build-rust-core.ts --all-targets --audit --wasm
    ```
 2. **Load native FFI or WASM transport** (both use the 3-symbol ABI `gdp_wired_alloc`, `gdp_wired_free`, `gdp_wired_call`):
    ```ts
@@ -177,7 +211,7 @@ Run the Rust core engine from TypeScript with zero IPC overhead via `bun:ffi` or
    // Or load standard wasm32-unknown-unknown bytes anywhere:
    // const bridge = await loadWasmBridge(wasmBytes)
    ```
-   Full convenience API: `rustVersion`, `rustCheckDocument`, `rustGoalsOf`, `rustProveLaws`, `rustProveStepLaws`, `rustProveLiveness`, `rustProveKInduction`, `rustProveLoop`, `rustProveFold`, `rustInferLaws`, `rustSearch`, `rustSynthesizeGuard`, `rustAuditMachine`, `rustBoundsOf`, `rustDiffMachines`, `rustProveMigration`, `rustCheckConflicts`, `rustProveBv` (with `bv.*` builders), `rustCheckRustSafety`, `rustVerifyProphecy`, `rustEmitRust`, and `sanitizeMachineForRust`.
+   Full convenience API: `rustVersion`, `rustCheckDocument`, `rustGoalsOf`, `rustProveLaws`, `rustProveStepLaws`, `rustProveLiveness`, `rustProveKInduction`, `rustProveLoop`, `rustProveFold`, `rustInferLaws`, `rustSearch`, `rustSynthesizeGuard`, `rustAuditMachine`, `rustBoundsOf`, `rustDiffMachines`, `rustProveMigration`, `rustCheckConflicts`, `rustProveBv` (with `bv.*` builders), `rustCheckRustSafety`, `rustVerifyProphecy`, `rustEmitRust`, and `sanitizeMachineForRust` (plus `gdp-wired-ffi` RPC ops `check_rust_bv_safety`, `check_rust_loop_safety`, `verify_unsafe_struct`, and `check_rust_mir_safety`).
 
 3. **Measured latency (`core/rust-bridge.test.ts`):**
    - `checkDocument` (interchange certificate suite): **8.36 ms (TS) -> 2.62 ms (Rust FFI)**
