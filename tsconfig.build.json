@@ -6,7 +6,7 @@
     "rewriteRelativeImportExtensions": true,
     "rootDir": ".",
     "outDir": "dist",
-    "types": [],
+    "types": ["@webgpu/types"],
     "lib": ["ES2022", "DOM"]
   },
   "include": [],

@@ -3,6 +3,13 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.74.0
+
+### Added
+
+- `searchAsync()` detects WebGPU, replays counterexamples in the interpreter, and reports the selected backend and any CPU fallback reason. The npm package includes Handwired and installs Dawn as an optional dependency.
+- Async machine proving can now try GPU counterexample search before continuing with CPU search. Synchronous APIs are unchanged.
+
 ## 0.73.0
 
 ### Added

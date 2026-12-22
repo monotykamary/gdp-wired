@@ -5000,3 +5000,5 @@ export {proveQuorumPigeonhole, quorum, quorumTheory, type QuorumPolicyKind, type
 export {auditMachine, auditRule, boundsOf, boundsOfMachine, type AlwaysTrueFlagFinding, type AuditOptions, type AuditReport, type BoundResult, type BoundWitness, type BoundsOptions, type BoundsReport, type DeadFlagFinding, type ShadowedArmFinding, type VacuousStepLawFinding} from './inspect.ts'
 // Codebase-wide multi-rule conflict detection (core/conflicts.ts): schema, joint satisfiability, Owicki-Gries interference, decisions, and cross-rule dead flags.
 export {checkConflicts, checkMachineConflicts, type CheckConflictsOptions, type ConflictReport, type CrossDeadFlagConflict, type DecisionConflict, type InterferenceConflict, type MachineEntry, type RuleEntry, type SatisfiabilityConflict, type SchemaConflict} from './conflicts.ts'
+
+export {searchAsync, type SearchOptions, type SearchResult} from './machine.ts'

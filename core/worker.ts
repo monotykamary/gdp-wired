@@ -69,6 +69,8 @@ export interface WorkerLike extends WorkerPortLike {
 export type WorkerEverystateOptions = Omit<EverystateHookOptions, 'check'>
 
 export type WorkerProveOptions = Omit<ProveOptions, 'everystate'> & {
+  /** Skip automatic WebGPU counterexample search with 'cpu'. */
+  backend?: 'auto' | 'cpu'
   /** Use the worker's initialized `everystate` WASM engine (`true` for defaults, or finite bound overrides). */
   everystate?: boolean | WorkerEverystateOptions
 }
@@ -179,7 +181,7 @@ function randomDrawsFor(m: Machine) {
   }
 }
 
-function proveMachineCore(m0: Machine, laws: Law[], kindLaws: Law[] | undefined, opts: WorkerProveOptions | undefined, runtime: GdpWorkerRuntime): Verdict {
+function proveMachineCore(m0: Machine, laws: Law[], kindLaws: Law[] | undefined, opts: WorkerProveOptions | undefined, runtime: GdpWorkerRuntime): Verdict | (() => Verdict) {
   const m = m0.sums && Object.keys(m0.sums).length ? sumRuntime(m0) : m0
   const given = mergeKindLaws(kindLaws, laws)
   const evHook = resolveHook(opts?.everystate, runtime)
@@ -206,26 +208,29 @@ function proveMachineCore(m0: Machine, laws: Law[], kindLaws: Law[] | undefined,
     return v
   }
 
-  const ms = typeof opts?.search === 'object' && opts.search.ms !== undefined ? opts.search.ms : 10_000
-  const bmc = findBoundedRun(m, laws, {ms: Math.min(250, ms / 40), from: 1, steps: true})
-  if (bmc) return {proven: false, checked: false, stuck: 'sat', goal: `${bmc.law} @step (a run of ${bmc.depth} steps from the start)`, witness: bmc.witness, run: {params: bmc.params, trace: bmc.trace.map(shownReq)}}
-  if (evHook && opts?.from !== 'any') {
-    const ev = falsifyMachineWithEverystate(m, laws, evHook)
-    if (ev) return {proven: false, checked: false, stuck: 'sat', goal: `${ev.law} @step (a run of ${ev.depth} steps from the start)`, witness: ev.witness, run: {params: ev.params, trace: ev.trace.map(shownReq)}}
+  // Defer CPU search so the async clients can first try a replayable GPU witness.
+  return () => {
+    const ms = typeof opts?.search === 'object' && opts.search.ms !== undefined ? opts.search.ms : 10_000
+    const bmc = findBoundedRun(m, laws, {ms: Math.min(250, ms / 40), from: 1, steps: true})
+    if (bmc) return {proven: false, checked: false, stuck: 'sat', goal: `${bmc.law} @step (a run of ${bmc.depth} steps from the start)`, witness: bmc.witness, run: {params: bmc.params, trace: bmc.trace.map(shownReq)}}
+    if (evHook && opts?.from !== 'any') {
+      const ev = falsifyMachineWithEverystate(m, laws, evHook)
+      if (ev) return {proven: false, checked: false, stuck: 'sat', goal: `${ev.law} @step (a run of ${ev.depth} steps from the start)`, witness: ev.witness, run: {params: ev.params, trace: ev.trace.map(shownReq)}}
+    }
+    if (opts?.from !== 'any' && laws.length > 0 && laws.every(l => !l.forall && !l.keys?.length && !l.some?.length)) {
+      const kindsOnly = (kindLaws ?? []).filter(k => !laws.some(l => l.name === k.name))
+      const kd = proveKInduction(m, kindsOnly, conjunction(laws), {ms: Math.min(500, ms / 20)})
+      if (kd.proven && kd.checked) return {proven: true, checked: true, k: kd.k!, assumes: {states: 'reachable', laws: []}}
+    }
+    if (opts?.from === 'any') return v
+    const inf = inferLaws(m, given, [], {ms, first: v, ...(evHook ? {everystate: evHook} : {})})
+    if (inf.proven && inf.checked) {
+      const {found, stats: _s, ...verdict} = inf
+      void _s
+      return {...verdict, proven: true, checked: true, found: {laws: found}, ...(found.length ? {assumes: {states: 'reachable', laws: found.map(f => f.text)}} : {})}
+    }
+    return v
   }
-  if (opts?.from !== 'any' && laws.length > 0 && laws.every(l => !l.forall && !l.keys?.length && !l.some?.length)) {
-    const kindsOnly = (kindLaws ?? []).filter(k => !laws.some(l => l.name === k.name))
-    const kd = proveKInduction(m, kindsOnly, conjunction(laws), {ms: Math.min(500, ms / 20)})
-    if (kd.proven && kd.checked) return {proven: true, checked: true, k: kd.k!, assumes: {states: 'reachable', laws: []}}
-  }
-  if (opts?.from === 'any') return v
-  const inf = inferLaws(m, given, [], {ms, first: v, ...(evHook ? {everystate: evHook} : {})})
-  if (inf.proven && inf.checked) {
-    const {found, stats: _s, ...verdict} = inf
-    void _s
-    return {...verdict, proven: true, checked: true, found: {laws: found}, ...(found.length ? {assumes: {states: 'reachable', laws: found.map(f => f.text)}} : {})}
-  }
-  return v
 }
 
 function proveStepsCore(m0: Machine, laws: Law[], stepLaws: StepLaw[], kindLaws: Law[] | undefined, opts: WorkerProveOptions | undefined, runtime: GdpWorkerRuntime): Verdict {
@@ -263,8 +268,10 @@ export function handleWorkerRequest(req: GdpWorkerRequest, runtime: GdpWorkerRun
     switch (p.op) {
       case 'ping':
         return {id: req.id, ok: true, value: {ok: true, everystate: {check: !!runtime.everystateCheck, conform: !!runtime.everystateConform}}}
-      case 'proveMachine':
-        return {id: req.id, ok: true, value: proveMachineCore(p.machine, p.laws, p.kindLaws, p.opts, runtime)}
+      case 'proveMachine': {
+        const result = proveMachineCore(p.machine, p.laws, p.kindLaws, p.opts, runtime)
+        return {id: req.id, ok: true, value: typeof result === 'function' ? result() : result}
+      }
       case 'proveSteps':
         return {id: req.id, ok: true, value: proveStepsCore(p.machine, p.laws, p.stepLaws, p.kindLaws, p.opts, runtime)}
       case 'inferLaws': {
@@ -333,6 +340,34 @@ export function handleWorkerRequest(req: GdpWorkerRequest, runtime: GdpWorkerRun
   }
 }
 
+async function handleAsyncRequest(req: GdpWorkerRequest, runtime: GdpWorkerRuntime): Promise<GdpWorkerResponse> {
+  const p = req.payload
+  // Preserve explicit budgets and state semantics. Only try one bounded dispatch
+  // before the usual CPU search, which remains responsible for proving laws.
+  if (p.op !== 'proveMachine' || p.opts?.backend === 'cpu' || p.opts?.from === 'any' ||
+      typeof p.opts?.search === 'object' || p.opts?.watchdogMs !== undefined || !p.laws.length) {
+    return handleWorkerRequest(req, runtime)
+  }
+  try {
+    const result = proveMachineCore(p.machine, p.laws, p.kindLaws, p.opts, runtime)
+    if (typeof result !== 'function') return {id: req.id, ok: true, value: result}
+    const m = p.machine, law = p.laws[0]!
+    if (m.params.length + 6 * m.inputs.length <= 13) {
+      try {
+        const {gpuSearch} = await import('./gpu-search.ts')
+        const run = await gpuSearch(m, law, {depth: 6, bound: 2})
+        if (run) return {id: req.id, ok: true, value: {proven: false, checked: false, stuck: 'sat',
+          goal: law.name + ' @step', run, why: 'WebGPU counterexample replayed by the interpreter'}}
+      } catch {
+        // Device unavailable, unsupported domain, or failed replay. Resume on CPU.
+      }
+    }
+    return {id: req.id, ok: true, value: result()}
+  } catch (e) {
+    return {id: req.id, ok: false, error: e instanceof Error ? e.message : String(e)}
+  }
+}
+
 /**
  * Attaches the `gdp-wired` message handler to a Web Worker global (`self`), `MessagePort`, or Node `parentPort`.
  * Returns a cleanup function that detaches the listener.
@@ -341,8 +376,7 @@ export function attachWorker(port?: WorkerPortLike, runtime: GdpWorkerRuntime = 
   const target = port ?? (globalThis as unknown as WorkerPortLike)
   const onData = (data: unknown) => {
     if (!data || typeof data !== 'object' || !('id' in data) || !('payload' in data)) return
-    const res = handleWorkerRequest(data as GdpWorkerRequest, runtime)
-    target.postMessage(res)
+    void handleAsyncRequest(data as GdpWorkerRequest, runtime).then(res => target.postMessage(res))
   }
   if (typeof target.addEventListener === 'function') {
     const listener = (ev: WorkerMessageEventLike) => onData(ev.data)
@@ -554,9 +588,10 @@ export function createAsyncProver(runtime: GdpWorkerRuntime = {}): GdpWorkerClie
   return buildClient(
     <T>(payload: GdpWorkerPayload) => new Promise<T>((resolve, reject) => {
       queueMicrotask(() => {
-        const res = handleWorkerRequest({id: nextId++, payload}, runtime)
-        if (res.ok) resolve(res.value as T)
-        else reject(new Error(res.error))
+        void handleAsyncRequest({id: nextId++, payload}, runtime).then(res => {
+          if (res.ok) resolve(res.value as T)
+          else reject(new Error(res.error))
+        }, reject)
       })
     }),
     () => { /* in-process: nothing to terminate */ },

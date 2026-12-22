@@ -65,6 +65,30 @@ protocols, commerce, supply chains, games, education, healthcare, energy, networ
 governance, insurance, bookings, safety and IoT, mobility, media), each checked three ways: the kernel proves every law
 and refutes every broken variant, random runs of both runtimes agree, and Lean checks the trees.
 
+### GPU counterexample search
+
+Use the budget above with the cap removed to see which backend runs.
+
+```ts
+import {searchAsync} from 'gdp-wired'
+
+const uncapped = budget.step(({c, s, b}) => ({s: when(s.lt(b), s.plus(c), s)}))
+const {run, backend, fallbackReason} = await searchAsync(uncapped.machine, bounded)
+console.log(backend, fallbackReason, run)
+```
+
+The npm package includes Handwired. Search uses browser WebGPU or the optional Node `webgpu` runtime.
+It falls back to CPU if no hardware adapter is available, the model or bounds are unsupported, or GPU
+execution or interpreter replay fails. On WSL the Linux environment needs a working GPU adapter.
+Pass `{backend: 'cpu'}` to skip detection or install with `npm install --omit=optional gdp-wired` to omit Dawn.
+
+The defaults are `{depth: 3, bound: 2}`. As in `search()`, small explicit upper bounds take precedence.
+GPU search uses a uniform bound and up to 2³² − 1 candidates. Equally short counterexamples may differ.
+Every GPU hit is replayed. An empty result says only that the bounded search found no counterexample.
+
+`proveMachineAsync` in `gdp-wired/worker` also tries a bounded GPU search when the initial proof fails
+under default options. Synchronous `search()`, `proveRule()`, the CLI and kernel checking stay on CPU.
+
 [![How gdp-wired works: certificates, the kernel, the frontier (15 min)](https://raw.githubusercontent.com/monotykamary/gdp-wired/main/static/explainer.jpg)](https://gdpwired.dev/#explainer)
 
 How it works, in 15 minutes: what a certificate is, why the kernel is small, and the frontier. [Watch it on gdpwired.dev](https://gdpwired.dev/#explainer), with captions.
@@ -456,7 +480,7 @@ The npm package is the library. Its entry points:
 | `gdp-wired` | The builders, `proveRule` and the other provers, `minimizeRun`, plus re-exports of the TypeScript workflow subpaths below |
 | `gdp-wired/synth`, `gdp-wired/shield`, `gdp-wired/evolve`, `gdp-wired/inspect`, `gdp-wired/conflicts` | Guard synthesis (`synthesizeGuard`), runtime policy shields (`createShield`, `redTeam`), rule diffing & migration proofs (`diffRules`, `proveMigration`), hygiene audits & tight bounds (`auditRule`, `boundsOf`), and multi-rule conflict detection (`checkConflicts`) |
 | `gdp-wired/contracts`, `gdp-wired/tables`, `gdp-wired/keyed-live`, `gdp-wired/quorum` | Modular assume-guarantee contracts (`contract`, `proveWithContracts`), relational tables & grouped aggregates (`relationalRule`, `table`, `sumBy`, `countBy`), per-key liveness (`leadsToForAll`), and quorum/BFT intersection theories (`quorum`, `quorumTheory`) |
-| `gdp-wired/machine` | The runtimes: the interpreter, generated JavaScript, `search` |
+| `gdp-wired/machine` | The runtimes: the interpreter, generated JavaScript, `search`, `searchAsync` |
 | `gdp-wired/extract`, `gdp-wired/effect`, `gdp-wired/xstate` | Rules read from TypeScript, Effect services and XState machines (need `typescript`; Effect needs `effect`) |
 | `gdp-wired/trace` | Offline JSONL trace conformance against a rule or chart (`conformTrace`, `gdp-wired conform`) |
 | `gdp-wired/tla` | Zero-dep TLA+ emission (`toTla`) and optional untrusted Everystate (`checkWithEverystate`, `falsify*`, `conform*`, `replayEverystateTrace`) and TLA-ts (`checkWithTlaTs`, `replayTlaTsTrace`) integration |
@@ -466,7 +490,7 @@ The npm package is the library. Its entry points:
 | `gdp-wired/kernel`, `gdp-wired/prove`, `gdp-wired/check`, `gdp-wired/solver` | The kernel, the prover, the derivation checker and the solver |
 | `gdp-wired/interchange` | Certificates as JSON; `npx -p gdp-wired gdp-wired-check cert.json` checks one with the kernel alone |
 
-Everything else here (examples, comparisons, the Lean twin, the GPU searches) runs from a clone with
+The examples, comparisons, Lean twin and standalone GPU benchmarks run from a clone with
 [Bun](https://bun.sh); Lean 4.37.1 for `lean/` and `lean-kernel/`, and a WebGPU runtime for the GPU parts.
 
 ```sh

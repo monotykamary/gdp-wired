@@ -1,6 +1,6 @@
 {
   "name": "gdp-wired-cli",
-  "version": "0.73.0",
+  "version": "0.74.0",
   "description": "Companion CLI for gdp-wired (the automatic, kernel-checked prover for stateful rules in TypeScript & Rust): runs `npx gdp-wired-cli check <file|dir>` to extract and prove laws across 11 languages",
   "license": "MIT",
   "author": "Tom X Nguyen",
@@ -23,7 +23,7 @@
     "node": ">=20"
   },
   "dependencies": {
-    "gdp-wired": "0.73.0",
+    "gdp-wired": "0.74.0",
     "typescript": "^5.9.0"
   }
 }

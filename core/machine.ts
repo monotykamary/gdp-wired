@@ -1478,6 +1478,40 @@ function renameKey(lin: Lin, from: string, to: Lin | undefined): Lin {
 
 // --- real counterexamples ----------------------------------------------------------------------------------------------
 
+function searchBounds(m: Machine) {
+  const tops = new Map<string, number>()
+  const conj = (c: C | undefined): C[] => (c === undefined ? [] : c.op === 'and' ? c.xs.flatMap(conj) : [c])
+  for (const c of [...conj(m.pre), ...conj(m.assume)]) if ((c.op === '<' || c.op === '<=') && c.a.op === 'var' && c.b.op === 'const') {
+    const top = c.op === '<' ? c.b.value - 1 : c.b.value
+    if (top >= 0 && top <= 15) tops.set(c.a.name, Math.min(top, tops.get(c.a.name) ?? top))
+  }
+  return tops
+}
+
+export type SearchOptions = {depth?: number, bound?: number, backend?: 'auto' | 'cpu'}
+export type SearchResult = {backend: 'gpu' | 'cpu', run: ReturnType<typeof search>, fallbackReason?: string}
+
+/** Bounded counterexample search. GPU hits are replayed and a miss is never a proof. */
+export async function searchAsync(m: Machine, law: Law, options: SearchOptions = {}): Promise<SearchResult> {
+  const {depth = 3, bound = 2, backend = 'auto'} = options
+  if (!Number.isSafeInteger(depth) || depth < 0 || !Number.isSafeInteger(bound) || bound < 0) {
+    throw new RangeError('depth and bound must be nonnegative safe integers')
+  }
+  let fallbackReason: string | undefined
+  if (backend !== 'cpu') {
+    try {
+      const tops = searchBounds(m)
+      const bounds = new Set([...m.params, ...m.inputs].map(name => tops.get(name) ?? bound))
+      if (bounds.size > 1) throw new Error('mixed variable bounds')
+      const {gpuSearch} = await import('./gpu-search.ts')
+      return {backend: 'gpu', run: await gpuSearch(m, law, {depth, bound: [...bounds][0] ?? bound})}
+    } catch (error) {
+      fallbackReason = error instanceof Error ? error.message : String(error)
+    }
+  }
+  return {backend: 'cpu', run: search(m, law, depth, bound), ...(fallbackReason ? {fallbackReason} : {})}
+}
+
 // Every sequence of up to `depth` requests, with params and inputs within 0..bound, from the start: the first that breaks
 // the law, checked with the interpreter. A variable `pre` or `assume` bounds by a constant of at most 15 (a choice, a
 // yes/no, a small upTo) takes every value it may instead. A law that fails here is false; one that only fails `prove` may
@@ -1487,12 +1521,7 @@ export function search(m: Machine, law: Law, depth = 3, bound = 2): {params: Env
   finiteLawBound(law) // Preserve validation of explicit finite-domain metadata.
   const condition: C = law.forall ? {op: 'all', key: law.forall, keys: law.keys, c: law.holds, finite: law.finite} : law.holds
   const holds = (params: Env, st: State) => evalC(condition, params, st, m)
-  const tops = new Map<string, number>()
-  const conj = (c: C | undefined): C[] => (c === undefined ? [] : c.op === 'and' ? c.xs.flatMap(conj) : [c])
-  for (const c of [...conj(m.pre), ...conj(m.assume)]) if ((c.op === '<' || c.op === '<=') && c.a.op === 'var' && c.b.op === 'const') {
-    const top = c.op === '<' ? c.b.value - 1 : c.b.value
-    if (top >= 0 && top <= 15) tops.set(c.a.name, Math.min(top, tops.get(c.a.name) ?? top))
-  }
+  const tops = searchBounds(m)
   const tuples = (names: string[]): Env[] => names.reduce<Env[]>((acc, name) => acc.flatMap(t => Array.from({length: (tops.get(name) ?? bound) + 1}, (_, i) => ({...t, [name]: i}))), [{}])
   const assumed = (env: Env, st: State) => m.assume === undefined || evalC(m.assume, env, st, m)
   const meetsPre = (params: Env) => m.pre === undefined || evalC(m.pre, params, {scalars: {}, maps: {}}, m)

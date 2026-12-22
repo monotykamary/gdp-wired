@@ -61,10 +61,10 @@ test('standalone mode ships through the existing extract public subpath', async 
   if (built) expect(existsSync(`${root}dist/core/extract-standalone.js`)).toBe(true)
 })
 
-test('CI package posture: no library runtime dependencies or install hooks; provenance stays enabled', () => {
+test('CI package posture: no required library runtime dependencies or install hooks; provenance stays enabled', () => {
   const manifest = JSON.parse(readFileSync(`${root}package.json`, 'utf8')) as {dependencies?: object, optionalDependencies?: object, scripts: Record<string, string>}
   expect(Object.keys(manifest.dependencies ?? {})).toEqual([])
-  expect(Object.keys(manifest.optionalDependencies ?? {})).toEqual([])
+  expect(Object.keys(manifest.optionalDependencies ?? {})).toEqual(['webgpu'])
   for (const hook of ['preinstall', 'install', 'postinstall', 'prepare']) expect(manifest.scripts[hook]).toBeUndefined()
   const publish = readFileSync(`${root}.github/workflows/publish.yml`, 'utf8')
   expect(publish).toContain('id-token: write')
@@ -291,6 +291,8 @@ test('the packed tarball holds every export, the bin and every runtime asset the
   const missing = (want: string[]) => want.filter(f => !files.has(f))
   expect(missing(Object.values(pkg.exports).filter(e => typeof e === 'object').flatMap(e => [e.default, e.types].map(p => p.replace(/^\.\//, ''))))).toEqual([])
   expect(missing(Object.values(pkg.bin ?? {}))).toEqual([])
+  expect(missing(['dist/core/gpu-search.js', 'dist/vendor/handwired/LICENSE',
+    'dist/vendor/handwired/src/json-search/gpu/host.js', 'dist/research/hw/compile.js'])).toEqual([])
   expect(missing(['dist/core/agent-consult.js','dist/core/agent-consult.d.ts',
     'dist/core/agent-consult/cli.js','dist/core/agent-consult/worker.js',
     'dist/core/agent-consult/session.js','dist/core/agent-consult/protocol.js',

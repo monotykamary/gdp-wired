@@ -8,6 +8,7 @@ const root = join(import.meta.dir, '..'), dist = join(root, 'dist')
 rmSync(dist, {recursive: true, force: true})
 const tsc = Bun.spawnSync(['bunx', 'tsc', '-p', 'tsconfig.build.json'], {cwd: root, stdout: 'inherit', stderr: 'inherit'})
 if (tsc.exitCode !== 0) process.exit(tsc.exitCode ?? 1)
+copyFileSync(join(root, 'vendor/handwired/LICENSE'), join(dist, 'vendor/handwired/LICENSE'))
 for (const f of readdirSync(dist, {recursive: true, encoding: 'utf8'}).filter(f => f.endsWith('.d.ts'))) {
   const path = join(dist, f), text = readFileSync(path, 'utf8')
   writeFileSync(path, text.replace(/(from '\.{1,2}\/[^']+)\.ts'/g, "$1.js'"))

@@ -24,7 +24,7 @@ npm install --no-audit --no-fund --silent "$tarball" "typescript@$(node -p "requ
 cat > smoke.mjs <<'JS'
 import {decimal, everyKey, fn, forall, machineAssumptions, min, minimizeRun, nat, proveRule, recur, rule, variant, when} from 'gdp-wired'
 import {conformTrace} from 'gdp-wired/trace'
-import {interpret} from 'gdp-wired/machine'
+import {interpret, searchAsync} from 'gdp-wired/machine'
 import {minimizeRunDetailed} from 'gdp-wired/minimize'
 import {emitFactObligation, leanProject, toLean} from 'gdp-wired/lean'
 import {specSha256, verifyFactProof} from 'gdp-wired/lean-handoff'
@@ -44,6 +44,9 @@ const boundedLaw = budget.law('spend stays within b + m', ({s, b, m}) => s.atMos
 const v = proveRule(budget, [boundedLaw])
 if (!v.proven || !v.checked) throw new Error(`not proven: ${JSON.stringify(v)}`)
 const uncapped = budget.step(({c, s, b}) => ({s: when(s.lt(b), s.plus(c), s)}))
+const probe = await searchAsync(uncapped.machine, boundedLaw)
+if (probe.run?.trace.length !== 1 || (probe.backend === 'cpu' && !probe.fallbackReason)) throw new Error(JSON.stringify(probe))
+console.log('counterexample search', probe.backend, probe.fallbackReason ?? '')
 const minRun = minimizeRun(uncapped, boundedLaw, {params: {b: 1, m: 0}, trace: [{c: 0}, {c: 0}, {c: 2}, {c: 0}]})
 const minDet = minimizeRunDetailed(uncapped, boundedLaw, [{c: 0}, {c: 2}], {params: {b: 1, m: 0}})
 if (minRun.trace.length !== 1 || !minDet.minimal || minDet.to !== 1) throw new Error(`minimizeRun: unexpected result ${JSON.stringify({minRun, minDet})}`)
