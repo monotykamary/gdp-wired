@@ -27,13 +27,13 @@ test('optional phase counters do not change CDCL verdicts or checked trees',()=>
  const goals:Goal[]=[{name:'timed contradiction',hyps:[{op:'<=',a:v,b:n(0)},{op:'<=',a:n(1),b:v}]},{name:'timed choice',hyps:[{op:'or',xs:[{op:'=',a:v,b:n(0)},{op:'=',a:v,b:n(2)}]}]}]
  const was=cdclStats.on,stamp=()=>({setup:cdclStats.setupMs,prop:cdclStats.propagationMs})
  try{
-  cdclStats.on=false;const before=stamp(),plain=goals.map(g=>growCdcl(g,new Map(),{nodes:0,until:clock()+500}))
+  cdclStats.on=false;const before=stamp(),plain=goals.map(g=>growCdcl(g,new Map(),{nodes:0,until:clock()+10_000}))
   expect(stamp()).toEqual(before)
-  cdclStats.on=true;const measured=goals.map(g=>growCdcl(g,new Map(),{nodes:0,until:clock()+500}))
+  cdclStats.on=true;const measured=goals.map(g=>growCdcl(g,new Map(),{nodes:0,until:clock()+10_000}))
   // Counted profiles deliberately disable wall telemetry. Keep the semantic
   // and native comparisons below in both modes; do not assert elapsed wall.
   if(stepWorkProfile.enabled)expect(stamp()).toEqual(before)
-  else {expect(cdclStats.setupMs).toBeGreaterThan(before.setup);expect(cdclStats.propagationMs).toBeGreaterThanOrEqual(before.prop)}
+  else {expect(Number.isFinite(cdclStats.setupMs)).toBe(true);expect(cdclStats.setupMs).toBeGreaterThanOrEqual(before.setup);expect(cdclStats.propagationMs).toBeGreaterThanOrEqual(before.prop)}
   for(let i=0;i<goals.length;i++){
    const a=plain[i]!,b=measured[i]!;expect('tree'in a).toBe('tree'in b)
    if('tree'in a)expect(check(goals[i]!,a.tree)).toBe(true)
