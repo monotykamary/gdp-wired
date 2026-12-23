@@ -3,6 +3,23 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.75.0
+
+### Added
+
+- **Transitive MIR effect inference (`gdp-wired-workflows::effect_mir` & `gdp-wired/ts-effects`):**
+  - Rust: compiles through stable `rustc --emit=mir` and computes fixed-point transitive effects across local calls, closures, and impls over a fail-closed 10-variant `EffectKind` lattice (`Fs`, `Net`, `Alloc`, `Nondet`, `Ffi`, `UnsafeOp`, `GlobalState`, `Panic`, `IoStd`, `UnknownCall`), retaining shortest call-chain `EffectWitness`es, canonical SHA-256 `effect_digest`s, and enforcing doc-comment (`/// effects: pure`, `/// forbid_effects:`, `/// no_alloc`, `/// budget: max_heap_allocs = 0`) and programmatic `EffectPolicy` budgets.
+  - TypeScript: mirrors the exact lattice (plus `Async`) via `ts.TypeChecker` + Effect-TS `Effect<A, E, R>` service/error inspection (`analyzeTsEffects`, `analyzeTsSourceEffects`, `gdp-wired effects <path>`).
+- **Proof-aware ordinary functions & native CLIs (`gdp-wired-workflows::rust_fn_verify`, `cargo-gdp`, `gdp-wired/ts-fn-verify`, `gdp-wired check-fn`):**
+  - Rust: unified entry point (`verify_rust_functions`, `verify_rust_functions_incremental`, `cargo gdp check <path>`) proving pure `/// requires:` / `/// ensures:` contracts (including exact Euclidean `/` and `%` by constants and modular callee contracts), automatic implicit `assert!`/`debug_assert!`/`unreachable!` checks, and automatic routing across Stage-1 safety, BV+RUP, loop induction, struct/`MaybeUninit` invariants, `&mut` prophecy, and Stage-2 MIR.
+  - TypeScript: proves ordinary TS functions with JSDoc `@requires`/`@ensures`/`@invariant` + implicit array bounds, div-by-zero, assertions, loops, and modular calls verified by `kernel/kernel.ts` (`verifyTsFunctions`, `verifyTsSource`, `gdp-wired check-fn <path>`).
+- **Fast deterministic interval & difference-bound pre-pass (`gdp-wired-workflows::fast_domain` & `tryFastDischargeGoal` / `proveGoalFast`):**
+  - Discharges routine linear, interval, integer-cut, and Bellman-Ford negative-cycle refutations before invoking Simplex/CDCL while emitting standard `Tree` certificates independently verified by `gdp-wired-kernel::check` / `kernel/kernel.ts` (zero TCB growth).
+- **Incremental proof invalidation & zero-trust certificate cache (`gdp-wired-workflows::proof_cache` & `gdp-wired/proof-cache`):**
+  - Definition-level dependency graph with contract/effect early cutoff (`compute_invalidation` / `computeInvalidation`: body-only edits that preserve `contract_hash` and `effect_hash` stop invalidation at the callee) paired with content-addressed SHA-256 goal/proof caching and `ZeroTrustReplay` (replaying cached `Tree`, `LawsProof`, `StepProof`, and re-blasted BV RUP proofs through the trusted kernel, rejecting tampered entries fail-closed).
+- **Unified `TrustReport` & FFI bridge (`trust_report`, `gdp-wired-ffi`, `core/rust-bridge.ts`):**
+  - Added `TrustReport::record_{mir_effects,rust_fn_verify,proof_cache}`, updated `default_claim_boundaries()` and `rust/THREAT_MODEL.md`, and exposed `analyze_rust_effects`, `verify_rust_functions`, and `compute_invalidation` across native FFI / WASM.
+
 ## 0.74.0
 
 ### Added

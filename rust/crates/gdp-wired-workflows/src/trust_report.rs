@@ -13,9 +13,12 @@
 //!   audit finding, or detected multi-rule conflict (`is_clean()` is `true` iff `unproved` is empty).
 
 use crate::conflicts::ConflictReport;
+use crate::effect_mir::MirEffectReport;
 use crate::emit_rs::{machine_digest, sha256_hex};
 use crate::inspect::AuditReport;
+use crate::proof_cache::{CacheMode, CacheStats};
 use crate::prophecy::{ProphecyReport, ProphecyStatus};
+use crate::rust_fn_verify::{ObligationStatus, UnifiedRustReport};
 use crate::shield::PolicyShield;
 use crate::trace::TraceConformanceReport;
 use crate::unsafe_bv::{BvSafetyReport, BvSiteStatus};
@@ -258,6 +261,50 @@ impl TrustReport {
                 non_goals: vec![
                     "Interior mutability (`Cell`/`RefCell`/`UnsafeCell`/`Mutex`/`Atomic*`), raw pointers, `unsafe` blocks, floats, signed integers, recursion, or loops without invariants (all refused fail-closed).".into(),
                     "Machine-word upper-bound overflow (pair with `prove_bv` or `unsafe_safety`).".into(),
+                ],
+            },
+            ClaimBoundary {
+                layer: "gdp-wired-workflows::effect_mir".into(),
+                trusted: true,
+                claim: "Statement-faithfulness boundary for stable `rustc --emit=mir` transitive effect inference (`Fs`, `Net`, `Alloc`, `Nondet`, `Ffi`, `UnsafeOp`, `GlobalState`, `Panic`, `IoStd`, `UnknownCall`) and doc-comment/policy budget enforcement.".into(),
+                assumptions: vec![
+                    "`rustc` MIR fidelity and curated pure `core`/`std` symbol classification; unrecognized symbols and indirect/`dyn Trait` calls fail closed as `UnknownCall`.".into(),
+                ],
+                non_goals: vec![
+                    "Dynamic foreign-library behavior beyond `Ffi` tagging or OS-level sandboxing.".into(),
+                ],
+            },
+            ClaimBoundary {
+                layer: "gdp-wired-workflows::rust_fn_verify".into(),
+                trusted: true,
+                claim: "Statement-faithfulness boundary for unified ordinary Rust function verification (`PureContract`, `ImplicitAssert`, and multi-tier routing to Stage-1, BV+RUP, loops, structs, prophecy, and Stage-2 MIR); every `Proven` obligation is strictly verified by `gdp-wired-kernel`.".into(),
+                assumptions: vec![
+                    "Closed-world AST/MIR lowering for supported pure/unsafe subsets; unsupported constructs fail closed into refusals.".into(),
+                ],
+                non_goals: vec![
+                    "Unbounded recursion, arbitrary closures, or unmodeled external crate bodies (refused fail-closed).".into(),
+                ],
+            },
+            ClaimBoundary {
+                layer: "gdp-wired-workflows::fast_domain".into(),
+                trusted: false,
+                claim: "Untrusted deterministic interval and difference-bound pre-pass: zero soundness impact because every discharged refutation emits a `Tree` independently verified by `gdp-wired-kernel::check`.".into(),
+                assumptions: vec![
+                    "No soundness assumptions; a bug can only return `NotDischarged` or a tree rejected by `gdp-wired-kernel`.".into(),
+                ],
+                non_goals: vec![
+                    "Complete linear/integer decision procedure (falls back to Simplex/CDCL/BV).".into(),
+                ],
+            },
+            ClaimBoundary {
+                layer: "gdp-wired-workflows::proof_cache".into(),
+                trusted: false,
+                claim: "Untrusted incremental proof invalidation and content-addressed certificate store: in `ZeroTrustReplay` mode, every cached certificate is independently re-verified by `gdp-wired-kernel` (`check`, `check_laws`, `check_step_laws`, `rup::check_rup`), rejecting tampered or stale entries fail-closed.".into(),
+                assumptions: vec![
+                    "In `ZeroTrustReplay` mode: zero soundness assumptions on cache contents. In `FastSkip` mode: cache hits are recorded honestly as `checked == false` (not kernel-replayed).".into(),
+                ],
+                non_goals: vec![
+                    "Treating un-replayed `FastSkip` cache hits as kernel-checked CI proofs.".into(),
                 ],
             },
             ClaimBoundary {
@@ -1042,6 +1089,167 @@ impl TrustReport {
                     report.machine_checked,
                     report.owicki_gries_conflict_free,
                     report.owicki_gries_checked,
+                ),
+                None,
+            ));
+        }
+        self
+    }
+
+    /// Record a MIR transitive effect inference report from [`crate::effect_mir::analyze_rust_effects`].
+    pub fn record_mir_effects(&mut self, report: &MirEffectReport) -> &mut Self {
+        for (i, assumption) in report.assumptions.iter().enumerate() {
+            self.record_trusted(
+                format!("effect_mir:assumption[{i}]"),
+                "tcb:effect_mir_assumption",
+                assumption.clone(),
+            );
+        }
+        for (i, err) in report.compile_errors.iter().enumerate() {
+            self.unproved.push(TrustEntry::new(
+                format!("effect_mir:compile_error[{i}]"),
+                "effect_mir:compile_error",
+                err.clone(),
+                None,
+            ));
+        }
+        for (name, summary) in &report.functions {
+            let eff_list: Vec<&str> = summary
+                .transitive_effects
+                .iter()
+                .map(|e| e.as_str())
+                .collect();
+            let detail = if eff_list.is_empty() {
+                format!("function `{name}` inferred strictly pure (0 effects)")
+            } else {
+                format!(
+                    "function `{name}` transitive effects: [{}] (no_alloc={}, deterministic={})",
+                    eff_list.join(", "),
+                    summary.is_no_alloc,
+                    summary.is_deterministic
+                )
+            };
+            let has_violation = report.violations.iter().any(|v| v.function == *name);
+            if !has_violation && report.compile_errors.is_empty() {
+                self.proved.push(TrustEntry::new(
+                    format!("effect_mir:{name}"),
+                    "mir:effects",
+                    detail,
+                    Some(summary.effect_digest.clone()),
+                ));
+            }
+        }
+        for (i, v) in report.violations.iter().enumerate() {
+            self.unproved.push(TrustEntry::new(
+                format!("effect_mir:violation[{i}]:{}", v.function),
+                "effect_mir:violation",
+                v.message.clone(),
+                None,
+            ));
+        }
+        self
+    }
+
+    /// Record a unified ordinary-function verification report from [`crate::rust_fn_verify::verify_rust_functions`].
+    pub fn record_rust_fn_verify(&mut self, report: &UnifiedRustReport) -> &mut Self {
+        for (i, assumption) in report.assumptions.iter().enumerate() {
+            self.record_trusted(
+                format!("rust_fn_verify:assumption[{i}]"),
+                "tcb:rust_fn_verify_assumption",
+                assumption.clone(),
+            );
+        }
+        for ob in &report.obligations {
+            let detail = format!("{} ({:?}): {}", ob.function, ob.tier, ob.description);
+            match ob.status {
+                ObligationStatus::Proven if ob.checked => {
+                    self.proved.push(TrustEntry::new(
+                        ob.id.clone(),
+                        "kernel:rust_fn_verify",
+                        detail,
+                        None,
+                    ));
+                }
+                ObligationStatus::Proven => {
+                    self.unproved.push(TrustEntry::new(
+                        ob.id.clone(),
+                        "rust_fn_verify:unchecked",
+                        format!("obligation marked Proven without kernel check: {detail}"),
+                        None,
+                    ));
+                }
+                ObligationStatus::Broken => {
+                    self.unproved.push(TrustEntry::new(
+                        ob.id.clone(),
+                        "rust_fn_verify:broken",
+                        detail,
+                        None,
+                    ));
+                }
+                ObligationStatus::Unproven => {
+                    self.unproved.push(TrustEntry::new(
+                        ob.id.clone(),
+                        "rust_fn_verify:unproven",
+                        detail,
+                        None,
+                    ));
+                }
+                ObligationStatus::Refused => {
+                    self.unproved.push(TrustEntry::new(
+                        ob.id.clone(),
+                        "rust_fn_verify:refused",
+                        detail,
+                        None,
+                    ));
+                }
+            }
+        }
+        for (i, refusal) in report.refusals.iter().enumerate() {
+            self.unproved.push(TrustEntry::new(
+                format!("rust_fn_verify:refusal[{i}]"),
+                "rust_fn_verify:refused",
+                refusal.clone(),
+                None,
+            ));
+        }
+        self
+    }
+
+    /// Record incremental proof-cache telemetry and flag any tampered replay detections.
+    pub fn record_proof_cache(&mut self, stats: &CacheStats, mode: CacheMode) -> &mut Self {
+        let detail = format!(
+            "mode={mode:?}, hits={}, misses={}, replay_verified={}, cutoffs={}, fast_domain={}",
+            stats.hits,
+            stats.misses,
+            stats.replay_verified,
+            stats.cutoffs,
+            stats.fast_domain_discharges,
+        );
+        match mode {
+            CacheMode::ZeroTrustReplay => {
+                self.runtime_checked.push(TrustEntry::new(
+                    "proof_cache",
+                    "cache:zero_trust_replay",
+                    detail,
+                    None,
+                ));
+            }
+            CacheMode::FastSkip => {
+                self.tested_only.push(TrustEntry::new(
+                    "proof_cache",
+                    "cache:fast_skip",
+                    format!("{detail} (not kernel-replayed on hits)"),
+                    None,
+                ));
+            }
+        }
+        if stats.replay_rejected_tampered > 0 {
+            self.unproved.push(TrustEntry::new(
+                "proof_cache:tampered",
+                "cache:tampered_entry_rejected",
+                format!(
+                    "{} cached proof entry/entries failed kernel replay and were rejected",
+                    stats.replay_rejected_tampered
                 ),
                 None,
             ));

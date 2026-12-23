@@ -222,7 +222,45 @@ Every layer below compiles down to `gdp-wired-kernel` (`check`, `check_laws`, `c
   allocations), non-POD/unknown `transmute`, inline `asm!`, `extern` FFI, `union`, mutable `static`, and `Relaxed`
   weak-memory atomics remain explicitly refused. Pair with Miri, Kani, or Verus past this boundary; all verdicts
   aggregate into `TrustReport` (`record_safety`, `record_bv_safety`, `record_loop_safety`, `record_unsafe_struct`,
-  `record_mir_safety`, `record_concurrent_protocol`).
+  `record_mir_safety`, `record_concurrent_protocol`, `record_mir_effects`, `record_rust_fn_verify`,
+  `record_proof_cache`).
+
+---
+
+## Proof-Aware Ordinary Functions, MIR Effect Inference, Fast Pre-Pass & Incremental Proof Cache
+
+To verify ordinary Rust (and TypeScript) code with minimal annotations, `gdp-wired` integrates four cohesive layers
+with **zero changes to `gdp-wired-kernel`**:
+
+- **Transitive MIR Effect Inference (`effect_mir` / TS `core/ts-effects.ts`):**
+  Compiles Rust via stable `rustc --emit=mir` and computes fixed-point transitive effects across local calls,
+  closures, and impls over a 10-variant lattice (`Fs`, `Net`, `Alloc`, `Nondet`, `Ffi`, `UnsafeOp`, `GlobalState`,
+  `Panic`, `IoStd`, and fail-closed `UnknownCall`), retaining shortest call-chain witnesses (`EffectWitness`) and
+  canonical `effect_digest`s. Supports doc-comment policies (`/// effects: pure`, `/// forbid_effects: ...`,
+  `/// no_alloc`, `/// budget: max_heap_allocs = 0`) and programmatic `EffectPolicy`. TypeScript mirrors the exact
+  lattice via `ts.TypeChecker` + Effect-TS `Effect<A, E, R>` service/error inspection (`gdp-wired/ts-effects`,
+  `gdp-wired effects <path>`).
+- **Proof-Aware Ordinary Functions (`rust_fn_verify` + `cargo gdp` / TS `core/ts-fn-verify.ts`):**
+  Single entry point (`verify_rust_functions`, `cargo gdp check <path>`) verifying ordinary Rust functions without
+  rewriting them into `gdp_rule!`: proves pure `/// requires:` / `/// ensures:` contracts (including exact Euclidean
+  `/` and `%` by constants and modular callee contracts), automatic implicit `assert!`/`debug_assert!`/`unreachable!`
+  obligations, and routes seamlessly to Stage-1 safety, BV+RUP, loop induction, struct/unwind invariants, `&mut`
+  prophecy, and Stage-2 MIR. TypeScript mirrors this via JSDoc `@requires`/`@ensures`/`@invariant` + implicit array
+  bounds, div-by-zero, and assertions (`gdp-wired/ts-fn-verify`, `gdp-wired check-fn <path>`).
+- **Fast Deterministic Pre-Pass (`fast_domain` / TS `tryFastDischargeGoal`):**
+  Runs a deterministic interval + difference-bound (Bellman-Ford negative cycle + integer `Step::Cut`) pre-pass before
+  invoking Simplex/CDCL. Every discharged goal constructs a standard `Tree` independently verified by
+  `gdp-wired-kernel::check` (or `kernel/kernel.ts`'s `check`), adding zero TCB surface.
+- **Incremental Proof Invalidation & Zero-Trust Cache (`proof_cache` / TS `core/proof-cache.ts`):**
+  Combines definition-level contract/effect early cutoff (`compute_invalidation`: body-only edits that preserve
+  `contract_hash` and `effect_hash` stop invalidation at the callee) with content-addressed canonical goal/proof
+  caching (`ProofCache`, atomic disk persistence, schema/engine-version salt). In `ZeroTrustReplay` mode, every
+  cache hit is replayed through `gdp-wired-kernel` (`check`, `check_laws`, `check_step_laws`, `rup::check_rup`),
+  rejecting any tampered entry fail-closed. Run end-to-end with:
+
+```sh
+cargo run --manifest-path rust/Cargo.toml --bin cargo-gdp -- check src/ --effects --cache .gdp-cache.json --zero-trust-cache --trust-report
+```
 
 ---
 

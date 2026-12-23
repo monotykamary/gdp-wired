@@ -281,6 +281,24 @@ test('TypeScript workflow subpaths (synth, shield, evolve, contracts, tables, ke
   }
 })
 
+test('ordinary-function verification, transitive TS effects, and incremental proof cache subpaths are exported and built', async () => {
+  const expected: [string, string[]][] = [
+    ['./ts-effects', ['analyzeTsEffects', 'analyzeTsSourceEffects', 'EFFECT_KINDS']],
+    ['./ts-fn-verify', ['verifyTsFunctions', 'verifyTsSource', 'tryFastDischargeGoal', 'proveGoalFast', 'extractTsFnMetadata']],
+    ['./proof-cache', ['ProofCache', 'computeInvalidation', 'verifyTsProject', 'loadProofCache', 'saveProofCache', 'hashGoal']],
+  ]
+  for (const [sub, fns] of expected) {
+    const e = pkg.exports[sub]!
+    expect(e).toBeDefined()
+    const src = e.default.replace(/^\.\/dist\//, '').replace(/\.js$/, '.ts')
+    expect(e.types).toBe(e.default.replace(/\.js$/, '.d.ts'))
+    expect(build.files).toContain(src)
+    const mod = await import(built ? `${pkg.name}/${sub.slice(2)}` : `${root}${src}`) as Record<string, unknown>
+    for (const fn of fns) expect(mod[fn]).toBeDefined()
+  }
+  expect(build.files).toContain('core/fn-cli.ts')
+})
+
 // The tarball as npm packs it (built first where dist/ isn't): every export's module and types, the bin, and every
 // file a front end runs beside its module, for every language (its reader, its harness, Solidity's replay contracts),
 // each one the code names too. (0.43.0's lacked sol/harness.py and Replay.sol: a .sol check waited forever.)

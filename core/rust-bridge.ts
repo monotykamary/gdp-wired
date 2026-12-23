@@ -414,6 +414,129 @@ export interface RustEmitResult {
   all_proven: boolean
 }
 
+export type RustEffectKind =
+  | 'Fs'
+  | 'Net'
+  | 'Alloc'
+  | 'Nondet'
+  | 'Ffi'
+  | 'UnsafeOp'
+  | 'GlobalState'
+  | 'Panic'
+  | 'IoStd'
+  | 'UnknownCall'
+
+export interface RustEffectPolicy {
+  allowed?: RustEffectKind[] | null
+  forbidden?: RustEffectKind[]
+  allow_panic?: boolean
+  require_no_alloc?: boolean
+  require_deterministic?: boolean
+  require_no_ffi?: boolean
+}
+
+export interface RustEffectWitness {
+  effect: RustEffectKind
+  callee: string
+  call_chain: string[]
+  block: string
+  reason: string
+}
+
+export interface RustFnEffectSummary {
+  name: string
+  direct_effects: RustEffectKind[]
+  transitive_effects: RustEffectKind[]
+  callees: string[]
+  witnesses: RustEffectWitness[]
+  declared_allowed: RustEffectKind[] | null
+  declared_forbidden: RustEffectKind[]
+  is_pure: boolean
+  is_no_alloc: boolean
+  is_deterministic: boolean
+  effect_digest: string
+}
+
+export interface RustEffectViolation {
+  function: string
+  effect: RustEffectKind
+  source: string
+  witness: RustEffectWitness | null
+  message: string
+}
+
+export interface RustMirEffectReport {
+  functions: Record<string, RustFnEffectSummary>
+  violations: RustEffectViolation[]
+  compile_errors: string[]
+  assumptions: string[]
+  all_clean: boolean
+}
+
+export interface RustFnVerifyOptions {
+  enable_pure_contracts?: boolean
+  enable_implicit_asserts?: boolean
+  enable_stage1_safety?: boolean
+  enable_bv_safety?: boolean
+  enable_loops?: boolean
+  enable_structs?: boolean
+  enable_prophecy?: boolean
+  enable_mir?: boolean
+  auto_mir_on_unsafe?: boolean
+  mir_check_overflow_asserts?: boolean
+}
+
+export interface RustUnifiedObligation {
+  id: string
+  function: string
+  tier: string
+  status: 'Proven' | 'Broken' | 'Unproven' | 'Refused'
+  description: string
+  checked: boolean
+  witness?: Record<string, number> | null
+}
+
+export interface RustFnVerificationSummary {
+  name: string
+  body_hash: string
+  contract_hash: string
+  callees: string[]
+  obligations: RustUnifiedObligation[]
+  all_proven: boolean
+}
+
+export interface RustUnifiedReport {
+  functions: Record<string, RustFnVerificationSummary>
+  obligations: RustUnifiedObligation[]
+  refusals: string[]
+  assumptions: string[]
+  total_proven: number
+  total_broken: number
+  total_unproven: number
+  total_refused: number
+  all_proven: boolean
+}
+
+export interface RustDefRecord {
+  def_id: string
+  body_hash: string
+  contract_hash: string
+  effect_hash: string
+  callees: string[]
+}
+
+export interface RustDepGraph {
+  defs: Record<string, RustDefRecord>
+}
+
+export interface RustInvalidationPlan {
+  dirty_defs: string[]
+  cutoff_defs: string[]
+  clean_defs: string[]
+  removed_defs: string[]
+  reasons: Record<string, string>
+}
+
 export interface RustBridge {
   readonly transport: 'native' | 'wasm'
   /** Execute a raw JSON RPC request string and return the raw JSON response string. */
@@ -443,6 +566,9 @@ export interface RustBridge {
   proveBv(name: string, claim: BvCond, opts?: {checkTraps?: boolean, budget?: number}): RustBvVerdict
   checkRustSafety(source: string): RustSafetyReport
   verifyProphecy(source: string): RustProphecyReport
+  analyzeRustEffects(source: string, policy?: RustEffectPolicy): RustMirEffectReport
+  verifyRustFunctions(source: string, options?: RustFnVerifyOptions): RustUnifiedReport
+  computeInvalidation(prev: RustDepGraph, next: RustDepGraph): RustInvalidationPlan
   emitRust(machine: Machine, opts?: RustEmitOptions): RustEmitResult
 }
 
@@ -978,6 +1104,26 @@ function createBridgeFromRaw(
       return call<RustProphecyReport>({op: 'verify_prophecy', source})
     },
 
+    analyzeRustEffects(source: string, policy?: RustEffectPolicy): RustMirEffectReport {
+      return call<RustMirEffectReport>({
+        op: 'analyze_rust_effects',
+        source,
+        ...(policy !== undefined ? {policy} : {}),
+      })
+    },
+
+    verifyRustFunctions(source: string, options?: RustFnVerifyOptions): RustUnifiedReport {
+      return call<RustUnifiedReport>({
+        op: 'verify_rust_functions',
+        source,
+        ...(options !== undefined ? {options} : {}),
+      })
+    },
+
+    computeInvalidation(prev: RustDepGraph, next: RustDepGraph): RustInvalidationPlan {
+      return call<RustInvalidationPlan>({op: 'compute_invalidation', prev, next})
+    },
+
     emitRust(machine: Machine, opts?: RustEmitOptions): RustEmitResult {
       return call<RustEmitResult>({
         op: 'emit_rust',
@@ -1249,5 +1395,11 @@ export const rustProveBv = (name: string, claim: BvCond, opts?: {checkTraps?: bo
   getDefaultBridge().proveBv(name, claim, opts)
 export const rustCheckRustSafety = (source: string): RustSafetyReport => getDefaultBridge().checkRustSafety(source)
 export const rustVerifyProphecy = (source: string): RustProphecyReport => getDefaultBridge().verifyProphecy(source)
+export const rustAnalyzeEffects = (source: string, policy?: RustEffectPolicy): RustMirEffectReport =>
+  getDefaultBridge().analyzeRustEffects(source, policy)
+export const rustVerifyFunctions = (source: string, options?: RustFnVerifyOptions): RustUnifiedReport =>
+  getDefaultBridge().verifyRustFunctions(source, options)
+export const rustComputeInvalidation = (prev: RustDepGraph, next: RustDepGraph): RustInvalidationPlan =>
+  getDefaultBridge().computeInvalidation(prev, next)
 export const rustEmitRust = (machine: Machine, opts?: RustEmitOptions): RustEmitResult =>
   getDefaultBridge().emitRust(machine, opts)

@@ -10,7 +10,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "gdp-wired"
-version = "0.74.0"
+version = "0.75.0"
 dependencies = [
  "gdp-wired-discover",
  "gdp-wired-gdp",
@@ -27,7 +27,7 @@ dependencies = [
 
 [[package]]
 name = "gdp-wired-discover"
-version = "0.74.0"
+version = "0.75.0"
 dependencies = [
  "gdp-wired-ir",
  "gdp-wired-kernel",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "gdp-wired-ffi"
-version = "0.74.0"
+version = "0.75.0"
 dependencies = [
  "gdp-wired-discover",
  "gdp-wired-interchange",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "gdp-wired-gdp"
-version = "0.74.0"
+version = "0.75.0"
 dependencies = [
  "gdp-wired-discover",
  "gdp-wired-ir",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "gdp-wired-interchange"
-version = "0.74.0"
+version = "0.75.0"
 dependencies = [
  "gdp-wired-ir",
  "gdp-wired-kernel",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "gdp-wired-ir"
-version = "0.74.0"
+version = "0.75.0"
 dependencies = [
  "indexmap",
  "serde",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "gdp-wired-kernel"
-version = "0.74.0"
+version = "0.75.0"
 dependencies = [
  "gdp-wired-ir",
  "indexmap",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "gdp-wired-macros"
-version = "0.74.0"
+version = "0.75.0"
 dependencies = [
  "gdp-wired-ir",
  "proc-macro2",
@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "gdp-wired-solver"
-version = "0.74.0"
+version = "0.75.0"
 dependencies = [
  "gdp-wired-ir",
  "gdp-wired-kernel",
@@ -122,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "gdp-wired-workflows"
-version = "0.74.0"
+version = "0.75.0"
 dependencies = [
  "gdp-wired-discover",
  "gdp-wired-gdp",

@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "cargo-gdp"
+path = "src/bin/cargo-gdp.rs"
+
 [dependencies]
 gdp-wired-ir.workspace = true
 gdp-wired-kernel.workspace = true

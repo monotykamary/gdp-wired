@@ -11,13 +11,17 @@ pub mod authz;
 pub mod chart;
 pub mod conflicts;
 pub mod contracts;
+pub mod effect_mir;
 pub mod emit_rs;
 pub mod evolve;
+pub mod fast_domain;
 pub mod fast_primitives;
 pub mod inspect;
 pub mod keyed_live;
+pub mod proof_cache;
 pub mod prophecy;
 pub mod quorum;
+pub mod rust_fn_verify;
 pub mod shield;
 pub mod synth;
 pub mod tables;
@@ -44,6 +48,11 @@ pub use conflicts::{
     SchemaConflict, SchemaConflictKind, check_conflicts,
 };
 pub use contracts::{Contract, ContractCertificate, prove_contract, prove_with_contracts};
+pub use effect_mir::{
+    EffectKind, EffectPolicy, EffectViolation, EffectWitness, FnEffectSummary, MirEffectReport,
+    analyze_mir_effects, analyze_rust_effects, analyze_rust_effects_with_policy,
+    effect_mir_assumptions,
+};
 pub use emit_rs::{
     EmitRsOptions, EmitRsResult, GDP_WIRED_VERSION, emit_rust, machine_digest, sha256_hex,
 };
@@ -67,6 +76,12 @@ pub use quorum::{
     QuorumSpec, QuorumTheory, bft_quorum_theory, pigeonhole_goal, quorum_pigeonhole_laws,
     quorum_theory,
 };
+pub use rust_fn_verify::{
+    ExtractedFnMeta, FnVerificationSummary, IncrementalRustReport, ObligationStatus,
+    ObligationTier, RustFnVerifyOptions, UnifiedObligation, UnifiedRustReport,
+    extract_rust_fn_metadata, rust_fn_verify_assumptions, verify_rust_file, verify_rust_files,
+    verify_rust_functions, verify_rust_functions_incremental, verify_rust_functions_with_options,
+};
 pub use shield::{
     PolicyShield, RedTeamAttack, RedTeamReport, ShieldDenied, ShieldError, ShieldInitError,
     ShieldSnapshot, TraceEntry, red_team,
@@ -82,10 +97,19 @@ pub use tables::{
 pub use trace::{
     TraceConformanceReport, TraceFailure, TraceFailureKind, conform_trace, format_trace_report,
 };
+pub use fast_domain::{
+    FastDischargeKind, FastDomainResult, prove_qf_goal_fast, try_fast_discharge_goal,
+};
 pub use fast_primitives::{
     FastRingBuffer, PowerOfTwoRingBuffer, VerifiedSlab, VerifiedSmallVec,
     power_of_two_mask_bv_claim, slab_machine, small_vec_machine, verify_power_of_two_mask_bv,
     verify_slab_machine, verify_small_vec_machine,
+};
+pub use proof_cache::{
+    CacheMode, CacheStats, CachedBvOutcome, CachedGoalOutcome, CachedKind, CachedObligation,
+    CachedVerdictOutcome, DefRecord, DepGraph, InvalidationPlan, PROOF_CACHE_SCHEMA_VERSION,
+    ProofCache, compute_invalidation, hash_bv_claim, hash_goal, hash_machine_laws,
+    hash_machine_step_laws, hash_str,
 };
 pub use trust_report::*;
 pub use unsafe_bv::{

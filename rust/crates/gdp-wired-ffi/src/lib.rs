@@ -27,12 +27,14 @@ use gdp_wired_solver::{
 };
 use gdp_wired_workflows::{
     AuditReport, BoundDirection, BoundsReport, BvSafetyReport, CheckConflictsOptions,
-    ConflictReport, DiffOptions, DiffRulesResult, EmitRsOptions, EmitRsResult, LoopSafetyReport,
-    MachineEntry, MigrationOptions, MigrationResult, MirSafetyReport, ProphecyReport, SafetyReport,
-    SynthesizeGuardOptions, UnsafeStructReport, audit_rule, bounds_of, check_conflicts,
+    ConflictReport, DepGraph, DiffOptions, DiffRulesResult, EffectPolicy, EmitRsOptions,
+    EmitRsResult, InvalidationPlan, LoopSafetyReport, MachineEntry, MigrationOptions,
+    MigrationResult, MirEffectReport, MirSafetyReport, ProphecyReport, RustFnVerifyOptions,
+    SafetyReport, SynthesizeGuardOptions, UnifiedRustReport, UnsafeStructReport,
+    analyze_rust_effects_with_policy, audit_rule, bounds_of, check_conflicts,
     check_rust_bv_safety, check_rust_loop_safety, check_rust_mir_safety, check_rust_safety,
-    diff_rules, emit_rust, prove_migration, synthesize_guard, verify_prophecy_rust,
-    verify_unsafe_struct_rust,
+    compute_invalidation, diff_rules, emit_rust, prove_migration, synthesize_guard,
+    verify_prophecy_rust, verify_rust_functions_with_options, verify_unsafe_struct_rust,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -497,6 +499,23 @@ pub enum RpcRequest {
     #[serde(rename = "verify_prophecy")]
     VerifyProphecy { source: String },
 
+    #[serde(rename = "analyze_rust_effects")]
+    AnalyzeRustEffects {
+        source: String,
+        #[serde(default)]
+        policy: Option<EffectPolicy>,
+    },
+
+    #[serde(rename = "verify_rust_functions")]
+    VerifyRustFunctions {
+        source: String,
+        #[serde(default)]
+        options: Option<RustFnVerifyOptions>,
+    },
+
+    #[serde(rename = "compute_invalidation")]
+    ComputeInvalidation { prev: DepGraph, next: DepGraph },
+
     #[serde(rename = "emit_rust")]
     EmitRust {
         machine: Machine,
@@ -817,6 +836,10 @@ pub fn dispatch_request(req: RpcRequest) -> RpcResponse {
                 "bitvector-rup",
                 "rust-unsafe-safety",
                 "prophecy-borrow-verification",
+                "mir-effect-inference",
+                "rust-fn-verify",
+                "fast-domain-prepass",
+                "incremental-proof-cache",
                 "emit-rust"
             ]
         })),
@@ -1238,6 +1261,23 @@ pub fn dispatch_request(req: RpcRequest) -> RpcResponse {
         RpcRequest::VerifyProphecy { source } => {
             let report: ProphecyReport = verify_prophecy_rust(&source);
             RpcResponse::ok(&report)
+        }
+
+        RpcRequest::AnalyzeRustEffects { source, policy } => {
+            let pol = policy.unwrap_or_default();
+            let report: MirEffectReport = analyze_rust_effects_with_policy(&source, &pol);
+            RpcResponse::ok(&report)
+        }
+
+        RpcRequest::VerifyRustFunctions { source, options } => {
+            let opts = options.unwrap_or_default();
+            let report: UnifiedRustReport = verify_rust_functions_with_options(&source, &opts);
+            RpcResponse::ok(&report)
+        }
+
+        RpcRequest::ComputeInvalidation { prev, next } => {
+            let plan: InvalidationPlan = compute_invalidation(&prev, &next);
+            RpcResponse::ok(&plan)
         }
 
         RpcRequest::EmitRust {
@@ -1754,5 +1794,56 @@ mod tests {
         let pval = prep.result.unwrap();
         assert_eq!(pval["all_proven"], true);
         assert_eq!(pval["functions"].as_array().unwrap().len(), 2);
+
+        // 11. Transitive MIR effect inference
+        let eff_src = r#"
+            /// effects: pure
+            pub fn pure_add(a: u64, b: u64) -> u64 {
+                a.saturating_add(b)
+            }
+        "#;
+        let erep = call_val(json!({
+            "op": "analyze_rust_effects",
+            "source": eff_src,
+        }));
+        assert!(erep.ok, "analyze_rust_effects failed: {:?}", erep.error);
+        assert_eq!(erep.result.unwrap()["all_clean"], true);
+
+        // 12. Unified ordinary Rust function verification
+        let fn_src = r#"
+            /// requires: lo <= hi
+            /// ensures: result >= lo && result <= hi
+            pub fn clamp(x: u64, lo: u64, hi: u64) -> u64 {
+                if x < lo { lo } else if x > hi { hi } else { x }
+            }
+        "#;
+        let frep = call_val(json!({
+            "op": "verify_rust_functions",
+            "source": fn_src,
+        }));
+        assert!(frep.ok, "verify_rust_functions failed: {:?}", frep.error);
+        assert_eq!(frep.result.unwrap()["all_proven"], true);
+
+        // 13. Incremental dependency early cutoff
+        let inv = call_val(json!({
+            "op": "compute_invalidation",
+            "prev": {
+                "defs": {
+                    "leaf": { "def_id": "leaf", "body_hash": "b1", "contract_hash": "c1", "effect_hash": "e1", "callees": [] },
+                    "caller": { "def_id": "caller", "body_hash": "cb1", "contract_hash": "cc1", "effect_hash": "ce1", "callees": ["leaf"] }
+                }
+            },
+            "next": {
+                "defs": {
+                    "leaf": { "def_id": "leaf", "body_hash": "b2", "contract_hash": "c1", "effect_hash": "e1", "callees": [] },
+                    "caller": { "def_id": "caller", "body_hash": "cb1", "contract_hash": "cc1", "effect_hash": "ce1", "callees": ["leaf"] }
+                }
+            }
+        }));
+        assert!(inv.ok, "compute_invalidation failed: {:?}", inv.error);
+        let iv = inv.result.unwrap();
+        assert_eq!(iv["dirty_defs"], json!(["leaf"]));
+        assert_eq!(iv["cutoff_defs"], json!(["leaf"]));
+        assert_eq!(iv["clean_defs"], json!(["caller"]));
     }
 }

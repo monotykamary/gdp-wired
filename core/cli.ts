@@ -1455,6 +1455,7 @@ async function conform(target: string, o: Opts): Promise<number> {
 export async function main(argv: string[]): Promise<number> {
   if (argv[0] === 'lift') return (await import('./lift-cli.ts')).liftMain(argv.slice(1))
   if (argv[0] === 'emit') return (await import('./emit-cli.ts')).emitMain(argv.slice(1))
+  if (argv[0] === 'check-fn' || argv[0] === 'effects') return (await import('./fn-cli.ts')).fnCliMain(argv[0], argv.slice(1))
   const {cmd, targets, o: given} = args(argv)
   const o: Opts = {ms: 10_000, propose: true, ...given}
   if (cmd === 'conform' && targets.length === 1) return conform(targets[0]!, o)
