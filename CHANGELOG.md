@@ -3,6 +3,11 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.75.1
+
+- Native and WASM builds now use Cargo directly. Cross-builds use cargo-portable 0.11.0 and retain all six ABI audits. Local builds no longer require Prism Forge.
+- Test portable builds on Rust 1.101.0 and separate audited artifacts from unaudited cache entries.
+
 ## 0.75.0
 
 ### Added

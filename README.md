@@ -102,8 +102,7 @@ If a model is intentionally used at runtime, `fun(...).run()` interprets support
 arithmetic terms, library `divBy`/`modBy` helpers, and source-free `recur` equations work with the default interpreter.
 
 For native builds from the [source repository](https://github.com/monotykamary/gdp-wired), run
-`bun scripts/build-rust-core.ts`. On Linux x86-64 outside CI it prefers Forge v0.2.3 when installed.
-Use `GDP_RUST_BUILDER=cargo` to select Cargo. The npm packages require neither compiler for ordinary
+`bun scripts/build-rust-core.ts` with Cargo. The npm packages require no compiler for ordinary
 TypeScript use. See the [Rust build guide](https://github.com/monotykamary/gdp-wired/blob/main/docs/RUST.md).
 
 ## Check existing TypeScript in CI (without a separate model)

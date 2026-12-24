@@ -60,22 +60,18 @@ sudo ln -sf /opt/kotlinc/bin/kotlinc /usr/local/bin/kotlinc
 sudo mkdir -p /opt/swift && sudo chown "$(id -un)" /opt/swift
 get "https://download.swift.org/swift-6.3.3-release/ubuntu2404/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE-ubuntu24.04.tar.gz" /tmp/swift.tgz && tar xzf /tmp/swift.tgz -C /opt/swift --strip-components=1 && rm /tmp/swift.tgz
 /opt/swift/usr/bin/swift --version 2>&1 | head -1
-# Rust, minimal stable, for every user: the toolchain's own cargo, rustc and rustdoc linked into /usr/local/bin (rustup's
+# Rust 1.101.0, minimal, for every user: the toolchain's own cargo, rustc and rustdoc linked into /usr/local/bin (rustup's
 # proxies answered as rustup outside the installing user's home); rust-setup.sh then finds cargo
 sudo mkdir -p /opt/rustup /opt/cargo && sudo chown "$(id -un)" /opt/rustup /opt/cargo
-curl -sSf https://sh.rustup.rs | RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable
-for b in cargo rustc rustdoc; do sudo ln -sf "$(ls -d /opt/rustup/toolchains/stable-*/bin)/$b" /usr/local/bin/$b; done
+curl -sSf https://sh.rustup.rs | RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo sh -s -- -y --no-modify-path --profile minimal --default-toolchain 1.101.0
+for b in cargo rustc rustdoc; do sudo ln -sf "$(ls -d /opt/rustup/toolchains/1.101.0-*/bin)/$b" /usr/local/bin/$b; done
 # (~/.cargo and ~/.rustup are the ci image's own Rust: left as they are)
 env -i HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin cargo --version | grep '^cargo '
-# Prism Forge v0.2.3 (zero-LLVM Rust backend) & cargo-portable v0.9.1 (portable 6-target cross-builds + audit)
-curl -fsSL https://raw.githubusercontent.com/0xtlt/forge/v0.2.3/install.sh -o /tmp/forge-install.sh
-echo "6c23918e72a0b7cbc67081f886b7841bc2a308c47bd9803e5db0546713cbe44b  /tmp/forge-install.sh" | sha256sum -c -
-sh /tmp/forge-install.sh --version v0.2.3
-rm -f /tmp/forge-install.sh
-~/.forge/bin/rforge --version
+# cargo-portable for cross-builds and ABI audits
 curl --proto '=https' --tlsv1.2 -LsSf \
-  https://github.com/messense/cargo-portable/releases/download/v0.9.1/cargo-portable-x86_64-unknown-linux-gnu.tar.xz \
+  https://github.com/messense/cargo-portable/releases/download/v0.11.0/cargo-portable-x86_64-unknown-linux-gnu.tar.xz \
   -o /tmp/cargo-portable.tar.xz
+echo "5ca7323436ea698c27852e2ec97a7a658f2dcda5dfe47488ba88e6b8b4b07d81  /tmp/cargo-portable.tar.xz" | sha256sum -c -
 sudo mkdir -p /opt/cargo-portable
 sudo tar -xJf /tmp/cargo-portable.tar.xz -C /opt/cargo-portable --strip-components=1
 sudo ln -sf /opt/cargo-portable/cargo-portable /usr/local/bin/cargo-portable

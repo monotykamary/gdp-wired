@@ -1,1 +1,0 @@
-[{"name":"bench","cmd":"bash supercomputer/forge.sh bench","cpu":8,"timeout":600}]

@@ -75,7 +75,7 @@ assert!(v.proven && v.checked);
 | Reference | Load when |
 |---|---|
 | [`references/rust-native.md`](references/rust-native.md) | Rust 10-crate workspace, `Cargo.toml` prod/dev split, `gdp_rule!`/`gdp_fun!`/`gdp_chart!`/`#[derive(GdpChoice)]`/`RuleBuilder`, provers, discovery, workflows, `PolicyShield`, `emit_rust`, `gdp-wired-check`, and 0-byte `gdp-wired-gdp` (`Named`/`Proof`/`GhostCell`/`Guard`/`Gate`). |
-| [`references/frontier-rust-and-bridge.md`](references/frontier-rust-and-bridge.md) | Beyond-Cedar `authz` hierarchies, full-stack Rust `unsafe` verification (`GhostCell`, `fast_primitives`, Stage-1 `check_rust_safety`, 64-bit BV+RUP `unsafe_bv`, inductive loops & struct/`MaybeUninit`/unwind `unsafe_loops_and_structs`, Stage-2 `rustc --emit=mir` `unsafe_mir`, Owicki–Gries `unsafe_concurrency`), BV SAT+RUP `prove_bv`, RustHornBelt `(now, fin)` prophecy `&mut` verification (`verify_prophecy_rust`), `TrustReport`/`ClaimBoundary`, TS `core/rust-bridge.ts` (native FFI & WASM), and Prism Forge + `cargo-portable` builds. |
+| [`references/frontier-rust-and-bridge.md`](references/frontier-rust-and-bridge.md) | Beyond-Cedar `authz` hierarchies, full-stack Rust `unsafe` verification (`GhostCell`, `fast_primitives`, Stage-1 `check_rust_safety`, 64-bit BV+RUP `unsafe_bv`, inductive loops & struct/`MaybeUninit`/unwind `unsafe_loops_and_structs`, Stage-2 `rustc --emit=mir` `unsafe_mir`, Owicki–Gries `unsafe_concurrency`), BV SAT+RUP `prove_bv`, RustHornBelt `(now, fin)` prophecy `&mut` verification (`verify_prophecy_rust`), `TrustReport`/`ClaimBoundary`, TS `core/rust-bridge.ts` (native FFI & WASM), and Cargo + `cargo-portable` builds. |
 
 ### Shared / Verification / Escalation
 

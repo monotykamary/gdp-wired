@@ -38,30 +38,24 @@ cargo test --manifest-path rust/Cargo.toml
 Build the release FFI shared library and standalone `gdp-wired-check` binary:
 
 ```sh
-# Host release build (prefers Prism Forge when installed locally, falls back to cargo)
+# Host release build with Cargo
 bun scripts/build-rust-core.ts
 
-# Portable 6-target cross-build + audit + WASM (Prism Forge + cargo-portable)
+# Portable six-target build and audit with cargo-portable, plus WASM
 bun scripts/build-rust-core.ts --all-targets --audit --wasm
 # Or build a subset of targets (darwin-arm64, darwin-x64, linux-x64, linux-arm64, win32-x64, win32-arm64):
 bun scripts/build-rust-core.ts --target linux-x64,darwin-arm64 --audit
 ```
 
-Outside CI on Linux x86-64 and macOS, [`scripts/build-rust-core.ts`](../scripts/build-rust-core.ts) **requires**
-[Prism Forge](https://forge.prismsdk.dev/) (`$FORGE_HOME/bin/rforge` or `rforge`/`forge` on `PATH` verified via
-`--forge-version` so Foundry's `forge` is never invoked) and runs with `FORGE_NO_LLVM_FALLBACK=1`. Set
-`GDP_RUST_BUILDER=cargo` to opt out explicitly to Cargo (CI defaults to Cargo unless `GDP_RUST_BUILDER=forge`).
-
-In `--all-targets` / `--portable` / `--target` mode (following the `pi-fabric` pattern), the script pairs Prism Forge
-(`cargo portable env --target <triple>`) with [`cargo-portable`](https://github.com/messense/cargo-portable)
+The script uses Cargo for host and WASM builds and [cargo-portable](https://github.com/messense/cargo-portable) for cross-compilation
 (`cargo portable build` + `cargo portable audit`) and content-addressed caching under
 `.native-cache/gdp-wired-rust/`:
 - `gdp-wired-check` builds as a static musl binary on Linux (`x86_64`/`aarch64-unknown-linux-musl`), Mach-O on macOS
   (`aarch64`/`x86_64-apple-darwin`), and static-CRT PE on Windows (`x86_64`/`aarch64-pc-windows-gnullvm`).
 - `gdp-wired-ffi` (`cdylib`) pins glibc 2.17 on Linux (`x86_64`/`aarch64-unknown-linux-gnu.2.17`) for broad `dlopen`
   compatibility alongside macOS `.dylib`, Windows `.dll`, and optional `--wasm` (`wasm32-unknown-unknown`).
-- Reproduce the full Forge + `cargo-portable` 6-target matrix + audit on `supercomputer`:
-  `supercomputer run --jobs supercomputer/portable-forge.json --out runs/sc/portable-forge`.
+- Reproduce the six-target build and audit on `supercomputer`:
+  `supercomputer run --jobs supercomputer/portable-rust.json --out runs/sc/portable-rust`.
 
 **Production vs. dev split:** keep `gdp-wired` in `[dev-dependencies]` when you emit zero-dependency standalone Rust
 with `emit_rust` (including `#![no_std]` targets), or depend on the lightweight runtime crates (`gdp-wired-ir`,
@@ -380,20 +374,3 @@ TypeScript projects can accelerate proving, certificate checking, and access Rus
   - `checkDocument` (interchange certificate suite): **8.36 ms (TS) -> 2.62 ms (Rust FFI)**
   - Prove suite (`budget` + `uncapped` + `one_time_tokens` + `quota`): **92.83 ms (TS) -> 9.32 ms (Rust FFI)**
   - `prove_bv` u32 `average`: **17.11 ms** (safe, RUP-checked) / **0.27 ms** (broken overflow trap)
-
-## Reproducing the compiler comparison
-
-From a source checkout with supercomputer configured, run the following jobs on separate fresh machines.
-
-```sh
-supercomputer run --jobs supercomputer/forge.json --out runs/sc/forge --timing
-supercomputer run --jobs supercomputer/forge-bench.json --out runs/sc/forge-bench --timing
-```
-
-The first job runs the native bridge and Rust workspace tests with each compiler. The second times
-release builds of the FFI library from scratch, without changes, after a comment and after adding an
-exported function. The edits happen on the remote machine. It also builds the original source for
-`wasm32-unknown-unknown`. Each backend solves a capped and an uncapped budget 100 times per sample.
-The harness checks the verdicts and replays a certificate in TypeScript. It reports the median of
-seven samples after one warmup. This measures end-to-end bridge latency for those rules, including
-serialization. It does not measure cross-machine cache reuse.

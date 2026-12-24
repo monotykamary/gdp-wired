@@ -1,6 +1,6 @@
 {
   "name": "gdp-wired",
-  "version": "0.75.0",
+  "version": "0.75.1",
   "description": "An automatic, kernel-checked prover for stateful rules in TypeScript and Rust (budgets, caps, windows, workflows, policies): laws proven with no proof to write, re-checked in Lean 4, counterexamples found on the GPU, shipped as JS or native Rust",
   "keywords": [
     "verification",

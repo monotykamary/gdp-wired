@@ -1,0 +1,1 @@
+[{"name":"portable-rust","cmd":"bash supercomputer/portable-rust.sh","cpu":8,"memory":12288,"timeout":1200}]

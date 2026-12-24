@@ -186,13 +186,13 @@ let json = report.to_json();
 
 Run the Rust core engine from TypeScript with zero IPC overhead via `bun:ffi` or pure standard WebAssembly (zero `wasm-bindgen`, works in Bun, Node, Deno, and browsers):
 
-1. **Build the native library & standalone checker (Prism Forge + `cargo-portable`):**
+1. **Build the native library & standalone checker (Cargo + `cargo-portable`):**
    ```sh
-   # Local host release build (requires Prism Forge on Linux x86-64 / macOS; set GDP_RUST_BUILDER=cargo to opt out)
+   # Local host release build with Cargo
    bun scripts/build-rust-core.ts
    # Produces rust/target/release/libgdp_wired_ffi.{so,dylib,dll} and gdp-wired-check
 
-   # Portable 6-target cross-build + audit + WASM (Prism Forge + cargo-portable)
+   # Portable 6-target cross-build + audit + WASM (Cargo + cargo-portable)
    bun scripts/build-rust-core.ts --all-targets --audit --wasm
    ```
 2. **Load native FFI or WASM transport** (both use the 3-symbol ABI `gdp_wired_alloc`, `gdp_wired_free`, `gdp_wired_call`):
