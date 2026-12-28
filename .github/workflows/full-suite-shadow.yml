@@ -1,0 +1,102 @@
+name: Full suite shadow pilot
+
+# Temporary PR-only experiment. No reusable entry point or release dependencies.
+on:
+  pull_request:
+    branches: [ci/github-hosted-quick-gates]
+    types: [opened]
+    paths: [.github/workflows/full-suite-shadow.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  sample:
+    if: >-
+      github.repository == 'monotykamary/gdp-wired' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'ci/full-suite-shadow-pilot' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Compare three bounded jobs with the committed suite
+        env:
+          GDP_CYCLIC_LOG: '1'
+        run: |
+          bun - <<'JS'
+          import {spawnSync} from 'node:child_process'
+          import {mkdirSync, readFileSync, writeFileSync} from 'node:fs'
+          import {join} from 'node:path'
+          import {suite, wrapped, writeIdentity} from './scripts/release-ci/full-suite.ts'
+          import {canonicalJobHash} from './scripts/release-ci/job-hash.ts'
+          import {validateKnownFailuresPolicy} from './scripts/release-ci/known-failures.ts'
+
+          const env = process.env
+          if (env.GITHUB_RUN_ATTEMPT !== '1') throw Error('No reruns')
+          const sha = writeIdentity()
+          const batch = 'shadow-' + env.GITHUB_RUN_ID + '-1-' + sha
+          const jobs = suite()
+          const policy = validateKnownFailuresPolicy(JSON.parse(readFileSync('scripts/release-ci/known-failures.json', 'utf8')), jobs)
+          // Pin the sample only. Changed commands, resources or timeouts need fresh review.
+          const sample = new Map([
+            ['exists', '9d29a9f9f0c88fb2a955a433702330d5b27d57c444ee382ee306cf7bfb3f3cc9'],
+            ['count', 'b72e626d977bfb87c394cf2f5ea9d05fcc7ea88a50a6c409801625e5dd43a8e0'],
+            ['protocol-refusal-contract', '7c69ce46ce394a96a78c5af87f38baeef840485729b3d903006b577e98d42c90'],
+          ])
+          const roster = jobs.map(job => ({
+            name: job.name, hash: canonicalJobHash(job), timeout: wrapped(job).timeout,
+            image: job.image ?? 'default', required: policy.requiredPass.includes(job.name),
+            outcome: 'unexecuted'
+          }))
+          const selected = roster.filter(row => sample.has(row.name))
+          if (selected.length !== 3 || selected.some(row => row.hash !== sample.get(row.name))) {
+            throw Error('Missing or changed pilot job')
+          }
+
+          const report = () => {
+            writeFileSync(join(env.RUNNER_TEMP, 'shadow.json'), JSON.stringify({
+              batch, sha, releaseEligible: false, bun: Bun.version, roster
+            }, null, 2))
+            writeFileSync(env.GITHUB_STEP_SUMMARY, [
+              '## Shadow only · no release verdict',
+              'Source ' + sha + ' · ' + jobs.length + ' definitions · ' + policy.entries.length + ' known failure entries validated',
+              '', '| Job | Required pass | Observed exit | Receipt |', '|---|---|---|---|',
+              ...selected.map(r => '| ' + [r.name, r.required, r.exit ?? 'none', r.outcome].join(' | ') + ' |'),
+              '', roster.filter(r => r.outcome === 'unexecuted').length + ' unexecuted. No snapshot, packed-tree or strict-once ledger equivalence.'
+            ].join('\n') + '\n')
+          }
+          try {
+            for (const row of selected) {
+              const dir = join(env.RUNNER_TEMP, row.name)
+              mkdirSync(dir)
+              row.outcome = 'missing or invalid'
+              const child = spawnSync(process.execPath, ['scripts/release-ci/full-suite.ts', 'box', row.name], {
+                env: {...env, SUPERCOMPUTER_BATCH: batch, SUPERCOMPUTER_OUTPUT_DIR: dir},
+                timeout: row.timeout * 1000, stdio: 'ignore'
+              })
+              row.exit = child.status
+              if (child.error || child.signal) throw Error('Wrapper lost for ' + row.name)
+              const r = JSON.parse(readFileSync(join(dir, '.gate', 'RESULT.json'), 'utf8'))
+              if (r.schema === 'gdp-full-suite-result/v1' && r.name === row.name && r.batch === batch &&
+                  r.definitionSha256 === row.hash && r.installed === true && r.signal === null &&
+                  r.code === child.status && r.code === 0) row.outcome = 'matched'
+            }
+          } finally {
+            report()
+          }
+          if (selected.some(row => row.outcome !== 'matched')) throw Error('Pilot mismatch')
+          JS
+      - name: Retain coverage and hashes only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shadow-coverage
+          path: ${{ runner.temp }}/shadow.json
+          if-no-files-found: error
+          retention-days: 7
