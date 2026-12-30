@@ -28,6 +28,9 @@
     "url": "https://github.com/monotykamary/gdp-wired/issues"
   },
   "type": "module",
+  "workspaces": [
+    "fixtures/effect3-workflow"
+  ],
   "sideEffects": false,
   "exports": {
     ".": {
@@ -137,6 +140,10 @@
     "./effect": {
       "types": "./dist/core/effect.d.ts",
       "default": "./dist/core/effect.js"
+    },
+    "./effect-workflow": {
+      "types": "./dist/core/effect-workflow.d.ts",
+      "default": "./dist/core/effect-workflow.js"
     },
     "./extract-py": {
       "types": "./dist/core/extract-py.d.ts",
@@ -324,10 +331,11 @@
     "@gdp-ts/core": "0.1.0",
     "@reduxjs/toolkit": "2.13.0",
     "@types/bun": "1.3.1",
+    "@types/node": "26.6.5",
     "@webgpu/types": "0.1.66",
     "@xstate/graph": "3.0.4",
-    "effect": "4.0.7",
-    "effect3": "npm:effect@3.22.4",
+    "effect": "4.2.3",
+    "effect3": "npm:effect@3.22.6",
     "everystate": "0.4.13",
     "oxlint": "1.88.0",
     "oxlint-tsgolint": "7.0.2004",

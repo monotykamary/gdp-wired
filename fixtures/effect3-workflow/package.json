@@ -1,0 +1,12 @@
+{
+  "name": "gdp-wired-effect3-workflow-fixture",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@effect/experimental": "0.61.1",
+    "@effect/platform": "0.97.2",
+    "@effect/rpc": "0.76.2",
+    "@effect/workflow": "0.19.1",
+    "effect": "3.22.6"
+  }
+}

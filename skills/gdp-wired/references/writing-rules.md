@@ -549,8 +549,8 @@ conforms(quotaRule, {
 // {checked} or {checked, failure: 'with {"limit":2}, after ...: the service takes the request, the rule refuses it'}
 ```
 
-`fromSchema(schema)` supplies a typed symbolic kind for a Schema's **closed decoded values** (Effect 3.22.4 or
-4.0.7), not a proof of its decoder or encoder. Numbers are always signed `Int`, including nonnegative schemas;
+`fromSchema(schema)` supplies a typed symbolic kind for a Schema's **closed decoded values** (Effect 3.22.6 or
+4.2.3), not a proof of its decoder or encoder. Numbers are always signed `Int`, including nonnegative schemas;
 string literals are `Choice`, booleans `Bool`, strings `Str`, structs field objects, tagged unions `Variant` and
 `NullOr` a strict null-only `Maybe`. Integer bounds/literals constrain inputs and become **checked state kind
 laws**; require `proven && checked`. Unknown constraints fail closed. Optional/undefined properties and Class
@@ -558,6 +558,30 @@ field projections require explicit `{mode: 'approximate'}` and produce `kind.rep
 exact. Arrays, dynamic collections, fractional numbers and transforms remain refused. See
 [the contract and migration guide](../../../docs/effect-schema.md), including the signed-arithmetic migration and
 why overapproximated counterexamples require concrete validation.
+
+**Effect Workflows (`gdp-wired/effect-workflow`, also re-exported on `gdp-wired/effect`).** Supports both Effect 4
+(`effect/workflow`, tested on `4.2.3`) and Effect 3 (`@effect/workflow@0.19.1`, tested on `3.22.6`) with zero Effect
+imports:
+- **Canonical durable models & sagas (`workflowRule`, `extractWorkflow`, `proveWorkflow`):** models `Activity.make`
+  (memoized, guarded, irreversible, LIFO `Workflow.withCompensation`, resource conservation), `DurableClock.sleep`,
+  `DurableDeferred.await` (with optional clock timeouts), and nondeterministic `crash` at any `pc`.
+- **Crash-at-any-step replay equivalence (`proveCrashReplayEquivalence`):** two-run stuttering product (`twoRuns`)
+  proving crash+replay produces identical durable state, activity execution counts, compensations, and terminal outcomes
+  as an uninterrupted run.
+- **Deadlock-freedom liveness (`proveWorkflowLiveness`):** `leadsTo` (`Live.lean`) proof that bounded `DurableClock` /
+  `DurableDeferred` workflows always terminate; fails closed on unbounded `DurableDeferred`s with no timeout.
+- **Static replay-determinism auditor (`auditWorkflowDeterminism`, `auditWorkflowSourceDeterminism`):** flags wall
+  clocks, `Math.random()`, `Clock.*`, `Random.*`, `DateTime.now`, `Effect.sleep`, I/O, outer mutable state, non-workflow
+  services in `R` outside `Activity.make`, nested `Workflow.withCompensation` inside activities, duplicate/dynamic
+  durable names, and nondeterministic `Activity.retry` schedules, following local helpers transitively.
+- **Proof-carrying `Activity` gates (`createWorkflowShield`, `shieldedActivity`, `gatedActivity`, `memoryShieldStore`):**
+  wraps `Activity.make` so sensitive actions require a kernel-proved `PolicyShield` flag or 0-byte `@gdp-ts/core` `Proof`
+  and never double-step on memoized replay or crash recovery.
+- **Safe in-flight evolution (`proveWorkflowMigration`, `checkWorkflowJournalCompatibility`):** checks suspension-point
+  journal prefix compatibility and proves v1->v2 invariant preservation via `proveMigration`/`diffRules`.
+- **Differential runtime conformance (`workflowConforms`):** runs real Effect v4 and v3 workflows with injected crashes,
+  compensations, guard denials, and timeouts beside the proven rule. See [docs/effect-workflow.md](../../../docs/effect-workflow.md)
+  and `examples/effect-workflow.ts`.
 
 ## Python
 

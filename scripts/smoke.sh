@@ -93,7 +93,9 @@ let effectThere = true
 try { await import('effect') } catch { effectThere = false }
 if (effectThere) throw new Error('effect is installed here: the smoke runs without it')
 const fx = await import('gdp-wired/effect')
-if (typeof fx.extractEffect !== 'function' || typeof fx.conforms !== 'function' || typeof fx.fromSchema !== 'function') throw new Error('gdp-wired/effect: an export is missing')
+if (typeof fx.extractEffect !== 'function' || typeof fx.conforms !== 'function' || typeof fx.fromSchema !== 'function' || typeof fx.workflowRule !== 'function') throw new Error('gdp-wired/effect: an export is missing')
+const fxWf = await import('gdp-wired/effect-workflow')
+if (typeof fxWf.workflowRule !== 'function' || typeof fxWf.proveCrashReplayEquivalence !== 'function' || typeof fxWf.auditWorkflowSourceDeterminism !== 'function' || typeof fxWf.createWorkflowShield !== 'function') throw new Error('gdp-wired/effect-workflow: an export is missing')
 // The Python front end loads and refuses, never throws, where no Python runs (python3 is needed only to extract).
 const pyx = await import('gdp-wired/extract-py')
 const noPy = pyx.extractPython('absent.py', {entry: 'X', python: 'gdp-no-such-python'})

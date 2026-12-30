@@ -90,9 +90,9 @@ function sched(e0: ts.Expression, rc: ReadCtx, P: Parts): Frag {
     case 'min': case 'max': if (rc.v4) {
       const xs = a0 && ts.isArrayLiteralExpression(strip(a0)) ? (strip(a0) as ts.ArrayLiteralExpression).elements : refuse(c, `Schedule.${op} of other than an array written here`)
       if (!xs.length) return refuse(c, `Schedule.${op}([])`)
-      // (min steps every schedule again after it stopped: a combinator inside counts its own metadata, see own())
-      const rc2 = op === 'min' ? {...rc, underMin: true} : rc
-      return xs.slice(1).reduce((f, x) => both(op === 'min' ? 'union' : 'intersect', f, sched(x, rc2, P), P), sched(xs[0]!, rc2, P))
+      // (Effect 4.2+: Schedule.min permanently deactivates a sub-schedule once it returns Done, so stopped branches are
+      // never stepped again; Schedule.max stops when any branch stops)
+      return xs.slice(1).reduce((f, x) => both(op === 'min' ? 'union' : 'intersect', f, sched(x, rc, P), P, rc.v4), sched(xs[0]!, rc, P))
     } break
   }
   // A combinator given its schedule first (data-first): Schedule.union(a, b), Schedule.upTo(s, d).
@@ -244,8 +244,37 @@ function fibFrag(P: Parts, d: Num): Frag {
   return {names: [a, b], step: (_, get) => ({cont: yes, delay: get(b), out: get(b), outDur: true, next: {[a]: get(b), [b]: get(a).plus(get(b))}})}
 }
 // union: either goes on, the smaller delay of those that do; intersect: both go on, the larger delay.
-function both(how: 'union' | 'intersect', l: Frag, r: Frag, P: Parts): Frag {
-  void P
+// In Effect 4.2+, Schedule.min permanently deactivates any sub-schedule once it returns Done (`active[i] = undefined`),
+// so a stopped branch never revives and never advances its state or draws jitters on later steps.
+function both(how: 'union' | 'intersect', l: Frag, r: Frag, P: Parts, latchDone = false): Frag {
+  if (how === 'union' && latchDone) {
+    const dl = flag(P, 'min_done_l'), dr = flag(P, 'min_done_r')
+    const alwaysOn = (c: Cond) => c === yes
+    return {
+      names: [...l.names, ...r.names, dl, dr],
+      jitters: [...l.jitters ?? [], ...r.jitters ?? []],
+      step: (env, get, c) => {
+        const x = l.step(env, get, c)
+        const lAlways = alwaysOn(x.cont), lDone: Cond = lAlways ? no : get(dl)
+        ;(l.jitters ?? []).forEach(j => { env[`${j}$on`] = lDone.not().and(env[`${j}$on`] as Cond) })
+        const y = r.step(env, get, c)
+        const rAlways = alwaysOn(y.cont), rDone: Cond = rAlways ? no : get(dr)
+        ;(r.jitters ?? []).forEach(j => { env[`${j}$on`] = rDone.not().and(env[`${j}$on`] as Cond) })
+        const lLive = lAlways ? yes : lDone.not().and(x.cont)
+        const rLive = rAlways ? yes : rDone.not().and(y.cont)
+        const cont = any(lLive, rLive)
+        const delay = when(lLive.and(rLive), min(x.delay, y.delay), when(lLive, x.delay, y.delay))
+        const next: Record<string, Any> = {}
+        for (const k of l.names) next[k] = lAlways ? (x.next[k] ?? get(k)) : when(lDone, get(k), x.next[k] ?? get(k))
+        for (const k of r.names) next[k] = rAlways ? (y.next[k] ?? get(k)) : when(rDone, get(k), y.next[k] ?? get(k))
+        for (const j of l.jitters ?? []) { const on = P.jitters.find(q => q.name === j)!.on; next[on] = env[`${j}$on`] }
+        for (const j of r.jitters ?? []) { const on = P.jitters.find(q => q.name === j)!.on; next[on] = env[`${j}$on`] }
+        next[dl] = lAlways ? no : lDone.or(x.cont.not())
+        next[dr] = rAlways ? no : rDone.or(y.cont.not())
+        return {cont, delay, next, jittered: x.jittered || y.jittered}
+      },
+    }
+  }
   return {names: [...l.names, ...r.names], jitters: [...l.jitters ?? [], ...r.jitters ?? []], step: (env, get, c) => {
     const x = l.step(env, get, c), y = r.step(env, get, c)
     const cont = how === 'union' ? any(x.cont, y.cont) : all(x.cont, y.cont)

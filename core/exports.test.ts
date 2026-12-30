@@ -122,6 +122,31 @@ test('Effect Schema: public typed frontend stays on the existing optional Effect
   }
 })
 
+test('Effect Workflow: public subpath and ./effect re-exports ship with zero Effect or @effect/workflow imports', async () => {
+  const e = pkg.exports['./effect-workflow']!
+  expect(e.types).toBe('./dist/core/effect-workflow.d.ts')
+  expect(build.files).toContain('core/effect-workflow.ts')
+  for (const [sub, src] of [['/effect-workflow', 'core/effect-workflow.ts'], ['/effect', 'core/effect.ts']] as const) {
+    const mod = await import(built ? `${pkg.name}${sub}` : `${root}${src}`) as Record<string, unknown>
+    for (const fn of [
+      'workflowRule', 'extractWorkflow', 'proveWorkflow', 'proveCrashReplayEquivalence',
+      'proveWorkflowLiveness', 'proveWorkflowMigration', 'checkWorkflowJournalCompatibility',
+      'workflowConforms', 'auditWorkflowDeterminism', 'auditWorkflowSourceDeterminism',
+      'inspectWorkflowSource', 'createWorkflowShield', 'shieldedActivity', 'gatedActivity',
+      'memoryShieldStore', 'WorkflowShieldDenied', 'isWorkflowShieldDenied',
+    ]) {
+      expect(typeof mod[fn]).toBe('function')
+    }
+  }
+  if (built) {
+    for (const file of ['effect-workflow.d.ts', 'effect-workflow-audit.d.ts', 'effect-workflow-gate.d.ts']) {
+      expect(existsSync(`${root}dist/core/${file}`)).toBe(true)
+      const dts = readFileSync(`${root}dist/core/${file}`, 'utf8')
+      expect(dts).not.toMatch(/from ['"](?:effect|@effect\/workflow)(?:\/[^'"]*)?['"]/)
+    }
+  }
+})
+
 test('xstate: public subpath exports MBT and v5 action helpers without xstate type imports', async () => {
   const e = pkg.exports['./xstate']!
   expect(e.types).toBe('./dist/core/xstate.d.ts')
