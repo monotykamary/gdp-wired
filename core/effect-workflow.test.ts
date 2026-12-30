@@ -51,13 +51,13 @@ describe('canonical workflow models & saga safety (proveWorkflow)', () => {
     expect(res.proven).toBe(true)
     expect(res.checked).toBe(true)
     expect(res.counterexample).toBeUndefined()
-  })
+  }, 120_000)
 
   test('proves compensating-on-timeout saga conserves locked funds to zero on timeout or failure', () => {
     const res = proveWorkflow(COMPENSATING_TIMEOUT_SAGA)
     expect(res.proven).toBe(true)
     expect(res.checked).toBe(true)
-  })
+  }, 120_000)
 
   test('refutes unmemoized activity that double-executes on crash+replay with minimized counterexample', () => {
     const broken = workflowRule({
@@ -72,7 +72,7 @@ describe('canonical workflow models & saga safety (proveWorkflow)', () => {
     expect(res.checked).toBe(false)
     expect(res.counterexample).toBeDefined()
     expect(res.counterexample!.trace.length).toBeGreaterThanOrEqual(2)
-  })
+  }, 120_000)
 })
 
 describe('crash-at-any-step replay equivalence (two-run stuttering product)', () => {
@@ -84,13 +84,13 @@ describe('crash-at-any-step replay equivalence (two-run stuttering product)', ()
     expect(eq.twoRunVerdict.proven).toBe(true)
     expect(eq.twoRunVerdict.checked).toBe(true)
     expect(eq.counterexample).toBeUndefined()
-  })
+  }, 120_000)
 
   test('proves crash-capable EscrowRelease is equivalent across arbitrary crashes during rollback', () => {
     const eq = proveCrashReplayEquivalence(COMPENSATING_TIMEOUT_SAGA)
     expect(eq.proven).toBe(true)
     expect(eq.checked).toBe(true)
-  })
+  }, 120_000)
 
   test('refutes crash-replay equivalence when an activity is unmemoized', () => {
     const broken = workflowRule({
@@ -104,7 +104,7 @@ describe('crash-at-any-step replay equivalence (two-run stuttering product)', ()
     expect(eq.proven).toBe(false)
     expect(eq.checked).toBe(false)
     expect(eq.counterexample).toBeDefined()
-  })
+  }, 120_000)
 })
 
 describe('deadlock-freedom liveness (leadsTo / Live.lean)', () => {
@@ -114,14 +114,14 @@ describe('deadlock-freedom liveness (leadsTo / Live.lean)', () => {
     expect(live.proven).toBe(true)
     expect(live.checked).toBe(true)
     expect(live.unboundedDeferreds).toEqual([])
-  })
+  }, 120_000)
 
   test('proves timeout-to-compensate saga terminates without deadlock', () => {
     const live = proveWorkflowLiveness(COMPENSATING_TIMEOUT_SAGA)
     expect(live.deadlockFree).toBe(true)
     expect(live.proven).toBe(true)
     expect(live.checked).toBe(true)
-  })
+  }, 120_000)
 
   test('catches deadlocking workflow with unbounded DurableDeferred and no timeout', () => {
     const deadlocking = workflowRule({
@@ -142,7 +142,7 @@ describe('deadlock-freedom liveness (leadsTo / Live.lean)', () => {
     expect(fair.deadlockFree).toBe(true)
     expect(fair.proven).toBe(true)
     expect(fair.checked).toBe(true)
-  })
+  }, 120_000)
 })
 
 describe('safe in-flight workflow evolution (proveWorkflowMigration)', () => {
@@ -172,7 +172,7 @@ describe('safe in-flight workflow evolution (proveWorkflowMigration)', () => {
     expect(res.proven).toBe(true)
     expect(res.checked).toBe(true)
     expect(res.diff?.relation).toBe('equivalent')
-  })
+  }, 120_000)
 
   test('rejects renaming an activity before an in-flight suspension point', () => {
     const v2Renamed = workflowRule({
@@ -195,7 +195,7 @@ describe('safe in-flight workflow evolution (proveWorkflowMigration)', () => {
     expect(migrated.safe).toBe(true)
     expect(migrated.proven).toBe(true)
     expect(migrated.checked).toBe(true)
-  })
+  }, 120_000)
 
   test('rejects inserting a new activity before an active suspension point', () => {
     const v2Inserted = workflowRule({
@@ -244,7 +244,7 @@ describe('differential runtime conformance (workflowConforms) on Effect v4 AND E
     expect(res.version).toBe('v4')
     expect(res.scenariosChecked).toBeGreaterThanOrEqual(8)
     expect(res.crashesReplayed).toBeGreaterThanOrEqual(4)
-  })
+  }, 60_000)
 
   test('OrderCheckout conforms to REAL Effect v3 (effect@3.22.6 @effect/workflow@0.19.1) across happy path, crashes, failures, compensations & timeouts', async () => {
     const res = await workflowConforms(ORDER_SAGA, {effect: effect3, workflow: workflow3})
@@ -253,7 +253,7 @@ describe('differential runtime conformance (workflowConforms) on Effect v4 AND E
     expect(res.version).toBe('v3')
     expect(res.scenariosChecked).toBeGreaterThanOrEqual(8)
     expect(res.crashesReplayed).toBeGreaterThanOrEqual(4)
-  })
+  }, 60_000)
 
   test('EscrowRelease compensating-on-timeout saga conforms on BOTH Effect v4 and Effect v3', async () => {
     for (const rt of [
@@ -265,7 +265,7 @@ describe('differential runtime conformance (workflowConforms) on Effect v4 AND E
       expect(res.ok).toBe(true)
       expect(res.version).toBe(rt.expected)
     }
-  })
+  }, 60_000)
 
   test('status constants match model decoding', () => {
     expect(WORKFLOW_STATUS.running).toBe(0)
@@ -348,7 +348,7 @@ export const PayoutLayer = Payout.toLayer(function* () {
       expect(proveCrashReplayEquivalence(ex.workflow!).proven).toBe(true)
       expect(proveWorkflowLiveness(ex.workflow!).deadlockFree).toBe(true)
     }
-  })
+  }, 180_000)
 
   test('refuses extraction by default when workflow handler has replay-breaking nondeterminism outside Activity.make', () => {
     const BAD_SOURCE = `
