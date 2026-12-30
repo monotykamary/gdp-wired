@@ -3,6 +3,24 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.76.0
+
+### Added
+
+- **First-class Effect Workflow verification (`gdp-wired/effect-workflow` & `gdp-wired/effect`):** Supports both **Effect 4 (`effect/workflow`, tested on `effect@4.2.3`)** and **Effect 3 (`@effect/workflow@0.19.1`, tested on `effect@3.22.6`)** with zero runtime or `.d.ts` imports of `effect` or `@effect/workflow`:
+  - **Canonical durable models & sagas (`workflowRule`, `extractWorkflow`, `proveWorkflow`):** Models `Activity.make` (memoized journal, guards, irreversible steps, LIFO `Workflow.withCompensation`, resource conservation), `DurableClock.sleep`, `DurableDeferred.await` (with optional clock timeouts/escalation), and nondeterministic `crash` transitions at any `pc`.
+  - **Crash-at-any-step replay equivalence (`proveCrashReplayEquivalence`):** Two-run stuttering product (`core/relational.ts` `twoRuns`) proving crash+replay yields identical durable state, activity execution counts, compensations, and terminal outcomes as an uninterrupted run, and refuting unmemoized activities with minimized counterexamples.
+  - **Deadlock-freedom liveness (`proveWorkflowLiveness`):** `leadsTo` (`Live.lean`) verification proving bounded `DurableClock` / `DurableDeferred` workflows terminate without deadlock, failing closed on unbounded deferreds without timeouts.
+  - **Static replay-determinism auditor (`auditWorkflowDeterminism`, `auditWorkflowSourceDeterminism`, `inspectWorkflowSource`):** Flags wall clocks (`Date.now`, `Clock.*`, `Effect.sleep`, `DateTime.now`), nondeterminism (`Math.random`, `crypto.randomUUID`, `Random.*`), I/O, outer mutable state, non-workflow Effect services in `R`, transitive local helper leaks with `callChain` witnesses, nested `Workflow.withCompensation` inside `Activity.make`, duplicate/nondeterministic durable names, and nondeterministic `Activity.retry` schedules.
+  - **Proof-carrying `Activity` & `PolicyShield` gates (`createWorkflowShield`, `shieldedActivity`, `gatedActivity`, `memoryShieldStore`, `WorkflowShieldDenied`):** Wraps `Activity.make` on both Effect v4 and v3 to enforce kernel-proved policy flags or 0-byte `@gdp-ts/core` `Proof` tokens without double-stepping across memoized replays or mid-activity crash recoveries.
+  - **Safe in-flight workflow evolution (`proveWorkflowMigration`, `checkWorkflowJournalCompatibility`):** Detects journal/suspension-point incompatibilities (renamed/removed/reordered/inserted steps or dropped compensations before suspension points) and proves live-state invariant preservation via `proveMigration` + `diffRules`.
+  - **Differential runtime conformance (`workflowConforms`):** Runs the formal model beside real Effect v4 and v3 executions with injected crashes, replays, compensations, guard denials, and timeouts.
+
+### Changed
+
+- Upgraded dev/test Effect pins to latest **`effect@4.2.3`** and **`effect3` (`effect@3.22.6`)**, plus isolated Effect v3 workflow fixture `@effect/workflow@0.19.1`.
+- Updated `core/effect-schedule.ts` `Schedule.min` modeling to match Effect `4.2.3`'s permanent branch deactivation on `Done`.
+
 ## 0.75.1
 
 - Native and WASM builds now use Cargo directly. Cross-builds use cargo-portable 0.11.0 and retain all six ABI audits. Local builds no longer require Prism Forge.
