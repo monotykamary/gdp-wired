@@ -19,15 +19,18 @@
 
 use crate::infer::{InferOptions, infer_laws};
 use crate::util::{
-    comparisons_in_c, comparisons_in_e, eval_loop_c, eval_loop_e, init_loop_env, is_plain_e,
-    loop_constants, machine_constants, mentions_any_e, pretty_e, simp_c_const, simp_e_const,
-    step_loop_env,
+    collect_vars_e, comparisons_in_c, comparisons_in_e, eval_loop_c, eval_loop_e, init_loop_env,
+    inline_flag_map, is_plain_c, is_plain_e, loop_constants, machine_constants, mentions_any_c,
+    mentions_any_e, pretty_c, pretty_e, simp_c_const, simp_e_const, step_loop_env,
 };
 use gdp_wired_ir::{
-    BigInt, BigRat, C, E, Env, Fairness, Helpful, Law, Liveness, Loop, Machine, Recur, Request,
-    SeededRng, State, Verdict, allowed, eval_c, eval_e, eval_law, init_state, step_state,
+    BigInt, BigRat, C, E, Env, Fairness, Helpful, Law, Liveness, Loop, Machine, MapUpdate, Recur,
+    Request, SeededRng, State, Verdict, allowed, eval_c, eval_e, eval_law, init_state, step_state,
 };
-use gdp_wired_kernel::{Subst, check_recur, kernel_true_c, liveness_helpful, plain_of, recur_goal, subst_e};
+use gdp_wired_kernel::{
+    Subst, check_recur, kernel_true_c, liveness_helpful, loop_machine, plain_of, recur_goal,
+    subst_c, subst_e,
+};
 use gdp_wired_solver::{ProveOptions, ProveOutcome, grow, prove_laws, prove_liveness, prove_loop};
 use indexmap::IndexMap;
 use std::cmp::Ordering;
@@ -1877,6 +1880,724 @@ pub fn verify_mean_payoff_solution(
 // 3. GDP-WIRED SYNTHESIS BRIDGES (KERNEL-CHECKED LIVENESS, LOOP RANKS, ENERGY LAWS & NONTERM)
 // =================================================================================================
 
+fn is_const_e(e: &E) -> bool {
+    match e {
+        E::Const { .. } => true,
+        E::Var { .. } | E::Get { .. } => false,
+        E::Add { a, b }
+        | E::Sub { a, b }
+        | E::Min { a, b }
+        | E::Max { a, b }
+        | E::Prod { a, b }
+        | E::Tup { a, b } => is_const_e(a) && is_const_e(b),
+        E::Mul { a, .. } | E::Proj { a, .. } => is_const_e(a),
+        E::If { c, then, els } => is_const_c(c) && is_const_e(then) && is_const_e(els),
+    }
+}
+
+fn is_const_c(c: &C) -> bool {
+    match c {
+        C::Lt { a, b } | C::Le { a, b } | C::Eq { a, b } => is_const_e(a) && is_const_e(b),
+        C::And { xs } | C::Or { xs } => xs.iter().all(is_const_c),
+        C::Not { x } => is_const_c(x),
+        C::Flag { .. } | C::All { .. } => false,
+    }
+}
+
+fn ast_size_e(e: &E) -> usize {
+    match e {
+        E::Var { .. } | E::Const { .. } => 1,
+        E::Add { a, b }
+        | E::Sub { a, b }
+        | E::Min { a, b }
+        | E::Max { a, b }
+        | E::Prod { a, b }
+        | E::Tup { a, b } => 1 + ast_size_e(a) + ast_size_e(b),
+        E::Mul { a, .. } | E::Proj { a, .. } | E::Get { key: a, .. } => 1 + ast_size_e(a),
+        E::If { c, then, els } => 1 + ast_size_c(c) + ast_size_e(then) + ast_size_e(els),
+    }
+}
+
+fn ast_size_c(c: &C) -> usize {
+    match c {
+        C::Lt { a, b } | C::Le { a, b } | C::Eq { a, b } => 1 + ast_size_e(a) + ast_size_e(b),
+        C::And { xs } | C::Or { xs } => 1 + xs.iter().map(ast_size_c).sum::<usize>(),
+        C::Not { x } => 1 + ast_size_c(x),
+        C::Flag { .. } => 1,
+        C::All { c: body, .. } => 1 + ast_size_c(body),
+    }
+}
+
+fn has_state_or_map_access_e(e: &E, state_set: &HashSet<String>, map_set: &HashSet<String>) -> bool {
+    match e {
+        E::Var { name } => state_set.contains(name),
+        E::Const { .. } => false,
+        E::Get { map, key } => map_set.contains(map) || has_state_or_map_access_e(key, state_set, map_set),
+        E::Add { a, b }
+        | E::Sub { a, b }
+        | E::Min { a, b }
+        | E::Max { a, b }
+        | E::Prod { a, b }
+        | E::Tup { a, b } => {
+            has_state_or_map_access_e(a, state_set, map_set)
+                || has_state_or_map_access_e(b, state_set, map_set)
+        }
+        E::Mul { a, .. } | E::Proj { a, .. } => has_state_or_map_access_e(a, state_set, map_set),
+        E::If { c, then, els } => {
+            has_state_or_map_access_c(c, state_set, map_set)
+                || has_state_or_map_access_e(then, state_set, map_set)
+                || has_state_or_map_access_e(els, state_set, map_set)
+        }
+    }
+}
+
+fn has_state_or_map_access_c(c: &C, state_set: &HashSet<String>, map_set: &HashSet<String>) -> bool {
+    match c {
+        C::Lt { a, b } | C::Le { a, b } | C::Eq { a, b } => {
+            has_state_or_map_access_e(a, state_set, map_set)
+                || has_state_or_map_access_e(b, state_set, map_set)
+        }
+        C::And { xs } | C::Or { xs } => xs.iter().any(|x| has_state_or_map_access_c(x, state_set, map_set)),
+        C::Not { x } => has_state_or_map_access_c(x, state_set, map_set),
+        C::Flag { .. } | C::All { .. } => false,
+    }
+}
+
+fn guard_vars_in_c(c: &C, state_set: &HashSet<String>, out: &mut HashSet<String>) {
+    match c {
+        C::Lt { a, b } | C::Le { a, b } | C::Eq { a, b } => {
+            let mut vs = BTreeSet::new();
+            collect_vars_e(a, &mut vs);
+            collect_vars_e(b, &mut vs);
+            for v in vs {
+                if state_set.contains(&v) {
+                    out.insert(v);
+                }
+            }
+        }
+        C::And { xs } | C::Or { xs } => {
+            for x in xs {
+                guard_vars_in_c(x, state_set, out);
+            }
+        }
+        C::Not { x } => guard_vars_in_c(x, state_set, out),
+        C::Flag { .. } | C::All { .. } => {}
+    }
+}
+
+fn guard_vars_in_e(e: &E, state_set: &HashSet<String>, out: &mut HashSet<String>) {
+    match e {
+        E::Var { .. } | E::Const { .. } => {}
+        E::Add { a, b }
+        | E::Sub { a, b }
+        | E::Min { a, b }
+        | E::Max { a, b }
+        | E::Prod { a, b }
+        | E::Tup { a, b } => {
+            guard_vars_in_e(a, state_set, out);
+            guard_vars_in_e(b, state_set, out);
+        }
+        E::Mul { a, .. } | E::Proj { a, .. } | E::Get { key: a, .. } => {
+            guard_vars_in_e(a, state_set, out);
+        }
+        E::If { c, then, els } => {
+            guard_vars_in_c(c, state_set, out);
+            guard_vars_in_e(then, state_set, out);
+            guard_vars_in_e(els, state_set, out);
+        }
+    }
+}
+
+/// Canonicalizes an atomic comparison predicate over ℕ so equivalent guards and exact negations
+/// collapse to one canonical representative (e.g. `0 < x`, `1 <= x`, `x <= 0`, `x < 1` -> `x = 0`;
+/// `x < 3`, `3 <= x`, `x <= 2` -> `x <= 2`; `a < b` -> `b <= a`).
+pub fn canonicalize_predicate(raw: &C) -> Option<C> {
+    let mut cur = raw;
+    while let C::Not { x } = cur {
+        cur = x;
+    }
+    match cur {
+        C::Eq { a, b } => {
+            if !is_plain_e(a) || !is_plain_e(b) {
+                return None;
+            }
+            let a = simp_e_const(a);
+            let b = simp_e_const(b);
+            if (is_const_e(&a) && is_const_e(&b)) || a == b {
+                return None;
+            }
+            let (a, b) = match (&a, &b) {
+                (E::Const { .. }, _) if !matches!(b, E::Const { .. }) => (b, a),
+                (_, E::Const { .. }) => (a, b),
+                _ => {
+                    let ka = serde_json::to_string(&a).unwrap_or_default();
+                    let kb = serde_json::to_string(&b).unwrap_or_default();
+                    if ka > kb { (b, a) } else { (a, b) }
+                }
+            };
+            Some(C::eq(a, b))
+        }
+        C::Lt { a, b } => {
+            if !is_plain_e(a) || !is_plain_e(b) {
+                return None;
+            }
+            let a = simp_e_const(a);
+            let b = simp_e_const(b);
+            if (is_const_e(&a) && is_const_e(&b)) || a == b {
+                return None;
+            }
+            if matches!(a, E::Const { value: 0 }) {
+                return Some(C::eq(b, E::konst(0)));
+            }
+            if let E::Const { value: vb } = b {
+                return match vb {
+                    0 => None,
+                    1 => Some(C::eq(a, E::konst(0))),
+                    _ => Some(C::le(a, E::konst(vb - 1))),
+                };
+            }
+            if let E::Const { value: va } = a {
+                return Some(C::le(b, E::konst(va)));
+            }
+            // Over ℕ: a < b <=> !(b <= a)
+            Some(C::le(b, a))
+        }
+        C::Le { a, b } => {
+            if !is_plain_e(a) || !is_plain_e(b) {
+                return None;
+            }
+            let a = simp_e_const(a);
+            let b = simp_e_const(b);
+            if (is_const_e(&a) && is_const_e(&b)) || a == b {
+                return None;
+            }
+            if let E::Const { value: vb } = b {
+                return if vb == 0 {
+                    Some(C::eq(a, E::konst(0)))
+                } else {
+                    Some(C::le(a, E::konst(vb)))
+                };
+            }
+            if let E::Const { value: va } = a {
+                return match va {
+                    0 => None,
+                    1 => Some(C::eq(b, E::konst(0))),
+                    _ => Some(C::le(b, E::konst(va - 1))),
+                };
+            }
+            Some(C::le(a, b))
+        }
+        _ => None,
+    }
+}
+
+fn collect_atomic_preds_c(
+    c: &C,
+    score: usize,
+    excluded_inputs: &[String],
+    state_set: &HashSet<String>,
+    map_set: &HashSet<String>,
+    out: &mut HashMap<String, (C, usize)>,
+) {
+    match c {
+        C::Flag { .. } | C::All { .. } => {}
+        C::Not { x } => collect_atomic_preds_c(x, score, excluded_inputs, state_set, map_set, out),
+        C::And { xs } | C::Or { xs } => {
+            for x in xs {
+                collect_atomic_preds_c(x, score, excluded_inputs, state_set, map_set, out);
+            }
+        }
+        C::Lt { a, b } | C::Le { a, b } | C::Eq { a, b } => {
+            collect_atomic_preds_e(a, score, excluded_inputs, state_set, map_set, out);
+            collect_atomic_preds_e(b, score, excluded_inputs, state_set, map_set, out);
+            let Some(canon) = canonicalize_predicate(c) else {
+                return;
+            };
+            if !is_plain_c(&canon)
+                || mentions_any_c(&canon, excluded_inputs)
+                || !has_state_or_map_access_c(&canon, state_set, map_set)
+            {
+                return;
+            }
+            let Ok(key) = serde_json::to_string(&canon) else {
+                return;
+            };
+            out.entry(key)
+                .and_modify(|(_, s)| {
+                    if score < *s {
+                        *s = score;
+                    }
+                })
+                .or_insert((canon, score));
+        }
+    }
+}
+
+fn collect_atomic_preds_e(
+    e: &E,
+    score: usize,
+    excluded_inputs: &[String],
+    state_set: &HashSet<String>,
+    map_set: &HashSet<String>,
+    out: &mut HashMap<String, (C, usize)>,
+) {
+    match e {
+        E::Var { .. } | E::Const { .. } => {}
+        E::Add { a, b }
+        | E::Sub { a, b }
+        | E::Min { a, b }
+        | E::Max { a, b }
+        | E::Prod { a, b }
+        | E::Tup { a, b } => {
+            collect_atomic_preds_e(a, score, excluded_inputs, state_set, map_set, out);
+            collect_atomic_preds_e(b, score, excluded_inputs, state_set, map_set, out);
+        }
+        E::Mul { a, .. } | E::Proj { a, .. } | E::Get { key: a, .. } => {
+            collect_atomic_preds_e(a, score, excluded_inputs, state_set, map_set, out);
+        }
+        E::If { c, then, els } => {
+            collect_atomic_preds_c(c, score, excluded_inputs, state_set, map_set, out);
+            collect_atomic_preds_e(then, score, excluded_inputs, state_set, map_set, out);
+            collect_atomic_preds_e(els, score, excluded_inputs, state_set, map_set, out);
+        }
+    }
+}
+
+/// Mines state-only atomic threshold/guard predicates from a `Machine`'s step branches, inlined
+/// step flags, laws, assume, and optional liveness `from`/`to`/`helpful`.
+pub fn mine_predicates_machine(
+    m: &Machine,
+    laws: &[Law],
+    from: Option<&C>,
+    to: Option<&C>,
+    helpful: Option<&[(C, IndexMap<String, E>)]>,
+) -> Vec<C> {
+    let flag_map = inline_flag_map(m);
+    let flag_sub = Subst {
+        vars: IndexMap::new(),
+        maps: IndexMap::new(),
+        flags: flag_map.clone(),
+    };
+    let state_set: HashSet<String> = m.state.keys().cloned().collect();
+    let map_set: HashSet<String> = m
+        .maps
+        .as_ref()
+        .map(|ms| ms.keys().cloned().collect())
+        .unwrap_or_default();
+    let mut excluded_inputs = m.inputs.clone();
+    if let Some(im) = &m.input_maps {
+        excluded_inputs.extend(im.iter().cloned());
+    }
+    let mut out: HashMap<String, (C, usize)> = HashMap::new();
+
+    for cond in flag_map.values() {
+        collect_atomic_preds_c(cond, 10, &excluded_inputs, &state_set, &map_set, &mut out);
+    }
+    if let Some(st_map) = &m.step.state {
+        for e in st_map.values() {
+            let inlined = subst_e(e, &flag_sub);
+            collect_atomic_preds_e(&inlined, 10, &excluded_inputs, &state_set, &map_set, &mut out);
+        }
+    }
+    if let Some(m_map) = &m.step.maps {
+        for mu in m_map.values() {
+            let val_e = match mu {
+                MapUpdate::Point { value, .. } => value,
+                MapUpdate::Each { value, .. } => value,
+            };
+            let inlined = subst_e(val_e, &flag_sub);
+            collect_atomic_preds_e(&inlined, 10, &excluded_inputs, &state_set, &map_set, &mut out);
+        }
+    }
+    if let Some(fr) = from {
+        collect_atomic_preds_c(fr, 20, &excluded_inputs, &state_set, &map_set, &mut out);
+    }
+    if let Some(t) = to {
+        collect_atomic_preds_c(t, 20, &excluded_inputs, &state_set, &map_set, &mut out);
+    }
+    if let Some(hp) = helpful {
+        for (w, hreq) in hp {
+            collect_atomic_preds_c(w, 20, &excluded_inputs, &state_set, &map_set, &mut out);
+            let hsub = Subst {
+                vars: hreq.clone(),
+                maps: IndexMap::new(),
+                flags: flag_map.clone(),
+            };
+            if let Some(st_map) = &m.step.state {
+                for e in st_map.values() {
+                    let se = subst_e(e, &hsub);
+                    collect_atomic_preds_e(&se, 18, &excluded_inputs, &state_set, &map_set, &mut out);
+                }
+            }
+            if let Some(ass) = &m.assume {
+                let sa = subst_c(ass, &hsub);
+                collect_atomic_preds_c(&sa, 25, &excluded_inputs, &state_set, &map_set, &mut out);
+            }
+        }
+    }
+    for law in laws {
+        if law.forall.is_none() {
+            collect_atomic_preds_c(&law.holds, 30, &excluded_inputs, &state_set, &map_set, &mut out);
+        }
+    }
+    if let Some(ass) = &m.assume {
+        let sa = subst_c(ass, &flag_sub);
+        collect_atomic_preds_c(&sa, 30, &excluded_inputs, &state_set, &map_set, &mut out);
+    }
+    for s in m.state.keys() {
+        let z = C::eq(E::var(s.clone()), E::konst(0));
+        collect_atomic_preds_c(&z, 40, &excluded_inputs, &state_set, &map_set, &mut out);
+    }
+
+    let mut list: Vec<(C, usize, usize, String)> = out
+        .into_iter()
+        .map(|(k, (p, sc))| {
+            let sz = ast_size_c(&p);
+            (p, sc, sz, k)
+        })
+        .collect();
+    list.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
+    list.into_iter().map(|(p, _, _, _)| p).collect()
+}
+
+/// Mines state-only atomic threshold/guard predicates from a `Loop`'s body branches, `cond`,
+/// `assume`, and `laws`.
+pub fn mine_predicates_loop(lp: &Loop, laws: &[Law]) -> Vec<C> {
+    let state_set: HashSet<String> = lp.state.keys().cloned().collect();
+    let empty_maps: HashSet<String> = HashSet::new();
+    let mut out: HashMap<String, (C, usize)> = HashMap::new();
+
+    for e in lp.body.values() {
+        collect_atomic_preds_e(e, 10, &lp.inputs, &state_set, &empty_maps, &mut out);
+    }
+    collect_atomic_preds_c(&lp.cond, 20, &lp.inputs, &state_set, &empty_maps, &mut out);
+    for law in laws {
+        if law.forall.is_none() {
+            collect_atomic_preds_c(&law.holds, 30, &lp.inputs, &state_set, &empty_maps, &mut out);
+        }
+    }
+    if let Some(ass) = &lp.assume {
+        collect_atomic_preds_c(ass, 30, &lp.inputs, &state_set, &empty_maps, &mut out);
+    }
+    for s in lp.state.keys() {
+        let z = C::eq(E::var(s.clone()), E::konst(0));
+        collect_atomic_preds_c(&z, 40, &lp.inputs, &state_set, &empty_maps, &mut out);
+    }
+
+    let mut list: Vec<(C, usize, usize, String)> = out
+        .into_iter()
+        .map(|(k, (p, sc))| {
+            let sz = ast_size_c(&p);
+            (p, sc, sz, k)
+        })
+        .collect();
+    list.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
+    list.into_iter().map(|(p, _, _, _)| p).collect()
+}
+
+/// Lifts a potential table `(mask, value)` over predicate bitmasks `preds` into a compact,
+/// don't-care-minimized decision tree `E` using single atomic predicate `if` branches.
+pub fn build_predicate_tree_e(preds: &[C], entries: &[(u64, u64)]) -> E {
+    if entries.is_empty() {
+        return E::konst(0);
+    }
+    let first_val = entries[0].1;
+    if entries.iter().all(|&(_, v)| v == first_val) {
+        return E::konst(first_val);
+    }
+    let mut best_bit: Option<usize> = None;
+    let mut best_score = usize::MAX;
+    for i in 0..preds.len() {
+        let bit = 1u64 << i;
+        let mut t_vals: HashSet<u64> = HashSet::new();
+        let mut f_vals: HashSet<u64> = HashSet::new();
+        for &(mask, val) in entries {
+            if (mask & bit) != 0 {
+                t_vals.insert(val);
+            } else {
+                f_vals.insert(val);
+            }
+        }
+        if t_vals.is_empty() || f_vals.is_empty() {
+            continue;
+        }
+        let mut score = (t_vals.len() + f_vals.len()) * 100 + i;
+        if t_vals.len() == 1 {
+            score = score.saturating_sub(50);
+        }
+        if f_vals.len() == 1 {
+            score = score.saturating_sub(50);
+        }
+        if score < best_score {
+            best_score = score;
+            best_bit = Some(i);
+        }
+    }
+    let Some(bi) = best_bit else {
+        return E::konst(first_val);
+    };
+    let bit = 1u64 << bi;
+    let t_side: Vec<(u64, u64)> = entries.iter().copied().filter(|&(m, _)| (m & bit) != 0).collect();
+    let f_side: Vec<(u64, u64)> = entries.iter().copied().filter(|&(m, _)| (m & bit) == 0).collect();
+    let te = build_predicate_tree_e(preds, &t_side);
+    let fe = build_predicate_tree_e(preds, &f_side);
+    if te == fe {
+        te
+    } else {
+        simp_e_const(&E::ite(preds[bi].clone(), te, fe))
+    }
+}
+
+fn eval_mask<F: Fn(&C) -> Option<bool>>(preds: &[C], eval_p: F) -> Option<u64> {
+    let mut mask = 0u64;
+    for (i, p) in preds.iter().enumerate() {
+        let b = eval_p(p)?;
+        if b {
+            mask |= 1u64 << i;
+        }
+    }
+    Some(mask)
+}
+
+fn predicate_sig<S, F: Fn(&C, &S) -> Option<bool>>(
+    p: &C,
+    states: &[S],
+    eval_p: &F,
+) -> Option<(Vec<bool>, Vec<bool>, bool)> {
+    let lim = states.len().min(160);
+    let mut sig = Vec::with_capacity(lim);
+    let mut comp = Vec::with_capacity(lim);
+    let mut has_t = false;
+    let mut has_f = false;
+    for s in states.iter().take(lim) {
+        let b = eval_p(p, s)?;
+        if b {
+            has_t = true;
+        } else {
+            has_f = true;
+        }
+        sig.push(b);
+        comp.push(!b);
+    }
+    Some((sig, comp, has_t && has_f))
+}
+
+fn select_initial_predicates<S, F: Fn(&C, &S) -> Option<bool>>(
+    pool: &[C],
+    states: &[S],
+    eval_p: &F,
+    max_init: usize,
+    deprioritize: &[String],
+) -> Vec<C> {
+    let mut seen: HashSet<Vec<bool>> = HashSet::new();
+    let mut primary = Vec::new();
+    let mut secondary = Vec::new();
+    for p in pool {
+        let Some((sig, comp, varies)) = predicate_sig(p, states, eval_p) else {
+            continue;
+        };
+        if !varies || seen.contains(&sig) || seen.contains(&comp) {
+            continue;
+        }
+        seen.insert(sig);
+        if !deprioritize.is_empty() && mentions_any_c(p, deprioritize) {
+            secondary.push(p.clone());
+        } else {
+            primary.push(p.clone());
+        }
+    }
+    let mut chosen = if primary.is_empty() { secondary } else { primary };
+    chosen.truncate(max_init);
+    chosen
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refine_predicate<S, FE, FV>(
+    active_preds: &[C],
+    pred_pool: &[C],
+    conflict_pairs: &[(S, S)],
+    all_states: &[S],
+    eval_p: &FE,
+    val_var: &FV,
+    state_vars: &[String],
+    params: &[String],
+    guard_vars: &HashSet<String>,
+    avoid_vars: &[String],
+) -> Option<C>
+where
+    FE: Fn(&C, &S) -> Option<bool>,
+    FV: Fn(&str, &S) -> Option<u64>,
+{
+    if conflict_pairs.is_empty() {
+        return None;
+    }
+    let active_keys: HashSet<String> = active_preds
+        .iter()
+        .filter_map(|p| serde_json::to_string(p).ok())
+        .collect();
+    let mut active_sigs: HashSet<Vec<bool>> = HashSet::new();
+    for ap in active_preds {
+        if let Some((sig, comp, _)) = predicate_sig(ap, all_states, eval_p) {
+            active_sigs.insert(sig);
+            active_sigs.insert(comp);
+        }
+    }
+
+    let is_novel = |p: &C| -> bool {
+        let Ok(k) = serde_json::to_string(p) else {
+            return false;
+        };
+        if active_keys.contains(&k) {
+            return false;
+        }
+        let Some((sig, comp, varies)) = predicate_sig(p, all_states, eval_p) else {
+            return false;
+        };
+        varies && !active_sigs.contains(&sig) && !active_sigs.contains(&comp)
+    };
+
+    let split_count = |p: &C| -> i64 {
+        let mut cnt = 0i64;
+        for (sa, sb) in conflict_pairs {
+            if let (Some(a), Some(b)) = (eval_p(p, sa), eval_p(p, sb)) {
+                if a != b {
+                    cnt += 1;
+                }
+            }
+        }
+        cnt
+    };
+
+    // 1. Unused mined predicates from the rule's AST / flags / laws.
+    let mut best_pool: Option<(C, i64)> = None;
+    for (idx, p) in pred_pool.iter().enumerate() {
+        if !is_novel(p) {
+            continue;
+        }
+        let splits = split_count(p);
+        if splits == 0 {
+            continue;
+        }
+        let avoid_pen = if !avoid_vars.is_empty() && mentions_any_c(p, avoid_vars) {
+            -400
+        } else {
+            0
+        };
+        let score = splits * 1000 + avoid_pen - (idx as i64) * 5 - (ast_size_c(p) as i64);
+        if best_pool.as_ref().is_none_or(|(_, bs)| score > *bs) {
+            best_pool = Some((p.clone(), score));
+        }
+    }
+    if let Some((p, _)) = best_pool {
+        return Some(p);
+    }
+
+    // 2. Synthesize distinguishing threshold / param-relative / relational boundary predicate.
+    let mut var_range: HashMap<String, i64> = HashMap::new();
+    let sample_lim = all_states.len().min(160);
+    for x in state_vars {
+        let mut lo = u64::MAX;
+        let mut hi = 0u64;
+        for s in all_states.iter().take(sample_lim) {
+            if let Some(v) = val_var(x, s) {
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+        var_range.insert(
+            x.clone(),
+            if lo <= hi { (hi - lo).min(1000) as i64 } else { 1000 },
+        );
+    }
+
+    let mut synth_cands: HashMap<String, (C, i64)> = HashMap::new();
+    let mut add_cand = |raw: C, bonus: i64| {
+        let Some(p) = canonicalize_predicate(&raw) else {
+            return;
+        };
+        if !is_novel(&p) {
+            return;
+        }
+        let splits = split_count(&p);
+        if splits == 0 {
+            return;
+        }
+        let Ok(key) = serde_json::to_string(&p) else {
+            return;
+        };
+        let score = splits * 1000 + bonus - (ast_size_c(&p) as i64);
+        synth_cands
+            .entry(key)
+            .and_modify(|(_, bs)| {
+                if score > *bs {
+                    *bs = score;
+                }
+            })
+            .or_insert((p, score));
+    };
+
+    for (sa, sb) in conflict_pairs.iter().take(16) {
+        for x in state_vars {
+            let (Some(va), Some(vb)) = (val_var(x, sa), val_var(x, sb)) else {
+                continue;
+            };
+            if va == vb {
+                continue;
+            }
+            let g_bonus = if guard_vars.contains(x) { 1000 } else { 0 };
+            let a_pen = if avoid_vars.contains(x) { -600 } else { 0 };
+            let range_pen = (var_range.get(x).copied().unwrap_or(100) * 4).min(300);
+            let lo_val = va.min(vb);
+            if lo_val <= 24 {
+                add_cand(
+                    C::le(E::var(x.clone()), E::konst(lo_val)),
+                    g_bonus + a_pen - (lo_val as i64) * 15 - range_pen,
+                );
+            }
+            for pm in params {
+                if val_var(pm, sa).is_none() || val_var(pm, sb).is_none() {
+                    continue;
+                }
+                add_cand(C::le(E::var(x.clone()), E::var(pm.clone())), g_bonus + a_pen + 120);
+                add_cand(C::le(E::var(pm.clone()), E::var(x.clone())), g_bonus + a_pen + 120);
+                add_cand(
+                    C::le(E::var(x.clone()), E::add(E::var(pm.clone()), E::konst(1))),
+                    g_bonus + a_pen + 60,
+                );
+                add_cand(
+                    C::le(E::var(pm.clone()), E::add(E::var(x.clone()), E::konst(1))),
+                    g_bonus + a_pen + 60,
+                );
+            }
+        }
+        for i in 0..state_vars.len().min(6) {
+            for j in (i + 1)..state_vars.len().min(6) {
+                let (x, y) = (&state_vars[i], &state_vars[j]);
+                if let (Some(xa), Some(ya), Some(xb), Some(yb)) = (
+                    val_var(x, sa),
+                    val_var(y, sa),
+                    val_var(x, sb),
+                    val_var(y, sb),
+                ) {
+                    if (xa <= ya) != (xb <= yb) {
+                        let gb = if guard_vars.contains(x) || guard_vars.contains(y) {
+                            500
+                        } else {
+                            0
+                        };
+                        add_cand(C::le(E::var(x.clone()), E::var(y.clone())), gb);
+                    }
+                }
+            }
+        }
+    }
+
+    synth_cands
+        .into_values()
+        .max_by_key(|(_, sc)| *sc)
+        .map(|(p, _)| p)
+}
+
 fn build_mode_table_e(mode_expr: &E, entries: &[(u64, u64)]) -> E {
     if entries.is_empty() {
         return E::konst(0);
@@ -1974,6 +2695,7 @@ struct LiveSampleStep {
     params: Env,
     before: State,
     after: State,
+    req: Request,
     must_lower: bool,
 }
 
@@ -2100,6 +2822,7 @@ pub fn synthesize_leads_to_with_games(
                     params: params.clone(),
                     before: st.clone(),
                     after: next.clone(),
+                    req,
                     must_lower,
                 });
             } else if matches!(eval_c(to, params, &next, &plain), Ok(true)) {
@@ -2112,14 +2835,29 @@ pub fn synthesize_leads_to_with_games(
         Some(next)
     };
 
-    for _ in 0..40 {
+    let draw_valid_params_m = |rng: &mut SeededRng| -> Option<Env> {
+        for _ in 0..16 {
+            let mut params = Env::new();
+            for p in &plain.params {
+                params.insert(p.clone(), pool[rng.next_below(pool.len() as u64) as usize]);
+            }
+            if let Some(pre) = &plain.pre {
+                if !matches!(eval_c(pre, &params, &State::default(), &plain), Ok(true)) {
+                    continue;
+                }
+            }
+            return Some(params);
+        }
+        None
+    };
+
+    for _ in 0..48 {
         if steps.len() >= 220 {
             break;
         }
-        let mut params = Env::new();
-        for p in &plain.params {
-            params.insert(p.clone(), pool[rng.next_below(pool.len() as u64) as usize]);
-        }
+        let Some(params) = draw_valid_params_m(&mut rng) else {
+            continue;
+        };
         let Ok(mut st) = init_state(&plain, &params) else {
             continue;
         };
@@ -2170,15 +2908,9 @@ pub fn synthesize_leads_to_with_games(
         if steps.len() >= 320 {
             break;
         }
-        let mut params = Env::new();
-        for p in &plain.params {
-            params.insert(p.clone(), pool[rng.next_below(pool.len() as u64) as usize]);
-        }
-        if let Some(pre) = &plain.pre {
-            if !matches!(eval_c(pre, &params, &State::default(), &plain), Ok(true)) {
-                continue;
-            }
-        }
+        let Some(params) = draw_valid_params_m(&mut rng) else {
+            continue;
+        };
         let mut st = State::default();
         for s in plain.state.keys() {
             st.scalars
@@ -2336,6 +3068,24 @@ pub fn synthesize_leads_to_with_games(
             push_obs(E::sub(b.clone(), a.clone()));
             push_obs(E::sub(a.clone(), b.clone()));
             push_obs(E::sub(E::add(b, E::konst(1)), a));
+        }
+    }
+    for i in 0..state_vars.len().min(5) {
+        for j in (i + 1)..state_vars.len().min(5) {
+            push_obs(E::add(
+                E::var(state_vars[i].clone()),
+                E::var(state_vars[j].clone()),
+            ));
+        }
+    }
+    for i in 0..state_vars.len().min(4) {
+        for j in (i + 1)..state_vars.len().min(4) {
+            let xi = E::var(state_vars[i].clone());
+            let xj = E::var(state_vars[j].clone());
+            push_obs(E::add(E::mul(2, xi.clone()), xj.clone()));
+            push_obs(E::add(xi.clone(), E::mul(2, xj.clone())));
+            push_obs(E::add(E::mul(3, xi.clone()), xj.clone()));
+            push_obs(E::add(xi, E::mul(3, xj)));
         }
     }
 
@@ -2539,6 +3289,7 @@ pub fn synthesize_leads_to_with_games(
                                     params: ps,
                                     before: st,
                                     after: next,
+                                    req,
                                     must_lower: is_help,
                                 });
                                 learned = true;
@@ -2556,6 +3307,566 @@ pub fn synthesize_leads_to_with_games(
             }
         }
         if !learned {
+            break;
+        }
+    }
+
+    // --- Predicate-Abstracted Finite Mode Game + Spurious-Cycle CEGAR Refinement (Machine) ---
+    let pred_pool = mine_predicates_machine(&plain, laws, Some(from), Some(to), Some(&helpful_pairs));
+    let state_set: HashSet<String> = state_vars.iter().cloned().collect();
+    let param_set: HashSet<String> = plain.params.iter().cloned().collect();
+    let mut g_vars: HashSet<String> = HashSet::new();
+    let mut g_params_set: HashSet<String> = HashSet::new();
+    let flag_map = inline_flag_map(&plain);
+    let flag_sub = Subst {
+        vars: IndexMap::new(),
+        maps: IndexMap::new(),
+        flags: flag_map.clone(),
+    };
+    for cond in flag_map.values() {
+        guard_vars_in_c(cond, &state_set, &mut g_vars);
+        guard_vars_in_c(cond, &param_set, &mut g_params_set);
+    }
+    if let Some(st_map) = &plain.step.state {
+        for e in st_map.values() {
+            let inlined = subst_e(e, &flag_sub);
+            guard_vars_in_e(&inlined, &state_set, &mut g_vars);
+            guard_vars_in_e(&inlined, &param_set, &mut g_params_set);
+        }
+    }
+    guard_vars_in_c(from, &param_set, &mut g_params_set);
+    guard_vars_in_c(to, &param_set, &mut g_params_set);
+    let g_params: Vec<String> = plain
+        .params
+        .iter()
+        .filter(|p| g_params_set.contains(*p))
+        .cloned()
+        .collect();
+    let eval_pred_m = |p: &C, s: &(Env, State)| -> Option<bool> { eval_c(p, &s.0, &s.1, &plain).ok() };
+    let val_var_m = |name: &str, s: &(Env, State)| -> Option<u64> {
+        s.0.get(name).or_else(|| s.1.scalars.get(name)).copied()
+    };
+    let collect_sample_m_states = |cur_steps: &[LiveSampleStep]| -> Vec<(Env, State)> {
+        let mut out = Vec::new();
+        for st in cur_steps {
+            out.push((st.params.clone(), st.before.clone()));
+            if out.len() < 180 {
+                out.push((st.params.clone(), st.after.clone()));
+            }
+        }
+        for (ps, st) in &reaching_to {
+            if out.len() < 200 {
+                out.push((ps.clone(), st.clone()));
+            }
+        }
+        out
+    };
+    let max_preds = 7usize;
+    let max_cegar_rounds = 6usize;
+    let mut active_preds = select_initial_predicates(
+        &pred_pool,
+        &collect_sample_m_states(&steps),
+        &eval_pred_m,
+        4.min(max_preds),
+        &[],
+    );
+
+    for cegar_round in 0..=max_cegar_rounds {
+        if opts.budget.exhausted() {
+            break;
+        }
+        if active_preds.is_empty() && !pred_pool.is_empty() {
+            active_preds.push(pred_pool[0].clone());
+        }
+        let mut mask_set: BTreeSet<u64> = BTreeSet::new();
+        let mut proj_steps: Vec<(u64, u64, usize)> = Vec::new();
+        let mut proj_ok = true;
+        for (idx, st) in steps.iter().enumerate() {
+            let (Some(a), Some(b)) = (
+                eval_mask(&active_preds, |p| eval_c(p, &st.params, &st.before, &plain).ok()),
+                eval_mask(&active_preds, |p| eval_c(p, &st.params, &st.after, &plain).ok()),
+            ) else {
+                proj_ok = false;
+                break;
+            };
+            mask_set.insert(a);
+            mask_set.insert(b);
+            proj_steps.push((a, b, idx));
+        }
+        for (ps, st) in &reaching_to {
+            if let Some(a) = eval_mask(&active_preds, |p| eval_c(p, ps, st, &plain).ok()) {
+                mask_set.insert(a);
+            }
+        }
+        if !proj_ok || mask_set.is_empty() || mask_set.len() > 48 {
+            break;
+        }
+
+        let masks: Vec<u64> = mask_set.into_iter().collect();
+        let idx_of: HashMap<u64, usize> = masks.iter().enumerate().map(|(i, &m)| (m, i)).collect();
+        let k_modes = masks.len();
+        let lift_phi = |vals: &[u64]| -> E {
+            let entries: Vec<(u64, u64)> = masks
+                .iter()
+                .enumerate()
+                .map(|(u, &mk)| (mk, vals.get(u).copied().unwrap_or(0)))
+                .collect();
+            build_predicate_tree_e(&active_preds, &entries)
+        };
+
+        let mut cands: Vec<Vec<E>> = Vec::new();
+        let mut parity_adv_masks: Option<Vec<u64>> = None;
+
+        // 1. Abstract Parity Game over predicate-tuple modes
+        let sink = k_modes;
+        let mut p_owner: Vec<Player> = (0..=k_modes)
+            .map(|i| if i == sink { Player::Even } else { Player::Odd })
+            .collect();
+        let mut p_prio: Vec<u32> = (0..=k_modes).map(|i| if i == sink { 2 } else { 0 }).collect();
+        let mut p_edges = vec![ParityEdge { from: sink, to: sink }];
+        let mut seen_pe = HashSet::new();
+        let mut has_ml = false;
+        for &(fm, tm, sidx) in &proj_steps {
+            let st = &steps[sidx];
+            let (u, v) = (idx_of[&fm], idx_of[&tm]);
+            if !seen_pe.insert((u, v, st.must_lower)) {
+                continue;
+            }
+            if st.must_lower {
+                has_ml = true;
+                let mid = p_owner.len();
+                p_owner.push(Player::Odd);
+                p_prio.push(1);
+                p_edges.push(ParityEdge { from: u, to: mid });
+                p_edges.push(ParityEdge { from: mid, to: v });
+            } else {
+                p_edges.push(ParityEdge { from: u, to: v });
+            }
+        }
+        for (ps, st) in &reaching_to {
+            if let Some(a) = eval_mask(&active_preds, |p| eval_c(p, ps, st, &plain).ok()) {
+                if let Some(&u) = idx_of.get(&a) {
+                    p_edges.push(ParityEdge { from: u, to: sink });
+                }
+            }
+        }
+        for u in 0..k_modes {
+            if !p_edges.iter().any(|e| e.from == u) {
+                p_edges.push(ParityEdge { from: u, to: sink });
+            }
+        }
+        let mut pure_pred_parity: Option<Vec<E>> = None;
+        if has_ml {
+            let psol = solve_parity_game(&ParityGame {
+                num_vertices: p_owner.len(),
+                owner: p_owner,
+                priority: p_prio,
+                edges: p_edges,
+            });
+            if (0..k_modes).all(|u| psol.winners[u] == Player::Even) {
+                let dim = psol.lex_ranks_even.get(&0).map(|v| v.len()).unwrap_or(1);
+                let rank: Vec<E> = (0..dim)
+                    .map(|d| {
+                        let vals: Vec<u64> = (0..k_modes).map(|u| psol.lex_ranks_even[&u][d]).collect();
+                        lift_phi(&vals)
+                    })
+                    .collect();
+                pure_pred_parity = Some(rank.clone());
+                cands.push(rank);
+            } else if let Some(ref cyc) = psol.adversary_cycle {
+                let cm: Vec<u64> = cyc
+                    .cycle
+                    .iter()
+                    .filter(|&&v| v < k_modes)
+                    .map(|&v| masks[v])
+                    .collect();
+                if !cm.is_empty() {
+                    parity_adv_masks = Some(cm);
+                }
+            }
+        }
+
+        // 2. Abstract Mean-Payoff / Energy Amortized Potential + Lexicographic Secondary Observable
+        let mut best_obs_cycle: Option<(E, Vec<u64>, i64)> = None;
+        let sec_obs_len = observables.len().min(8);
+        for obs in &observables {
+            let mut edge_map: HashMap<(usize, usize, bool), i64> = HashMap::new();
+            let mut ok_obs = true;
+            let mut neg_cnt = 0i64;
+            let mut ml_cnt = 0i64;
+            for &(fm, tm, sidx) in &proj_steps {
+                let st = &steps[sidx];
+                let (Ok(va), Ok(vb)) = (
+                    eval_e(obs, &st.params, &st.before, &plain),
+                    eval_e(obs, &st.params, &st.after, &plain),
+                ) else {
+                    ok_obs = false;
+                    break;
+                };
+                let delta = (vb as i64) - (va as i64);
+                if st.must_lower {
+                    ml_cnt += 1;
+                    if delta < 0 {
+                        neg_cnt += 1;
+                    }
+                }
+                let key = (idx_of[&fm], idx_of[&tm], st.must_lower);
+                edge_map
+                    .entry(key)
+                    .and_modify(|d| {
+                        if delta > *d {
+                            *d = delta;
+                        }
+                    })
+                    .or_insert(delta);
+            }
+            if !ok_obs || edge_map.is_empty() {
+                continue;
+            }
+            let trans: Vec<(usize, usize, i64, bool)> = edge_map
+                .into_iter()
+                .map(|((u, v, ml), d)| (u, v, d, ml))
+                .collect();
+            if let Some((q, phi)) = synthesize_amortized_potential(k_modes, &trans, 10) {
+                let scaled = if q == 1 { obs.clone() } else { E::mul(q, obs.clone()) };
+                cands.push(vec![simp_e_const(&E::add(scaled, lift_phi(&phi)))]);
+            } else if neg_cnt > 0 {
+                // Lexicographic secondary observable `[q·obs + Φ(predicates), obs2]`
+                for obs2 in &observables[..sec_obs_len] {
+                    if obs2 == obs {
+                        continue;
+                    }
+                    let mut lex_map: HashMap<(usize, usize, bool), i64> = HashMap::new();
+                    let mut ok2 = true;
+                    let mut helped2 = false;
+                    for &(fm, tm, sidx) in &proj_steps {
+                        let st = &steps[sidx];
+                        let (Ok(va), Ok(vb), Ok(v2a), Ok(v2b)) = (
+                            eval_e(obs, &st.params, &st.before, &plain),
+                            eval_e(obs, &st.params, &st.after, &plain),
+                            eval_e(obs2, &st.params, &st.before, &plain),
+                            eval_e(obs2, &st.params, &st.after, &plain),
+                        ) else {
+                            ok2 = false;
+                            break;
+                        };
+                        let delta = (vb as i64) - (va as i64);
+                        let inner_ok = if st.must_lower { v2b < v2a } else { v2b <= v2a };
+                        if st.must_lower && inner_ok && delta >= 0 {
+                            helped2 = true;
+                        }
+                        let outer_ml = !inner_ok;
+                        let key = (idx_of[&fm], idx_of[&tm], outer_ml);
+                        lex_map
+                            .entry(key)
+                            .and_modify(|d| {
+                                if delta > *d {
+                                    *d = delta;
+                                }
+                            })
+                            .or_insert(delta);
+                    }
+                    if !ok2 || !helped2 {
+                        continue;
+                    }
+                    let ltrans: Vec<(usize, usize, i64, bool)> = lex_map
+                        .into_iter()
+                        .map(|((u, v, ml), d)| (u, v, d, ml))
+                        .collect();
+                    if let Some((q, phi)) = synthesize_amortized_potential(k_modes, &ltrans, 8) {
+                        let scaled = if q == 1 { obs.clone() } else { E::mul(q, obs.clone()) };
+                        let outer = simp_e_const(&E::add(scaled, lift_phi(&phi)));
+                        cands.push(vec![outer, obs2.clone()]);
+                    }
+                }
+
+                // Extract abstract negative-energy adversary cycle for spurious-cycle CEGAR.
+                let esol = solve_energy_game(&WeightedGame {
+                    num_vertices: k_modes,
+                    owner: vec![Player::Odd; k_modes],
+                    edges: trans
+                        .iter()
+                        .map(|&(u, v, d, ml)| WeightedEdge {
+                            from: u,
+                            to: v,
+                            weight: 2 * (-d) - if ml { 1 } else { 0 },
+                        })
+                        .collect(),
+                });
+                if let Some(ref neg) = esol.negative_cycle {
+                    if !neg.vertices.is_empty() {
+                        let sc = (neg_cnt * 1000) / ml_cnt.max(1) - (ast_size_e(obs) as i64) * 10;
+                        if best_obs_cycle.as_ref().is_none_or(|(_, _, bsc)| sc > *bsc) {
+                            let cm: Vec<u64> = neg.vertices.iter().map(|&v| masks[v]).collect();
+                            best_obs_cycle = Some((obs.clone(), cm, sc));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(ref pr) = pure_pred_parity {
+            for obs in &observables[..observables.len().min(6)] {
+                let mut hybrid = pr.clone();
+                hybrid.push(obs.clone());
+                cands.push(hybrid);
+            }
+        }
+
+        let mut learned_wit = false;
+        let mut last_wit: Option<LiveSampleStep> = None;
+        for rank in cands {
+            if opts.budget.exhausted() {
+                break;
+            }
+            let key = serde_json::to_string(&rank).unwrap_or_default();
+            if !tried.insert(key) {
+                continue;
+            }
+            best_rank = Some(rank.clone());
+            let lv = make_lv(rank.clone(), levels.clone());
+            let v = prove_liveness(m, laws, &lv, opts);
+            if v.proven && v.checked {
+                return (v, Some(rank));
+            }
+            if let Some(ref w) = v.witness {
+                let mut ps = Env::new();
+                for p in &plain.params {
+                    ps.insert(p.clone(), w.get(p).copied().unwrap_or(0).max(0) as u64);
+                }
+                let mut st = State::default();
+                for s in plain.state.keys() {
+                    st.scalars
+                        .insert(s.clone(), w.get(s).copied().unwrap_or(0).max(0) as u64);
+                }
+                let mut req = Request::default();
+                for inp in &plain.inputs {
+                    req.scalars
+                        .insert(inp.clone(), w.get(inp).copied().unwrap_or(0).max(0) as u64);
+                }
+                if is_pending_m(from, to, &ps, &st, &plain)
+                    && matches!(allowed(&plain, &ps, &st, &req), Ok(true))
+                {
+                    if let Ok((next, _)) = step_state(&plain, &ps, &st, &req) {
+                        if is_pending_m(from, to, &ps, &next, &plain) {
+                            let is_help = v
+                                .goal
+                                .as_deref()
+                                .is_some_and(|g| g.contains("helpful request"));
+                            let rec = LiveSampleStep {
+                                params: ps,
+                                before: st,
+                                after: next,
+                                req,
+                                must_lower: is_help,
+                            };
+                            last_wit = Some(rec.clone());
+                            steps.push(rec);
+                            learned_wit = true;
+                        }
+                    }
+                }
+            }
+            last_verdict = v;
+            if learned_wit {
+                break;
+            }
+        }
+
+        if cegar_round >= max_cegar_rounds || active_preds.len() >= max_preds {
+            if !learned_wit {
+                break;
+            }
+            continue;
+        }
+
+        // Spurious-cycle concrete replay + predicate refinement
+        let mut conflict_pairs: Vec<((Env, State), (Env, State))> = Vec::new();
+        let mut avoid_vars: Vec<String> = Vec::new();
+        let state_key_m = |st: &State| -> Vec<u64> {
+            state_vars
+                .iter()
+                .map(|n| st.scalars.get(n).copied().unwrap_or(0))
+                .collect()
+        };
+
+        let replay_m_cycle = |cyc_masks: &[u64],
+                              target_obs: Option<&E>,
+                              conflicts: &mut Vec<((Env, State), (Env, State))>| {
+            if cyc_masks.is_empty() {
+                return;
+            }
+            let clen = cyc_masks.len();
+            let mut edge_wits: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
+            for &(fm, tm, sidx) in &proj_steps {
+                edge_wits.entry((fm, tm)).or_default().push(sidx);
+            }
+            if let Some(obs) = target_obs {
+                for arr in edge_wits.values_mut() {
+                    arr.sort_by(|&a, &b| {
+                        let da = eval_e(obs, &steps[a].params, &steps[a].after, &plain)
+                            .unwrap_or(0) as i64
+                            - eval_e(obs, &steps[a].params, &steps[a].before, &plain).unwrap_or(0)
+                                as i64;
+                        let db = eval_e(obs, &steps[b].params, &steps[b].after, &plain)
+                            .unwrap_or(0) as i64
+                            - eval_e(obs, &steps[b].params, &steps[b].before, &plain).unwrap_or(0)
+                                as i64;
+                        db.cmp(&da)
+                    });
+                }
+            }
+            let first_wits = edge_wits
+                .get(&(cyc_masks[0], cyc_masks[1 % clen]))
+                .cloned()
+                .unwrap_or_default();
+            for &seed_idx in first_wits.iter().take(4) {
+                let ps = steps[seed_idx].params.clone();
+                let mut cur = steps[seed_idx].before.clone();
+                let mut prev_slot: HashMap<usize, State> = HashMap::new();
+                let mut stuck = false;
+                for _lap in 0..10 {
+                    if stuck {
+                        break;
+                    }
+                    let lap_start_obs = target_obs
+                        .and_then(|o| eval_e(o, &ps, &cur, &plain).ok())
+                        .map(|v| v as i64);
+                    for j in 0..clen {
+                        let fm = cyc_masks[j];
+                        let tm = cyc_masks[(j + 1) % clen];
+                        if let Some(prev) = prev_slot.get(&j) {
+                            if state_key_m(prev) != state_key_m(&cur) {
+                                conflicts.push(((ps.clone(), prev.clone()), (ps.clone(), cur.clone())));
+                            }
+                        }
+                        prev_slot.insert(j, cur.clone());
+
+                        let wits = edge_wits.get(&(fm, tm)).cloned().unwrap_or_default();
+                        let mut cand_reqs: Vec<Request> =
+                            wits.iter().take(6).map(|&i| steps[i].req.clone()).collect();
+                        for (_, hreq) in &helpful_pairs {
+                            let mut r = Request::default();
+                            for inp in &plain.inputs {
+                                r.scalars.insert(inp.clone(), 0);
+                            }
+                            let mut ok = true;
+                            for (k_in, term) in hreq {
+                                if let Ok(val) = eval_e(term, &ps, &cur, &plain) {
+                                    r.scalars.insert(k_in.clone(), val);
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if ok {
+                                cand_reqs.push(r);
+                            }
+                        }
+                        let mut chosen: Option<(State, i64)> = None;
+                        for req in &cand_reqs {
+                            if !matches!(allowed(&plain, &ps, &cur, req), Ok(true)) {
+                                continue;
+                            }
+                            let Ok((next, _)) = step_state(&plain, &ps, &cur, req) else {
+                                continue;
+                            };
+                            if !is_pending_m(from, to, &ps, &next, &plain) {
+                                continue;
+                            }
+                            if eval_mask(&active_preds, |p| eval_c(p, &ps, &next, &plain).ok())
+                                != Some(tm)
+                            {
+                                continue;
+                            }
+                            let delta = target_obs
+                                .map(|o| {
+                                    eval_e(o, &ps, &next, &plain).unwrap_or(0) as i64
+                                        - eval_e(o, &ps, &cur, &plain).unwrap_or(0) as i64
+                                })
+                                .unwrap_or(0);
+                            if chosen.as_ref().is_none_or(|(_, bd)| delta > *bd) {
+                                chosen = Some((next, delta));
+                            }
+                        }
+                        if let Some((next, _)) = chosen {
+                            cur = next;
+                        } else {
+                            for &wi in wits.iter().take(3) {
+                                conflicts.push((
+                                    (ps.clone(), cur.clone()),
+                                    (steps[wi].params.clone(), steps[wi].before.clone()),
+                                ));
+                            }
+                            stuck = true;
+                            break;
+                        }
+                    }
+                    if !stuck {
+                        if let (Some(o), Some(s_obs)) = (target_obs, lap_start_obs) {
+                            if let Ok(e_obs) = eval_e(o, &ps, &cur, &plain) {
+                                if (e_obs as i64) < s_obs {
+                                    for &wi in first_wits.iter().take(2) {
+                                        conflicts.push((
+                                            (ps.clone(), cur.clone()),
+                                            (steps[wi].params.clone(), steps[wi].before.clone()),
+                                        ));
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        if let Some((ref obs, ref cm, _)) = best_obs_cycle {
+            if let E::Var { name } = obs {
+                avoid_vars.push(name.clone());
+            }
+            replay_m_cycle(cm, Some(obs), &mut conflict_pairs);
+        }
+        if conflict_pairs.is_empty() {
+            if let Some(ref cm) = parity_adv_masks {
+                replay_m_cycle(cm, None, &mut conflict_pairs);
+            }
+        }
+        if let Some(ref lw) = last_wit {
+            if let (Some(wm), Some(wt)) = (
+                eval_mask(&active_preds, |p| eval_c(p, &lw.params, &lw.before, &plain).ok()),
+                eval_mask(&active_preds, |p| eval_c(p, &lw.params, &lw.after, &plain).ok()),
+            ) {
+                for &(fm, tm, sidx) in &proj_steps {
+                    if fm == wm && (tm != wt || steps[sidx].must_lower != lw.must_lower) {
+                        conflict_pairs.push((
+                            (lw.params.clone(), lw.before.clone()),
+                            (steps[sidx].params.clone(), steps[sidx].before.clone()),
+                        ));
+                        if conflict_pairs.len() >= 6 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let all_m_states = collect_sample_m_states(&steps);
+        if let Some(p_new) = refine_predicate(
+            &active_preds,
+            &pred_pool,
+            &conflict_pairs,
+            &all_m_states,
+            &eval_pred_m,
+            &val_var_m,
+            &state_vars,
+            &g_params,
+            &g_vars,
+            &avoid_vars,
+        ) {
+            active_preds.push(p_new);
+            continue;
+        }
+        if !learned_wit {
             break;
         }
     }
@@ -2603,16 +3914,35 @@ pub fn synthesize_loop_rank_with_games(
     }
     let pool: Vec<u64> = pool_set.into_iter().collect();
     let mut rng = SeededRng::new(67);
-    let mut edges: Vec<(Env, Env, bool)> = Vec::new();
+    let mut edges: Vec<(Env, Env, Env, bool)> = Vec::new();
+    let mut reached_starts: Vec<Env> = Vec::new();
 
-    for _ in 0..40 {
-        let mut params = Env::new();
-        for p in &lp.params {
-            params.insert(p.clone(), pool[rng.next_below(pool.len() as u64) as usize]);
+    let draw_valid_params_l = |rng: &mut SeededRng| -> Option<Env> {
+        for _ in 0..16 {
+            let mut params = Env::new();
+            for p in &lp.params {
+                params.insert(p.clone(), pool[rng.next_below(pool.len() as u64) as usize]);
+            }
+            if let Some(pre) = &lp.pre {
+                if !matches!(eval_loop_c(pre, &params), Ok(true)) {
+                    continue;
+                }
+            }
+            return Some(params);
         }
+        None
+    };
+
+    for _ in 0..48 {
+        let Some(params) = draw_valid_params_l(&mut rng) else {
+            continue;
+        };
         let Some(mut env) = init_loop_env(lp, &params) else {
             continue;
         };
+        if matches!(eval_loop_c(&lp.cond, &env), Ok(true)) && reached_starts.len() < 40 {
+            reached_starts.push(env.clone());
+        }
         for _ in 0..30 {
             if edges.len() >= 240 {
                 break;
@@ -2625,7 +3955,7 @@ pub fn synthesize_loop_rank_with_games(
                 break;
             };
             let exits = !matches!(eval_loop_c(&lp.cond, &next), Ok(true));
-            edges.push((env.clone(), next.clone(), exits));
+            edges.push((env.clone(), next.clone(), inps, exits));
             if exits {
                 break;
             }
@@ -2636,15 +3966,9 @@ pub fn synthesize_loop_rank_with_games(
         if edges.len() >= 360 {
             break;
         }
-        let mut env = Env::new();
-        for p in &lp.params {
-            env.insert(p.clone(), pool[rng.next_below(pool.len() as u64) as usize]);
-        }
-        if let Some(pre) = &lp.pre {
-            if !matches!(eval_loop_c(pre, &env), Ok(true)) {
-                continue;
-            }
-        }
+        let Some(mut env) = draw_valid_params_l(&mut rng) else {
+            continue;
+        };
         for s in lp.state.keys() {
             env.insert(s.clone(), pool[rng.next_below(pool.len() as u64) as usize]);
         }
@@ -2660,7 +3984,7 @@ pub fn synthesize_loop_rank_with_games(
         }
         if let Some(next) = step_loop_env(lp, &env, &inps) {
             let exits = !matches!(eval_loop_c(&lp.cond, &next), Ok(true));
-            edges.push((env, next, exits));
+            edges.push((env, next, inps, exits));
         }
     }
 
@@ -2689,6 +4013,21 @@ pub fn synthesize_loop_rank_with_games(
             push_obs(E::sub(E::add(E::var(p.clone()), E::konst(1)), E::var(s.clone())));
         }
     }
+    let mut comps = Vec::new();
+    comparisons_in_c(&lp.cond, &mut comps);
+    if let Some(ass) = &lp.assume {
+        comparisons_in_c(ass, &mut comps);
+    }
+    for e in lp.body.values() {
+        comparisons_in_e(e, &mut comps);
+    }
+    for (a, b) in comps {
+        if !mentions_any_e(&a, &lp.inputs) && !mentions_any_e(&b, &lp.inputs) {
+            push_obs(E::sub(b.clone(), a.clone()));
+            push_obs(E::sub(a.clone(), b.clone()));
+            push_obs(E::sub(E::add(b, E::konst(1)), a));
+        }
+    }
     for i in 0..state_vars.len().min(5) {
         for j in (i + 1)..state_vars.len().min(5) {
             push_obs(E::add(
@@ -2697,8 +4036,20 @@ pub fn synthesize_loop_rank_with_games(
             ));
         }
     }
+    for i in 0..state_vars.len().min(4) {
+        for j in (i + 1)..state_vars.len().min(4) {
+            let xi = E::var(state_vars[i].clone());
+            let xj = E::var(state_vars[j].clone());
+            push_obs(E::add(E::mul(2, xi.clone()), xj.clone()));
+            push_obs(E::add(xi.clone(), E::mul(2, xj.clone())));
+            push_obs(E::add(E::mul(3, xi.clone()), xj.clone()));
+            push_obs(E::add(xi, E::mul(3, xj)));
+        }
+    }
 
     let mut tried: HashSet<String> = HashSet::new();
+    let mut best_rank: Option<Vec<E>> = None;
+
     for _round in 0..4 {
         if opts.budget.exhausted() {
             break;
@@ -2707,7 +4058,7 @@ pub fn synthesize_loop_rank_with_games(
         for mv in &state_vars {
             let m_vals_set: BTreeSet<u64> = edges
                 .iter()
-                .flat_map(|(s, t, _)| [s.get(mv).copied().unwrap_or(0), t.get(mv).copied().unwrap_or(0)])
+                .flat_map(|(s, t, _, _)| [s.get(mv).copied().unwrap_or(0), t.get(mv).copied().unwrap_or(0)])
                 .collect();
             if m_vals_set.len() < 2 || m_vals_set.len() > 24 {
                 continue;
@@ -2723,7 +4074,7 @@ pub fn synthesize_loop_rank_with_games(
             // 1. Parity mode rank
             let mut p_edges = vec![ParityEdge { from: k_modes, to: k_modes }];
             let mut seen_pe = HashSet::new();
-            for (s, t, exits) in &edges {
+            for (s, t, _, exits) in &edges {
                 let u = idx_of[&s[mv]];
                 let v = if *exits { k_modes } else { idx_of[&t[mv]] };
                 if seen_pe.insert((u, v)) {
@@ -2760,7 +4111,7 @@ pub fn synthesize_loop_rank_with_games(
                 }
                 let mut edge_map: HashMap<(usize, usize), i64> = HashMap::new();
                 let mut ok = true;
-                for (s, t, exits) in &edges {
+                for (s, t, _, exits) in &edges {
                     if *exits {
                         continue;
                     }
@@ -2807,6 +4158,9 @@ pub fn synthesize_loop_rank_with_games(
                 if !tried.insert(key) {
                     continue;
                 }
+                if best_rank.is_none() {
+                    best_rank = Some(rank.clone());
+                }
                 let v = prove_loop(lp, laws, &rank, opts);
                 if v.proven && v.checked {
                     return Some(rank);
@@ -2825,7 +4179,7 @@ pub fn synthesize_loop_rank_with_games(
                     }
                     if let Some(next) = step_loop_env(lp, &st, &inps) {
                         let exits = !matches!(eval_loop_c(&lp.cond, &next), Ok(true));
-                        edges.push((st, next, exits));
+                        edges.push((st, next, inps, exits));
                         learned = true;
                         break;
                     }
@@ -2839,6 +4193,485 @@ pub fn synthesize_loop_rank_with_games(
             break;
         }
     }
+
+    // --- Predicate-Abstracted Finite Mode Game + Spurious-Cycle CEGAR Refinement (Loop) ---
+    let pred_pool = mine_predicates_loop(lp, laws);
+    let state_set: HashSet<String> = state_vars.iter().cloned().collect();
+    let param_set: HashSet<String> = lp.params.iter().cloned().collect();
+    let mut g_vars: HashSet<String> = HashSet::new();
+    let mut g_params_set: HashSet<String> = HashSet::new();
+    for e in lp.body.values() {
+        guard_vars_in_e(e, &state_set, &mut g_vars);
+        guard_vars_in_e(e, &param_set, &mut g_params_set);
+    }
+    guard_vars_in_c(&lp.cond, &param_set, &mut g_params_set);
+    let g_params: Vec<String> = lp
+        .params
+        .iter()
+        .filter(|p| g_params_set.contains(*p))
+        .cloned()
+        .collect();
+    let eval_pred_l = |p: &C, s: &Env| -> Option<bool> { eval_loop_c(p, s).ok() };
+    let val_var_l = |name: &str, s: &Env| -> Option<u64> { s.get(name).copied() };
+    let collect_loop_states = |cur_edges: &[(Env, Env, Env, bool)]| -> Vec<Env> {
+        let mut out = Vec::new();
+        for (s, t, _, exits) in cur_edges {
+            out.push(s.clone());
+            if !*exits && out.len() < 180 {
+                out.push(t.clone());
+            }
+        }
+        out
+    };
+    let max_preds = 7usize;
+    let max_cegar_rounds = 6usize;
+    let mut active_preds = select_initial_predicates(
+        &pred_pool,
+        &collect_loop_states(&edges),
+        &eval_pred_l,
+        4.min(max_preds),
+        &[],
+    );
+
+    for cegar_round in 0..=max_cegar_rounds {
+        if opts.budget.exhausted() {
+            break;
+        }
+        if active_preds.is_empty() && !pred_pool.is_empty() {
+            active_preds.push(pred_pool[0].clone());
+        }
+        let mut mask_set: BTreeSet<u64> = BTreeSet::new();
+        let mut proj_edges: Vec<(u64, Option<u64>, usize)> = Vec::new();
+        let mut proj_ok = true;
+        for (idx, (s, t, _, exits)) in edges.iter().enumerate() {
+            let Some(a) = eval_mask(&active_preds, |p| eval_loop_c(p, s).ok()) else {
+                proj_ok = false;
+                break;
+            };
+            mask_set.insert(a);
+            if *exits {
+                proj_edges.push((a, None, idx));
+            } else {
+                let Some(b) = eval_mask(&active_preds, |p| eval_loop_c(p, t).ok()) else {
+                    proj_ok = false;
+                    break;
+                };
+                mask_set.insert(b);
+                proj_edges.push((a, Some(b), idx));
+            }
+        }
+        if !proj_ok || mask_set.is_empty() || mask_set.len() > 48 {
+            break;
+        }
+
+        let masks: Vec<u64> = mask_set.into_iter().collect();
+        let idx_of: HashMap<u64, usize> = masks.iter().enumerate().map(|(i, &m)| (m, i)).collect();
+        let k_modes = masks.len();
+        let lift_phi = |vals: &[u64]| -> E {
+            let entries: Vec<(u64, u64)> = masks
+                .iter()
+                .enumerate()
+                .map(|(u, &mk)| (mk, vals.get(u).copied().unwrap_or(0)))
+                .collect();
+            build_predicate_tree_e(&active_preds, &entries)
+        };
+
+        let mut cands: Vec<Vec<E>> = Vec::new();
+        let mut parity_adv_masks: Option<Vec<u64>> = None;
+
+        // 1. Abstract Parity Game
+        let mut p_edges = vec![ParityEdge { from: k_modes, to: k_modes }];
+        let mut seen_pe = HashSet::new();
+        for &(fm, tm_opt, _) in &proj_edges {
+            let u = idx_of[&fm];
+            let v = match tm_opt {
+                None => k_modes,
+                Some(tm) => idx_of[&tm],
+            };
+            if seen_pe.insert((u, v)) {
+                p_edges.push(ParityEdge { from: u, to: v });
+            }
+        }
+        let psol = solve_parity_game(&ParityGame {
+            num_vertices: k_modes + 1,
+            owner: (0..=k_modes)
+                .map(|i| if i == k_modes { Player::Even } else { Player::Odd })
+                .collect(),
+            priority: (0..=k_modes).map(|i| if i == k_modes { 2 } else { 1 }).collect(),
+            edges: p_edges,
+        });
+        if (0..k_modes).all(|u| psol.winners[u] == Player::Even) {
+            let dim = psol.lex_ranks_even.get(&0).map(|v| v.len()).unwrap_or(1);
+            let rank: Vec<E> = (0..dim)
+                .map(|d| {
+                    let vals: Vec<u64> = (0..k_modes).map(|u| psol.lex_ranks_even[&u][d]).collect();
+                    lift_phi(&vals)
+                })
+                .collect();
+            cands.push(rank);
+        } else if let Some(ref cyc) = psol.adversary_cycle {
+            let cm: Vec<u64> = cyc
+                .cycle
+                .iter()
+                .filter(|&&v| v < k_modes)
+                .map(|&v| masks[v])
+                .collect();
+            if !cm.is_empty() {
+                parity_adv_masks = Some(cm);
+            }
+        }
+
+        // 2. Abstract Mean-Payoff / Energy Amortized Potential + Lexicographic Secondary Observable
+        let staying: Vec<(u64, u64, usize)> = proj_edges
+            .iter()
+            .filter_map(|&(fm, tm_opt, idx)| tm_opt.map(|tm| (fm, tm, idx)))
+            .collect();
+        let mut best_obs_cycle: Option<(E, Vec<u64>, i64)> = None;
+        let sec_obs_len = observables.len().min(8);
+
+        for obs in &observables {
+            let mut edge_map: HashMap<(usize, usize), i64> = HashMap::new();
+            let mut ok = true;
+            let mut neg_cnt = 0i64;
+            for &(fm, tm, eidx) in &staying {
+                let (s, t, _, _) = &edges[eidx];
+                let (Ok(va), Ok(vb)) = (eval_loop_e(obs, s), eval_loop_e(obs, t)) else {
+                    ok = false;
+                    break;
+                };
+                let delta = (vb as i64) - (va as i64);
+                if delta < 0 {
+                    neg_cnt += 1;
+                }
+                let key = (idx_of[&fm], idx_of[&tm]);
+                edge_map
+                    .entry(key)
+                    .and_modify(|d| {
+                        if delta > *d {
+                            *d = delta;
+                        }
+                    })
+                    .or_insert(delta);
+            }
+            if !ok || edge_map.is_empty() {
+                continue;
+            }
+            let trans: Vec<(usize, usize, i64, bool)> = edge_map
+                .into_iter()
+                .map(|((u, v), d)| (u, v, d, true))
+                .collect();
+            if let Some((q, phi)) = synthesize_amortized_potential(k_modes, &trans, 10) {
+                let scaled = if q == 1 { obs.clone() } else { E::mul(q, obs.clone()) };
+                cands.push(vec![simp_e_const(&E::add(scaled, lift_phi(&phi)))]);
+            } else if neg_cnt > 0 {
+                for obs2 in &observables[..sec_obs_len] {
+                    if obs2 == obs {
+                        continue;
+                    }
+                    let mut lex_map: HashMap<(usize, usize, bool), i64> = HashMap::new();
+                    let mut ok2 = true;
+                    let mut helped2 = false;
+                    for &(fm, tm, eidx) in &staying {
+                        let (s, t, _, _) = &edges[eidx];
+                        let (Ok(va), Ok(vb), Ok(v2a), Ok(v2b)) = (
+                            eval_loop_e(obs, s),
+                            eval_loop_e(obs, t),
+                            eval_loop_e(obs2, s),
+                            eval_loop_e(obs2, t),
+                        ) else {
+                            ok2 = false;
+                            break;
+                        };
+                        let delta = (vb as i64) - (va as i64);
+                        let inner_drops = v2b < v2a;
+                        if inner_drops && delta >= 0 {
+                            helped2 = true;
+                        }
+                        let outer_ml = !inner_drops;
+                        let key = (idx_of[&fm], idx_of[&tm], outer_ml);
+                        lex_map
+                            .entry(key)
+                            .and_modify(|d| {
+                                if delta > *d {
+                                    *d = delta;
+                                }
+                            })
+                            .or_insert(delta);
+                    }
+                    if !ok2 || !helped2 {
+                        continue;
+                    }
+                    let ltrans: Vec<(usize, usize, i64, bool)> = lex_map
+                        .into_iter()
+                        .map(|((u, v, ml), d)| (u, v, d, ml))
+                        .collect();
+                    if let Some((q, phi)) = synthesize_amortized_potential(k_modes, &ltrans, 8) {
+                        let scaled = if q == 1 { obs.clone() } else { E::mul(q, obs.clone()) };
+                        let outer = simp_e_const(&E::add(scaled, lift_phi(&phi)));
+                        cands.push(vec![outer, obs2.clone()]);
+                    }
+                }
+
+                let esol = solve_energy_game(&WeightedGame {
+                    num_vertices: k_modes,
+                    owner: vec![Player::Odd; k_modes],
+                    edges: trans
+                        .iter()
+                        .map(|&(u, v, d, _)| WeightedEdge {
+                            from: u,
+                            to: v,
+                            weight: 2 * (-d) - 1,
+                        })
+                        .collect(),
+                });
+                if let Some(ref neg) = esol.negative_cycle {
+                    if !neg.vertices.is_empty() {
+                        let sc = (neg_cnt * 1000) / (staying.len().max(1) as i64)
+                            - (ast_size_e(obs) as i64) * 10;
+                        if best_obs_cycle.as_ref().is_none_or(|(_, _, bsc)| sc > *bsc) {
+                            let cm: Vec<u64> = neg.vertices.iter().map(|&v| masks[v]).collect();
+                            best_obs_cycle = Some((obs.clone(), cm, sc));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut learned_wit = false;
+        let mut last_wit: Option<(Env, Env, bool)> = None;
+        for rank in cands {
+            if opts.budget.exhausted() {
+                break;
+            }
+            let key = serde_json::to_string(&rank).unwrap_or_default();
+            if !tried.insert(key) {
+                continue;
+            }
+            best_rank = Some(rank.clone());
+            let v = prove_loop(lp, laws, &rank, opts);
+            if v.proven && v.checked {
+                return Some(rank);
+            }
+            if let Some(ref w) = v.witness {
+                let mut st = Env::new();
+                for p in &lp.params {
+                    st.insert(p.clone(), w.get(p).copied().unwrap_or(0).max(0) as u64);
+                }
+                for s in &state_vars {
+                    st.insert(s.clone(), w.get(s).copied().unwrap_or(0).max(0) as u64);
+                }
+                let mut inps = Env::new();
+                for inp in &lp.inputs {
+                    inps.insert(inp.clone(), w.get(inp).copied().unwrap_or(0).max(0) as u64);
+                }
+                if let Some(next) = step_loop_env(lp, &st, &inps) {
+                    let exits = !matches!(eval_loop_c(&lp.cond, &next), Ok(true));
+                    last_wit = Some((st.clone(), next.clone(), exits));
+                    edges.push((st, next, inps, exits));
+                    learned_wit = true;
+                    break;
+                }
+            }
+        }
+
+        if cegar_round >= max_cegar_rounds || active_preds.len() >= max_preds {
+            if !learned_wit {
+                break;
+            }
+            continue;
+        }
+
+        let mut conflict_pairs: Vec<(Env, Env)> = Vec::new();
+        let mut avoid_vars: Vec<String> = Vec::new();
+        let env_key = |s: &Env| -> Vec<u64> {
+            state_vars.iter().map(|n| s.get(n).copied().unwrap_or(0)).collect()
+        };
+
+        let replay_l_cycle = |cyc_masks: &[u64],
+                              target_obs: Option<&E>,
+                              conflicts: &mut Vec<(Env, Env)>| {
+            if cyc_masks.is_empty() {
+                return;
+            }
+            let clen = cyc_masks.len();
+            let mut edge_wits: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
+            for &(fm, tm, eidx) in &staying {
+                edge_wits.entry((fm, tm)).or_default().push(eidx);
+            }
+            if let Some(obs) = target_obs {
+                for arr in edge_wits.values_mut() {
+                    arr.sort_by(|&a, &b| {
+                        let da = eval_loop_e(obs, &edges[a].1).unwrap_or(0) as i64
+                            - eval_loop_e(obs, &edges[a].0).unwrap_or(0) as i64;
+                        let db = eval_loop_e(obs, &edges[b].1).unwrap_or(0) as i64
+                            - eval_loop_e(obs, &edges[b].0).unwrap_or(0) as i64;
+                        db.cmp(&da)
+                    });
+                }
+            }
+            let first_wits = edge_wits
+                .get(&(cyc_masks[0], cyc_masks[1 % clen]))
+                .cloned()
+                .unwrap_or_default();
+            let mut seeds: Vec<Env> = first_wits
+                .iter()
+                .take(4)
+                .map(|&i| edges[i].0.clone())
+                .collect();
+            for rs in &reached_starts {
+                if eval_mask(&active_preds, |p| eval_loop_c(p, rs).ok()) == Some(cyc_masks[0]) {
+                    seeds.push(rs.clone());
+                    if seeds.len() >= 6 {
+                        break;
+                    }
+                }
+            }
+            for seed in seeds {
+                let mut cur = seed;
+                let mut prev_slot: HashMap<usize, Env> = HashMap::new();
+                let mut stuck = false;
+                for _lap in 0..12 {
+                    if stuck {
+                        break;
+                    }
+                    let lap_start_obs = target_obs
+                        .and_then(|o| eval_loop_e(o, &cur).ok())
+                        .map(|v| v as i64);
+                    for j in 0..clen {
+                        let fm = cyc_masks[j];
+                        let tm = cyc_masks[(j + 1) % clen];
+                        if let Some(prev) = prev_slot.get(&j) {
+                            if env_key(prev) != env_key(&cur) {
+                                conflicts.push((prev.clone(), cur.clone()));
+                            }
+                        }
+                        prev_slot.insert(j, cur.clone());
+
+                        let wits = edge_wits.get(&(fm, tm)).cloned().unwrap_or_default();
+                        let cand_inps: Vec<Env> = if wits.is_empty() {
+                            let mut z = Env::new();
+                            for x in &lp.inputs {
+                                z.insert(x.clone(), 0);
+                            }
+                            vec![z]
+                        } else {
+                            wits.iter().take(6).map(|&i| edges[i].2.clone()).collect()
+                        };
+                        let mut chosen: Option<(Env, i64)> = None;
+                        for inp in &cand_inps {
+                            let Some(next) = step_loop_env(lp, &cur, inp) else {
+                                continue;
+                            };
+                            if !matches!(eval_loop_c(&lp.cond, &next), Ok(true)) {
+                                continue;
+                            }
+                            if eval_mask(&active_preds, |p| eval_loop_c(p, &next).ok()) != Some(tm) {
+                                continue;
+                            }
+                            let delta = target_obs
+                                .map(|o| {
+                                    eval_loop_e(o, &next).unwrap_or(0) as i64
+                                        - eval_loop_e(o, &cur).unwrap_or(0) as i64
+                                })
+                                .unwrap_or(0);
+                            if chosen.as_ref().is_none_or(|(_, bd)| delta > *bd) {
+                                chosen = Some((next, delta));
+                            }
+                        }
+                        if let Some((next, _)) = chosen {
+                            cur = next;
+                        } else {
+                            for &wi in wits.iter().take(3) {
+                                conflicts.push((cur.clone(), edges[wi].0.clone()));
+                            }
+                            stuck = true;
+                            break;
+                        }
+                    }
+                    if !stuck {
+                        if let (Some(o), Some(s_obs)) = (target_obs, lap_start_obs) {
+                            if let Ok(e_obs) = eval_loop_e(o, &cur) {
+                                if (e_obs as i64) < s_obs {
+                                    for &wi in first_wits.iter().take(2) {
+                                        conflicts.push((cur.clone(), edges[wi].0.clone()));
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        if let Some((ref obs, ref cm, _)) = best_obs_cycle {
+            if let E::Var { name } = obs {
+                avoid_vars.push(name.clone());
+            }
+            replay_l_cycle(cm, Some(obs), &mut conflict_pairs);
+        }
+        if conflict_pairs.is_empty() {
+            if let Some(ref cm) = parity_adv_masks {
+                replay_l_cycle(cm, None, &mut conflict_pairs);
+            }
+        }
+        if let Some((ref ws, ref wt, false)) = last_wit {
+            if let (Some(wm), Some(wtm)) = (
+                eval_mask(&active_preds, |p| eval_loop_c(p, ws).ok()),
+                eval_mask(&active_preds, |p| eval_loop_c(p, wt).ok()),
+            ) {
+                for &(fm, tm, eidx) in &staying {
+                    if fm == wm && tm != wtm {
+                        conflict_pairs.push((ws.clone(), edges[eidx].0.clone()));
+                        if conflict_pairs.len() >= 6 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let all_l_states = collect_loop_states(&edges);
+        if let Some(p_new) = refine_predicate(
+            &active_preds,
+            &pred_pool,
+            &conflict_pairs,
+            &all_l_states,
+            &eval_pred_l,
+            &val_var_l,
+            &state_vars,
+            &g_params,
+            &g_vars,
+            &avoid_vars,
+        ) {
+            active_preds.push(p_new);
+            continue;
+        }
+        if !learned_wit {
+            break;
+        }
+    }
+
+    // Fallback: infer inductive helper invariants on `loop_machine(lp)` and re-verify best rank.
+    if let Some(ref rank) = best_rank {
+        if !opts.budget.exhausted() {
+            let lm = loop_machine(lp);
+            let inf_opts = InferOptions {
+                prove_opts: opts.clone(),
+                ..InferOptions::default()
+            };
+            let inf = infer_laws(&lm, laws, &inf_opts);
+            if !inf.laws.is_empty() {
+                let mut combined = laws.to_vec();
+                combined.extend(inf.laws);
+                let v = prove_loop(lp, &combined, rank, opts);
+                if v.proven && v.checked {
+                    return Some(rank.clone());
+                }
+            }
+        }
+    }
+
     None
 }
 
@@ -2865,20 +4698,47 @@ pub fn synthesize_loop_nonterm_with_games(lp: &Loop, opts: &mut ProveOptions) ->
         }
     };
 
-    for trial in 0..24 {
+    let mut pool_set: BTreeSet<u64> = [0, 1, 2, 3, 5].into_iter().collect();
+    for c in loop_constants(lp, &[]) {
+        if c <= 200 {
+            pool_set.insert(c);
+            if c > 0 {
+                pool_set.insert(c - 1);
+            }
+            pool_set.insert(c + 1);
+        }
+    }
+    let const_pool: Vec<u64> = pool_set.into_iter().collect();
+
+    for trial in 0..32 {
         if opts.budget.exhausted() {
             break;
         }
-        let bound = if trial < 8 { 3u64 } else { 6u64 };
-        let mut ps = Env::new();
-        for p in &lp.params {
-            let v = if trial < 3 {
-                trial as u64
-            } else {
-                rng.next_below(bound + 1)
-            };
-            ps.insert(p.clone(), v);
+        let bound = if trial < 10 { 4u64 } else { 8u64 };
+        let mut ps_opt: Option<Env> = None;
+        for tries in 0..16 {
+            let mut cand = Env::new();
+            for p in &lp.params {
+                let v = if trial < 3 && tries == 0 {
+                    (trial + 1) as u64
+                } else if tries % 3 == 0 {
+                    const_pool[rng.next_below(const_pool.len() as u64) as usize]
+                } else {
+                    rng.next_below(bound + 1)
+                };
+                cand.insert(p.clone(), v);
+            }
+            if let Some(pre) = &lp.pre {
+                if !matches!(eval_loop_c(pre, &cand), Ok(true)) {
+                    continue;
+                }
+            }
+            ps_opt = Some(cand);
+            break;
         }
+        let Some(ps) = ps_opt else {
+            continue;
+        };
         let Some(init_env) = init_loop_env(lp, &ps) else {
             continue;
         };
@@ -3053,15 +4913,823 @@ pub struct EnergyInvariantVerdict {
     pub proven: bool,
     pub checked: bool,
     pub law: Option<Law>,
+    pub helper_laws: Vec<Law>,
     pub min_credits: BTreeMap<u64, BigInt>,
+    pub predicates: Vec<C>,
+    pub cegar_rounds: usize,
     pub energy_solution: Option<EnergySolution>,
     pub counterexample: Option<EnergyCounterexample>,
     pub why: Option<String>,
 }
 
+/// Predicate-abstracted Energy Game inductive invariant synthesizer with spurious-cycle CEGAR
+/// refinement for machines WITHOUT an explicit discrete `mode` variable.
+pub fn synthesize_energy_invariant_predicates(
+    m: &Machine,
+    laws: &[Law],
+    resource: &E,
+    opts: &mut ProveOptions,
+) -> EnergyInvariantVerdict {
+    let mut rng = SeededRng::new(89);
+    let mut pool_set: BTreeSet<u64> = [0, 1, 2, 3, 5].into_iter().collect();
+    for c in machine_constants(m, laws) {
+        if c <= 200 {
+            pool_set.insert(c);
+            if c > 0 {
+                pool_set.insert(c - 1);
+            }
+            pool_set.insert(c + 1);
+        }
+    }
+    let const_pool: Vec<u64> = pool_set.into_iter().collect();
+    let state_vars: Vec<String> = m.state.keys().cloned().collect();
+    let mut res_var_set = BTreeSet::new();
+    collect_vars_e(resource, &mut res_var_set);
+    let res_vars: Vec<String> = res_var_set
+        .into_iter()
+        .filter(|v| m.state.contains_key(v))
+        .collect();
+    let non_res_key = |st: &State| -> Vec<u64> {
+        state_vars
+            .iter()
+            .filter(|v| !res_vars.contains(*v))
+            .map(|v| st.scalars.get(v).copied().unwrap_or(0))
+            .collect()
+    };
+    let bump_resource = |st: &State, extra: u64| -> State {
+        let mut out = st.clone();
+        for rv in &res_vars {
+            let cur = out.scalars.get(rv).copied().unwrap_or(0);
+            out.scalars.insert(rv.clone(), cur.saturating_add(extra));
+        }
+        out
+    };
+
+    let draw_valid_params = |rng: &mut SeededRng, bound: u64| -> Option<Env> {
+        for tries in 0..16 {
+            let mut ps = Env::new();
+            for p in &m.params {
+                let v = if tries % 3 == 0 {
+                    const_pool[rng.next_below(const_pool.len() as u64) as usize]
+                } else {
+                    rng.next_below(bound + 1)
+                };
+                ps.insert(p.clone(), v);
+            }
+            if let Some(pre) = &m.pre {
+                if !matches!(eval_c(pre, &ps, &State::default(), m), Ok(true)) {
+                    continue;
+                }
+            }
+            return Some(ps);
+        }
+        None
+    };
+
+    #[derive(Clone)]
+    struct EStep {
+        ps: Env,
+        s: State,
+        t: State,
+        req: Request,
+        delta: i64,
+    }
+
+    let mut raw_steps: Vec<EStep> = Vec::new();
+    let mut reached_starts: Vec<(Env, State)> = Vec::new();
+    let mut reached_nodes: Vec<(Env, State, Vec<Request>)> = Vec::new();
+
+    let probe_from = |ps: &Env,
+                      st: &State,
+                      bound: u64,
+                      rng: &mut SeededRng,
+                      raw_steps: &mut Vec<EStep>|
+     -> Option<(State, Request)> {
+        let Ok(r0) = eval_e(resource, ps, st, m) else {
+            return None;
+        };
+        let mut first: Option<(State, Request)> = None;
+        let mut seen_req: HashSet<Vec<u64>> = HashSet::new();
+        for k in 0..10 {
+            let mut req = Request::default();
+            let mut rk = Vec::with_capacity(m.inputs.len());
+            for inp in &m.inputs {
+                let v = match k {
+                    0 => 0,
+                    1 => 1,
+                    2..=4 => const_pool[rng.next_below(const_pool.len() as u64) as usize],
+                    _ => rng.next_below(bound + 1),
+                };
+                req.scalars.insert(inp.clone(), v);
+                rk.push(v);
+            }
+            if !seen_req.insert(rk) {
+                continue;
+            }
+            if !matches!(allowed(m, ps, st, &req), Ok(true)) {
+                continue;
+            }
+            let Ok((next, _)) = step_state(m, ps, st, &req) else {
+                continue;
+            };
+            let Ok(r1) = eval_e(resource, ps, &next, m) else {
+                continue;
+            };
+            raw_steps.push(EStep {
+                ps: ps.clone(),
+                s: st.clone(),
+                t: next.clone(),
+                req: req.clone(),
+                delta: (r1 as i64) - (r0 as i64),
+            });
+            if first.is_none() {
+                first = Some((next, req));
+            }
+        }
+        first
+    };
+
+    for &bound in &[3u64, 6, 12] {
+        for _ in 0..25 {
+            if raw_steps.len() >= 1800 {
+                break;
+            }
+            let Some(ps) = draw_valid_params(&mut rng, bound) else {
+                continue;
+            };
+            let Ok(mut st) = init_state(m, &ps) else {
+                continue;
+            };
+            if reached_starts.len() < 24 {
+                reached_starts.push((ps.clone(), st.clone()));
+            }
+            let mut stem: Vec<Request> = Vec::new();
+            for _ in 0..25 {
+                if reached_nodes.len() < 160 {
+                    reached_nodes.push((ps.clone(), st.clone(), stem.clone()));
+                }
+                let high = bump_resource(&st, 50);
+                let high_ok = laws
+                    .iter()
+                    .all(|l| matches!(eval_law(l, &ps, &high, m), Ok(true)));
+                if high_ok {
+                    probe_from(&ps, &high, bound, &mut rng, &mut raw_steps);
+                }
+                if let Some((next, req)) = probe_from(&ps, &st, bound, &mut rng, &mut raw_steps) {
+                    stem.push(req);
+                    st = next;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    if raw_steps.is_empty() {
+        return EnergyInvariantVerdict {
+            proven: false,
+            checked: false,
+            law: None,
+            helper_laws: Vec::new(),
+            min_credits: BTreeMap::new(),
+            predicates: Vec::new(),
+            cegar_rounds: 0,
+            energy_solution: None,
+            counterexample: None,
+            why: Some("energy-synth(pred): no transitions observed".into()),
+        };
+    }
+
+    let state_set: HashSet<String> = state_vars.iter().cloned().collect();
+    let param_set: HashSet<String> = m.params.iter().cloned().collect();
+    let mut g_vars: HashSet<String> = HashSet::new();
+    let mut g_params_set: HashSet<String> = HashSet::new();
+    let flag_map = inline_flag_map(m);
+    let flag_sub = Subst {
+        vars: IndexMap::new(),
+        maps: IndexMap::new(),
+        flags: flag_map.clone(),
+    };
+    for cond in flag_map.values() {
+        guard_vars_in_c(cond, &state_set, &mut g_vars);
+        guard_vars_in_c(cond, &param_set, &mut g_params_set);
+    }
+    if let Some(st_map) = &m.step.state {
+        for e in st_map.values() {
+            let inlined = subst_e(e, &flag_sub);
+            guard_vars_in_e(&inlined, &state_set, &mut g_vars);
+            guard_vars_in_e(&inlined, &param_set, &mut g_params_set);
+        }
+    }
+    let g_params: Vec<String> = m
+        .params
+        .iter()
+        .filter(|p| g_params_set.contains(*p))
+        .cloned()
+        .collect();
+    let non_guard_res: Vec<String> = res_vars
+        .iter()
+        .filter(|rv| !g_vars.contains(*rv))
+        .cloned()
+        .collect();
+    let pred_pool: Vec<C> = mine_predicates_machine(m, laws, None, None, None)
+        .into_iter()
+        .filter(|p| non_guard_res.is_empty() || !mentions_any_c(p, &non_guard_res))
+        .collect();
+
+    let eval_pred_m = |p: &C, s: &(Env, State)| -> Option<bool> { eval_c(p, &s.0, &s.1, m).ok() };
+    let val_var_m = |name: &str, s: &(Env, State)| -> Option<u64> {
+        s.0.get(name).or_else(|| s.1.scalars.get(name)).copied()
+    };
+    let collect_sample_states = |steps: &[EStep]| -> Vec<(Env, State)> {
+        let mut out = Vec::new();
+        for s in steps {
+            out.push((s.ps.clone(), s.s.clone()));
+            if out.len() < 200 {
+                out.push((s.ps.clone(), s.t.clone()));
+            }
+            if out.len() >= 200 {
+                break;
+            }
+        }
+        out
+    };
+
+    let max_preds = 7usize;
+    let max_cegar_rounds = 6usize;
+    let mut active_preds = select_initial_predicates(
+        &pred_pool,
+        &collect_sample_states(&raw_steps),
+        &eval_pred_m,
+        4.min(max_preds),
+        &res_vars,
+    );
+    if active_preds.is_empty() && !pred_pool.is_empty() {
+        active_preds.push(pred_pool[0].clone());
+    }
+
+    let mut cegar_rounds = 0usize;
+    let mut last_esol: Option<EnergySolution> = None;
+    let mut last_why: Option<String> = None;
+    let mut best_law_cand: Option<(Law, EnergySolution, BTreeMap<u64, BigInt>, Vec<C>)> = None;
+    let mut tried_laws: HashSet<String> = HashSet::new();
+
+    for round in 0..=max_cegar_rounds {
+        if opts.budget.exhausted() {
+            break;
+        }
+        let mut mask_set: BTreeSet<u64> = BTreeSet::new();
+        // (from_mask, to_mask) -> (min_delta, witness_idx, all_indices)
+        let mut edge_delta: HashMap<(u64, u64), (i64, usize, Vec<usize>)> = HashMap::new();
+        let mut proj_ok = true;
+        for (idx, s) in raw_steps.iter().enumerate() {
+            let (Some(m0), Some(m1)) = (
+                eval_mask(&active_preds, |p| eval_c(p, &s.ps, &s.s, m).ok()),
+                eval_mask(&active_preds, |p| eval_c(p, &s.ps, &s.t, m).ok()),
+            ) else {
+                proj_ok = false;
+                break;
+            };
+            mask_set.insert(m0);
+            mask_set.insert(m1);
+            edge_delta
+                .entry((m0, m1))
+                .and_modify(|(md, wi, all)| {
+                    all.push(idx);
+                    if s.delta < *md {
+                        *md = s.delta;
+                        *wi = idx;
+                    }
+                })
+                .or_insert_with(|| (s.delta, idx, vec![idx]));
+        }
+        if !proj_ok || mask_set.is_empty() || mask_set.len() > 48 || edge_delta.is_empty() {
+            break;
+        }
+
+        let masks: Vec<u64> = mask_set.into_iter().collect();
+        let idx_of: HashMap<u64, usize> = masks.iter().enumerate().map(|(i, &mk)| (mk, i)).collect();
+        let k = masks.len();
+        let w_edges: Vec<WeightedEdge> = edge_delta
+            .iter()
+            .map(|(&(m0, m1), &(delta, _, _))| WeightedEdge {
+                from: idx_of[&m0],
+                to: idx_of[&m1],
+                weight: delta,
+            })
+            .collect();
+        let esol = solve_energy_game(&WeightedGame {
+            num_vertices: k,
+            owner: vec![Player::Odd; k],
+            edges: w_edges,
+        });
+        last_esol = Some(esol.clone());
+
+        if esol.winners.iter().all(|&w| w == Player::Even) {
+            let mut min_credits = BTreeMap::new();
+            let mut entries = Vec::with_capacity(k);
+            for (i, &mk) in masks.iter().enumerate() {
+                let c = esol.min_credit[i].clone().unwrap_or_else(BigInt::zero);
+                let cu = c.to_u64().unwrap_or(0);
+                min_credits.insert(mk, c);
+                entries.push((mk, cu));
+            }
+            let floor_e = build_predicate_tree_e(&active_preds, &entries);
+            let law = Law::new(
+                format!("energy potential bound on {}", pretty_e(resource)),
+                C::le(floor_e, resource.clone()),
+            );
+            if best_law_cand.is_none() {
+                best_law_cand = Some((
+                    law.clone(),
+                    esol.clone(),
+                    min_credits.clone(),
+                    active_preds.clone(),
+                ));
+            }
+            let lkey = serde_json::to_string(&law.holds).unwrap_or_default();
+            if tried_laws.insert(lkey) {
+                let mut combined = laws.to_vec();
+                combined.push(law.clone());
+                let v = prove_laws(m, &combined, opts);
+                if v.proven && v.checked {
+                    return EnergyInvariantVerdict {
+                        proven: true,
+                        checked: true,
+                        law: Some(law),
+                        helper_laws: Vec::new(),
+                        min_credits,
+                        predicates: active_preds,
+                        cegar_rounds,
+                        energy_solution: Some(esol),
+                        counterexample: None,
+                        why: None,
+                    };
+                }
+                last_why = Some(format!(
+                    "energy law synthesized ({}), kernel failed: {:?}",
+                    pretty_c(&law.holds),
+                    v.goal.or(v.why)
+                ));
+                if let Some(ref w) = v.witness {
+                    let mut ps = Env::new();
+                    for p in &m.params {
+                        ps.insert(p.clone(), w.get(p).copied().unwrap_or(0).max(0) as u64);
+                    }
+                    let mut st = State::default();
+                    for s in &state_vars {
+                        st.scalars
+                            .insert(s.clone(), w.get(s).copied().unwrap_or(0).max(0) as u64);
+                    }
+                    let mut req = Request::default();
+                    for inp in &m.inputs {
+                        req.scalars
+                            .insert(inp.clone(), w.get(inp).copied().unwrap_or(0).max(0) as u64);
+                    }
+                    let pre_ok = m
+                        .pre
+                        .as_ref()
+                        .is_none_or(|pre| matches!(eval_c(pre, &ps, &State::default(), m), Ok(true)));
+                    if pre_ok && matches!(allowed(m, &ps, &st, &req), Ok(true)) {
+                        if let Ok((next, _)) = step_state(m, &ps, &st, &req) {
+                            if let (Ok(r0), Ok(r1)) =
+                                (eval_e(resource, &ps, &st, m), eval_e(resource, &ps, &next, m))
+                            {
+                                let added = EStep {
+                                    ps: ps.clone(),
+                                    s: st.clone(),
+                                    t: next.clone(),
+                                    req: req.clone(),
+                                    delta: (r1 as i64) - (r0 as i64),
+                                };
+                                let mut conflicts = Vec::new();
+                                if let (Some(wm), Some(wt)) = (
+                                    eval_mask(&active_preds, |p| eval_c(p, &added.ps, &added.s, m).ok()),
+                                    eval_mask(&active_preds, |p| eval_c(p, &added.ps, &added.t, m).ok()),
+                                ) {
+                                    for (&(fm, tm), &(md, wi, _)) in &edge_delta {
+                                        if fm == wm && (tm != wt || added.delta < md) {
+                                            conflicts.push((
+                                                (added.ps.clone(), added.s.clone()),
+                                                (raw_steps[wi].ps.clone(), raw_steps[wi].s.clone()),
+                                            ));
+                                            if conflicts.len() >= 6 {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                raw_steps.push(added);
+                                let high = bump_resource(&st, 50);
+                                if matches!(allowed(m, &ps, &high, &req), Ok(true)) {
+                                    if let Ok((hn, _)) = step_state(m, &ps, &high, &req) {
+                                        if let (Ok(hr0), Ok(hr1)) = (
+                                            eval_e(resource, &ps, &high, m),
+                                            eval_e(resource, &ps, &hn, m),
+                                        ) {
+                                            raw_steps.push(EStep {
+                                                ps,
+                                                s: high,
+                                                t: hn,
+                                                req,
+                                                delta: (hr1 as i64) - (hr0 as i64),
+                                            });
+                                        }
+                                    }
+                                }
+                                if !conflicts.is_empty() && active_preds.len() < max_preds {
+                                    let all_s = collect_sample_states(&raw_steps);
+                                    if let Some(p_new) = refine_predicate(
+                                        &active_preds,
+                                        &pred_pool,
+                                        &conflicts,
+                                        &all_s,
+                                        &eval_pred_m,
+                                        &val_var_m,
+                                        &state_vars,
+                                        &g_params,
+                                        &g_vars,
+                                        &res_vars,
+                                    ) {
+                                        active_preds.push(p_new);
+                                        cegar_rounds += 1;
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            break;
+        }
+
+        // Player 1 won: test concrete replay of the abstract negative-mean cycle!
+        let Some(ref neg) = esol.negative_cycle else {
+            break;
+        };
+        if neg.vertices.is_empty() {
+            break;
+        }
+        let cycle_masks: Vec<u64> = neg.vertices.iter().map(|&i| masks[i]).collect();
+        let clen = cycle_masks.len();
+        let mut conflicts: Vec<((Env, State), (Env, State))> = Vec::new();
+        let mut confirmed_real = false;
+        let mut confirmed_params: Option<Env> = None;
+
+        let mut high_seeds: Vec<(Env, State)> = Vec::new();
+        let first_info = edge_delta.get(&(cycle_masks[0], cycle_masks[1 % clen]));
+        if let Some(&(_, wi, ref all)) = first_info {
+            high_seeds.push((raw_steps[wi].ps.clone(), bump_resource(&raw_steps[wi].s, 80)));
+            for &si in all.iter().take(3) {
+                high_seeds.push((raw_steps[si].ps.clone(), bump_resource(&raw_steps[si].s, 80)));
+            }
+        }
+        for (ps, st, _) in &reached_nodes {
+            let hs = bump_resource(st, 80);
+            if eval_mask(&active_preds, |p| eval_c(p, ps, &hs, m).ok()) == Some(cycle_masks[0]) {
+                high_seeds.push((ps.clone(), hs));
+                if high_seeds.len() >= 8 {
+                    break;
+                }
+            }
+        }
+
+        for (ps, seed_st) in high_seeds {
+            let mut cur = seed_st;
+            let mut seen_non_res: HashMap<Vec<u64>, u64> = HashMap::new();
+            let mut prev_slot: HashMap<usize, State> = HashMap::new();
+            let mut stuck = false;
+            let mut neg_laps = 0usize;
+
+            for _lap in 0..20 {
+                if stuck {
+                    break;
+                }
+                let start_key = non_res_key(&cur);
+                let start_res = eval_e(resource, &ps, &cur, m).unwrap_or(0);
+                if let Some(&prev_res) = seen_non_res.get(&start_key) {
+                    if start_res < prev_res {
+                        confirmed_real = true;
+                        confirmed_params = Some(ps.clone());
+                        break;
+                    }
+                }
+                seen_non_res.insert(start_key, start_res);
+
+                for j in 0..clen {
+                    let fm = cycle_masks[j];
+                    let tm = cycle_masks[(j + 1) % clen];
+                    if let Some(prev) = prev_slot.get(&j) {
+                        if non_res_key(prev) != non_res_key(&cur) {
+                            conflicts.push(((ps.clone(), prev.clone()), (ps.clone(), cur.clone())));
+                        }
+                    }
+                    prev_slot.insert(j, cur.clone());
+
+                    let e_info = edge_delta.get(&(fm, tm));
+                    let mut cand_reqs: Vec<Request> = Vec::new();
+                    if let Some(&(_, wi, ref all)) = e_info {
+                        cand_reqs.push(raw_steps[wi].req.clone());
+                        for &si in all.iter().take(5) {
+                            cand_reqs.push(raw_steps[si].req.clone());
+                        }
+                    }
+                    let r0 = eval_e(resource, &ps, &cur, m).unwrap_or(0) as i64;
+                    let mut chosen: Option<(State, i64)> = None;
+                    for req in &cand_reqs {
+                        if !matches!(allowed(m, &ps, &cur, req), Ok(true)) {
+                            continue;
+                        }
+                        let Ok((next, _)) = step_state(m, &ps, &cur, req) else {
+                            continue;
+                        };
+                        if eval_mask(&active_preds, |p| eval_c(p, &ps, &next, m).ok()) != Some(tm) {
+                            continue;
+                        }
+                        let Ok(r1) = eval_e(resource, &ps, &next, m) else {
+                            continue;
+                        };
+                        let delta = (r1 as i64) - r0;
+                        if chosen.as_ref().is_none_or(|(_, bd)| delta < *bd) {
+                            chosen = Some((next, delta));
+                        }
+                    }
+                    if let Some((next, _)) = chosen {
+                        cur = next;
+                    } else {
+                        if let Some(&(_, wi, ref all)) = e_info {
+                            conflicts.push((
+                                (ps.clone(), cur.clone()),
+                                (raw_steps[wi].ps.clone(), raw_steps[wi].s.clone()),
+                            ));
+                            for &si in all.iter().take(2) {
+                                conflicts.push((
+                                    (ps.clone(), cur.clone()),
+                                    (raw_steps[si].ps.clone(), raw_steps[si].s.clone()),
+                                ));
+                            }
+                        }
+                        stuck = true;
+                        break;
+                    }
+                }
+                if !stuck {
+                    let end_res = eval_e(resource, &ps, &cur, m).unwrap_or(0);
+                    if end_res < start_res {
+                        neg_laps += 1;
+                    } else {
+                        if let Some(&(_, wi, _)) = first_info {
+                            conflicts.push((
+                                (ps.clone(), cur.clone()),
+                                (raw_steps[wi].ps.clone(), raw_steps[wi].s.clone()),
+                            ));
+                        }
+                        stuck = true;
+                        break;
+                    }
+                }
+            }
+            if confirmed_real || (!stuck && neg_laps >= 10) {
+                confirmed_real = true;
+                if confirmed_params.is_none() {
+                    confirmed_params = Some(ps);
+                }
+                break;
+            }
+        }
+
+        if confirmed_real {
+            // Replay from reachable initial state down to resource == 0!
+            let mut ordered: Vec<&(Env, State)> = reached_starts
+                .iter()
+                .filter(|(ps, _)| confirmed_params.as_ref() == Some(ps))
+                .collect();
+            ordered.extend(reached_starts.iter());
+
+            for &(ref ps, ref init_st) in ordered {
+                let mut st = init_st.clone();
+                let mut trace: Vec<Request> = Vec::new();
+                let mut rot_cycle = cycle_masks.clone();
+                let init_mask = eval_mask(&active_preds, |p| eval_c(p, ps, &st, m).ok());
+                if let Some(pos) = init_mask.and_then(|im| cycle_masks.iter().position(|&cm| cm == im)) {
+                    rot_cycle = cycle_masks[pos..]
+                        .iter()
+                        .chain(cycle_masks[..pos].iter())
+                        .copied()
+                        .collect();
+                } else if let Some((_, rn_st, rn_stem)) = reached_nodes.iter().find(|(rps, rst, _)| {
+                    rps == ps
+                        && eval_mask(&active_preds, |p| eval_c(p, rps, rst, m).ok())
+                            == Some(cycle_masks[0])
+                }) {
+                    st = rn_st.clone();
+                    trace = rn_stem.clone();
+                } else {
+                    for _ in 0..10 {
+                        let cur_m = eval_mask(&active_preds, |p| eval_c(p, ps, &st, m).ok());
+                        if cur_m == Some(cycle_masks[0]) {
+                            break;
+                        }
+                        let Some(cm) = cur_m else { break };
+                        if let Some((_, &(_, wi, _))) =
+                            edge_delta.iter().find(|(&(fm, _), _)| fm == cm)
+                        {
+                            let req = &raw_steps[wi].req;
+                            if matches!(allowed(m, ps, &st, req), Ok(true)) {
+                                if let Ok((next, _)) = step_state(m, ps, &st, req) {
+                                    st = next;
+                                    trace.push(req.clone());
+                                    continue;
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+                if eval_mask(&active_preds, |p| eval_c(p, ps, &st, m).ok()) == Some(rot_cycle[0]) {
+                    let init_r = eval_e(resource, ps, &st, m).unwrap_or(0);
+                    let laps = (init_r + 6).clamp(4, 40);
+                    let mut ok_rep = true;
+                    let mut hit_zero = false;
+                    for _ in 0..laps {
+                        if !ok_rep || hit_zero {
+                            break;
+                        }
+                        for j in 0..clen {
+                            let fm = rot_cycle[j];
+                            let tm = rot_cycle[(j + 1) % clen];
+                            let mut cands = Vec::new();
+                            if let Some(&(_, wi, ref all)) = edge_delta.get(&(fm, tm)) {
+                                cands.push(raw_steps[wi].req.clone());
+                                for &si in all.iter().take(5) {
+                                    cands.push(raw_steps[si].req.clone());
+                                }
+                            }
+                            let r0 = eval_e(resource, ps, &st, m).unwrap_or(0) as i64;
+                            let mut picked: Option<(State, Request, i64)> = None;
+                            for req in &cands {
+                                if !matches!(allowed(m, ps, &st, req), Ok(true)) {
+                                    continue;
+                                }
+                                let Ok((next, _)) = step_state(m, ps, &st, req) else {
+                                    continue;
+                                };
+                                let Ok(r1) = eval_e(resource, ps, &next, m) else {
+                                    continue;
+                                };
+                                if r1 != 0
+                                    && eval_mask(&active_preds, |p| eval_c(p, ps, &next, m).ok())
+                                        != Some(tm)
+                                {
+                                    continue;
+                                }
+                                let delta = (r1 as i64) - r0;
+                                if picked.as_ref().is_none_or(|(_, _, bd)| delta < *bd) {
+                                    picked = Some((next, req.clone(), delta));
+                                }
+                            }
+                            if let Some((next, req, _)) = picked {
+                                st = next;
+                                trace.push(req);
+                                if eval_e(resource, ps, &st, m).ok() == Some(0) {
+                                    hit_zero = true;
+                                    break;
+                                }
+                            } else {
+                                ok_rep = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !trace.is_empty() {
+                        let final_resource = eval_e(resource, ps, &st, m).unwrap_or(0);
+                        let cycle_mean = neg.mean.clone();
+                        return EnergyInvariantVerdict {
+                            proven: false,
+                            checked: false,
+                            law: None,
+                            helper_laws: Vec::new(),
+                            min_credits: BTreeMap::new(),
+                            predicates: active_preds,
+                            cegar_rounds,
+                            energy_solution: Some(esol),
+                            counterexample: Some(EnergyCounterexample {
+                                params: ps.clone(),
+                                trace,
+                                final_resource,
+                                cycle_mean,
+                            }),
+                            why: Some(format!(
+                                "negative-mean draining cycle replayed to resource={final_resource}"
+                            )),
+                        };
+                    }
+                }
+            }
+            return EnergyInvariantVerdict {
+                proven: false,
+                checked: false,
+                law: None,
+                helper_laws: Vec::new(),
+                min_credits: BTreeMap::new(),
+                predicates: active_preds,
+                cegar_rounds,
+                energy_solution: Some(esol),
+                counterexample: None,
+                why: Some("energy game lost by Player 0 (negative-mean draining cycle)".into()),
+            };
+        }
+
+        // Spurious negative cycle: refine predicates and re-solve!
+        if round >= max_cegar_rounds || active_preds.len() >= max_preds {
+            break;
+        }
+        let all_s = collect_sample_states(&raw_steps);
+        let Some(p_new) = refine_predicate(
+            &active_preds,
+            &pred_pool,
+            &conflicts,
+            &all_s,
+            &eval_pred_m,
+            &val_var_m,
+            &state_vars,
+            &g_params,
+            &g_vars,
+            &res_vars,
+        ) else {
+            break;
+        };
+        active_preds.push(p_new);
+        cegar_rounds += 1;
+    }
+
+    // Helper invariant fallback if a sound energy law was synthesized and needed inductive bounds.
+    if let Some((law, esol, min_credits, preds)) = best_law_cand {
+        if !opts.budget.exhausted() {
+            let mut target = laws.to_vec();
+            target.push(law.clone());
+            let inf_opts = InferOptions {
+                prove_opts: opts.clone(),
+                ..InferOptions::default()
+            };
+            let inf = infer_laws(m, &target, &inf_opts);
+            if !inf.laws.is_empty() {
+                let mut combined = laws.to_vec();
+                combined.extend(inf.laws.clone());
+                combined.push(law.clone());
+                let v = prove_laws(m, &combined, opts);
+                if v.proven && v.checked {
+                    return EnergyInvariantVerdict {
+                        proven: true,
+                        checked: true,
+                        law: Some(law),
+                        helper_laws: inf.laws,
+                        min_credits,
+                        predicates: preds,
+                        cegar_rounds,
+                        energy_solution: Some(esol),
+                        counterexample: None,
+                        why: None,
+                    };
+                }
+            }
+        }
+        return EnergyInvariantVerdict {
+            proven: false,
+            checked: false,
+            law: Some(law),
+            helper_laws: Vec::new(),
+            min_credits,
+            predicates: preds,
+            cegar_rounds,
+            energy_solution: Some(esol),
+            counterexample: None,
+            why: last_why,
+        };
+    }
+
+    EnergyInvariantVerdict {
+        proven: false,
+        checked: false,
+        law: None,
+        helper_laws: Vec::new(),
+        min_credits: BTreeMap::new(),
+        predicates: active_preds,
+        cegar_rounds,
+        energy_solution: last_esol,
+        counterexample: None,
+        why: last_why.or_else(|| {
+            Some("energy-synth(pred): no kernel-verified predicate energy invariant found".into())
+        }),
+    }
+}
+
 /// Synthesizes an exact mode-indexed energy invariant `resource >= c(mode)` via `solve_energy_game`
 /// and strictly verifies it through `gdp_wired_solver::prove_laws` (or replays a concrete negative-mean
 /// starving cycle on `init_state`/`allowed`/`step_state`).
+/// When `mode_var` is empty (or not a state variable of `m`), automatically performs predicate-abstracted
+/// mode extraction with spurious-cycle CEGAR refinement.
 pub fn synthesize_energy_invariant(
     m: &Machine,
     laws: &[Law],
@@ -3069,6 +5737,9 @@ pub fn synthesize_energy_invariant(
     mode_var: &str,
     opts: &mut ProveOptions,
 ) -> EnergyInvariantVerdict {
+    if mode_var.is_empty() || !m.state.contains_key(mode_var) {
+        return synthesize_energy_invariant_predicates(m, laws, resource, opts);
+    }
     let mode_expr = E::var(mode_var.to_string());
     let mut rng = SeededRng::new(83);
     let mut mode_set: BTreeSet<u64> = BTreeSet::new();
@@ -3205,7 +5876,10 @@ pub fn synthesize_energy_invariant(
             proven: false,
             checked: false,
             law: None,
+            helper_laws: Vec::new(),
             min_credits: BTreeMap::new(),
+            predicates: Vec::new(),
+            cegar_rounds: 0,
             energy_solution: None,
             counterexample: None,
             why: Some("energy-synth: no mode transitions observed".into()),
@@ -3249,7 +5923,10 @@ pub fn synthesize_energy_invariant(
             proven: v.proven,
             checked: v.checked,
             law: Some(law),
+            helper_laws: Vec::new(),
             min_credits,
+            predicates: Vec::new(),
+            cegar_rounds: 0,
             energy_solution: Some(esol),
             counterexample: None,
             why: if v.proven && v.checked {
@@ -3320,7 +5997,10 @@ pub fn synthesize_energy_invariant(
         proven: false,
         checked: false,
         law: None,
+        helper_laws: Vec::new(),
         min_credits: BTreeMap::new(),
+        predicates: Vec::new(),
+        cegar_rounds: 0,
         energy_solution: Some(esol),
         counterexample: cex,
         why: Some("energy game lost by Player 0 (negative-mean draining cycle)".into()),
@@ -3653,5 +6333,601 @@ mod tests {
         let recur = synthesize_loop_nonterm_with_games(&starving_loop, &mut opts)
             .expect("must find kernel-checked Recur witness for starving loop");
         assert!(check_recur(&starving_loop, &recur));
+    }
+
+    fn make_empty_machine(
+        name: &str,
+        params: Vec<&str>,
+        inputs: Vec<&str>,
+        state: IndexMap<String, E>,
+        step_state: IndexMap<String, E>,
+        pre: Option<C>,
+        assume: Option<C>,
+    ) -> Machine {
+        Machine {
+            name: name.into(),
+            params: params.into_iter().map(String::from).collect(),
+            inputs: inputs.into_iter().map(String::from).collect(),
+            state,
+            maps: None,
+            input_maps: None,
+            step: StepDef {
+                flags: None,
+                state: Some(step_state),
+                maps: None,
+            },
+            pre,
+            assume,
+            history: None,
+            sums: None,
+            counts: None,
+            fns: None,
+            facts: None,
+            leasts: None,
+            relations: None,
+            bigint: None,
+            primitive_failure: None,
+        }
+    }
+
+    #[test]
+    fn predicate_canonicalization_mining_and_decision_tree() {
+        let x = E::var("x");
+        let hi = E::var("hi");
+        let lo = E::var("lo");
+        let z_eq = C::eq(x.clone(), E::konst(0));
+        assert_eq!(canonicalize_predicate(&C::lt(E::konst(0), x.clone())), Some(z_eq.clone()));
+        assert_eq!(canonicalize_predicate(&C::le(E::konst(1), x.clone())), Some(z_eq.clone()));
+        assert_eq!(canonicalize_predicate(&C::le(x.clone(), E::konst(0))), Some(z_eq.clone()));
+        assert_eq!(canonicalize_predicate(&C::lt(x.clone(), E::konst(1))), Some(z_eq));
+
+        let le2 = C::le(x.clone(), E::konst(2));
+        assert_eq!(canonicalize_predicate(&C::lt(x.clone(), E::konst(3))), Some(le2.clone()));
+        assert_eq!(canonicalize_predicate(&C::le(E::konst(3), x.clone())), Some(le2));
+        assert_eq!(
+            canonicalize_predicate(&C::lt(x.clone(), hi.clone())),
+            Some(C::le(hi.clone(), x.clone()))
+        );
+
+        let p0 = C::le(E::var("load"), lo);
+        let p1 = C::le(hi, E::var("load"));
+        let p_unused = C::eq(E::var("other"), E::konst(0));
+        let tree = build_predicate_tree_e(
+            &[p0.clone(), p1.clone(), p_unused],
+            &[(0b001, 0), (0b010, 4), (0b000, 1)],
+        );
+        assert_eq!(
+            tree,
+            E::ite(p0, E::konst(0), E::ite(p1, E::konst(4), E::konst(1)))
+        );
+    }
+
+    #[test]
+    fn hysteresis_rate_limiter_zero_mode_liveness_and_energy() {
+        // 1. Zero-mode-var hysteresis liveness (`lo + 1 < hi`):
+        // load <= lo => work += 1, load := hi
+        // load >= hi => work -= 1, load := lo + 1
+        // lo < load < hi => work -= 1, load := lo
+        let lo = E::var("lo");
+        let hi = E::var("hi");
+        let load = E::var("load");
+        let work = E::var("work");
+        let op = E::var("op");
+        let mut st_l = IndexMap::new();
+        st_l.insert("load".into(), E::konst(0));
+        st_l.insert("work".into(), E::var("n"));
+        let act = C::and(vec![C::eq(op.clone(), E::konst(1)), C::lt(E::konst(0), work.clone())]);
+        let mut step_l = IndexMap::new();
+        step_l.insert(
+            "load".into(),
+            E::ite(
+                act.clone(),
+                E::ite(
+                    C::le(load.clone(), lo.clone()),
+                    hi.clone(),
+                    E::ite(
+                        C::le(hi.clone(), load.clone()),
+                        E::add(lo.clone(), E::konst(1)),
+                        lo.clone(),
+                    ),
+                ),
+                load.clone(),
+            ),
+        );
+        step_l.insert(
+            "work".into(),
+            E::ite(
+                act,
+                E::ite(
+                    C::le(load.clone(), lo.clone()),
+                    E::add(work.clone(), E::konst(1)),
+                    E::sub(work.clone(), E::konst(1)),
+                ),
+                work.clone(),
+            ),
+        );
+        let m_live = make_empty_machine(
+            "hysteresis_live_zero_mode",
+            vec!["lo", "hi", "n"],
+            vec!["op"],
+            st_l,
+            step_l,
+            Some(C::lt(E::add(lo.clone(), E::konst(1)), hi.clone())),
+            Some(C::le(op, E::konst(1))),
+        );
+        let mut hreq = IndexMap::new();
+        hreq.insert("op".into(), E::konst(1));
+        let mut opts = ProveOptions::default();
+        let (v_live, rank_live) = crate::find_leads_to(
+            &m_live,
+            &[],
+            &C::lt(E::konst(0), work.clone()),
+            &C::eq(work, E::konst(0)),
+            vec![Helpful { when: None, request: hreq }],
+            Fairness::Weak,
+            &mut opts,
+        );
+        assert!(v_live.proven && v_live.checked, "expected proven hysteresis liveness, got {:?}", v_live);
+        assert!(rank_live.is_some());
+
+        // 2. Zero-mode-var hysteresis energy invariant (refill = 4 safe, refill = 3 starving):
+        let make_hyst_energy = |refill: u64| -> Machine {
+            let tokens = E::var("tokens");
+            let op_e = E::var("op");
+            let mut st = IndexMap::new();
+            st.insert("load".into(), E::konst(0));
+            st.insert("tokens".into(), E::var("init"));
+            let mut step = IndexMap::new();
+            step.insert(
+                "load".into(),
+                E::ite(
+                    C::le(load.clone(), lo.clone()),
+                    hi.clone(),
+                    E::ite(
+                        C::le(hi.clone(), load.clone()),
+                        E::add(lo.clone(), E::konst(1)),
+                        lo.clone(),
+                    ),
+                ),
+            );
+            step.insert(
+                "tokens".into(),
+                E::ite(
+                    C::le(load.clone(), lo.clone()),
+                    E::add(tokens.clone(), E::konst(refill)),
+                    E::ite(
+                        C::le(hi.clone(), load.clone()),
+                        E::ite(
+                            C::eq(op_e.clone(), E::konst(1)),
+                            E::sub(tokens.clone(), E::konst(3)),
+                            E::sub(tokens.clone(), E::konst(2)),
+                        ),
+                        E::sub(tokens, E::konst(1)),
+                    ),
+                ),
+            );
+            make_empty_machine(
+                &format!("hysteresis_energy_r{refill}"),
+                vec!["lo", "hi", "init"],
+                vec!["op"],
+                st,
+                step,
+                Some(C::lt(E::add(lo.clone(), E::konst(1)), hi.clone())),
+                Some(C::le(op_e, E::konst(1))),
+            )
+        };
+
+        let safe_e = make_hyst_energy(4);
+        let safe_res = synthesize_energy_invariant(&safe_e, &[], &E::var("tokens"), "", &mut opts);
+        assert!(safe_res.proven && safe_res.checked, "expected proven hysteresis energy law, got {:?}", safe_res.why);
+        let law = safe_res.law.expect("must synthesize energy law");
+        let recheck = prove_laws(&safe_e, &[law], &mut opts);
+        assert!(recheck.proven && recheck.checked);
+
+        let bad_e = make_hyst_energy(3);
+        let bad_res = synthesize_energy_invariant(&bad_e, &[], &E::var("tokens"), "", &mut opts);
+        assert!(!bad_res.proven);
+        let cex = bad_res.counterexample.expect("must replay broken hysteresis starving cycle");
+        assert_eq!(cex.cycle_mean, BigRat::new(BigInt::from(-1i64), BigInt::from(3i64)));
+        assert!(!cex.trace.is_empty());
+        assert_eq!(cex.final_resource, 0);
+        // Independently replay counterexample on reference interpreter!
+        let mut st = init_state(&bad_e, &cex.params).expect("init_state must succeed");
+        for req in &cex.trace {
+            assert_eq!(allowed(&bad_e, &cex.params, &st, req).ok(), Some(true));
+            let (next, _) = step_state(&bad_e, &cex.params, &st, req).expect("step must succeed");
+            st = next;
+        }
+        assert_eq!(st.scalars.get("tokens").copied(), Some(0));
+    }
+
+    #[test]
+    fn cegar_spurious_cycle_cooldown_loop_energy_and_broken_nonterm() {
+        // 1. Cooldown loop with ONLY `cooldown == 0` in AST & ZERO extra laws:
+        // CEGAR detects spurious abstract cycle `M0 -> M1 -> M0`, synthesizes `cooldown <= 1`,
+        // and proves termination strictly in `gdp_wired_kernel`!
+        let cd = E::var("cooldown");
+        let work = E::var("work");
+        let mut state = IndexMap::new();
+        state.insert("cooldown".into(), E::konst(0));
+        state.insert("work".into(), E::var("n"));
+        let mut body = IndexMap::new();
+        body.insert(
+            "cooldown".into(),
+            E::ite(C::eq(cd.clone(), E::konst(0)), E::konst(2), E::sub(cd.clone(), E::konst(1))),
+        );
+        body.insert(
+            "work".into(),
+            E::ite(
+                C::eq(cd.clone(), E::konst(0)),
+                E::add(work.clone(), E::konst(1)),
+                E::sub(work.clone(), E::konst(1)),
+            ),
+        );
+        let lp = Loop {
+            name: "cegar_cooldown_drain".into(),
+            params: vec!["n".into()],
+            inputs: vec![],
+            state: state.clone(),
+            cond: C::lt(E::konst(0), work.clone()),
+            body,
+            pre: None,
+            assume: None,
+        };
+        let mut opts = ProveOptions::default();
+        let rank = crate::find_rank(&lp, &[], &mut opts)
+            .expect("CEGAR predicate game-synth must prove cooldown loop with zero laws");
+        let v = prove_loop(&lp, &[], &rank, &mut opts);
+        assert!(v.proven && v.checked);
+
+        // 1b. Symbolic-threshold cooldown loop (`cooldown <= lo`, unbounded `lo`, ZERO extra laws!):
+        // Explicit discrete mode tables cannot handle symbolic `lo`; CEGAR refines `cooldown <= lo + 1`!
+        let lo = E::var("lo");
+        let mut sym_state = IndexMap::new();
+        sym_state.insert("cooldown".into(), lo.clone());
+        sym_state.insert("work".into(), E::var("n"));
+        let mut sym_body = IndexMap::new();
+        sym_body.insert(
+            "cooldown".into(),
+            E::ite(
+                C::le(cd.clone(), lo.clone()),
+                E::add(lo.clone(), E::konst(2)),
+                E::sub(cd.clone(), E::konst(1)),
+            ),
+        );
+        sym_body.insert(
+            "work".into(),
+            E::ite(
+                C::le(cd.clone(), lo),
+                E::add(work.clone(), E::konst(1)),
+                E::sub(work.clone(), E::konst(1)),
+            ),
+        );
+        let sym_lp = Loop {
+            name: "cegar_sym_cooldown_drain".into(),
+            params: vec!["n".into(), "lo".into()],
+            inputs: vec![],
+            state: sym_state,
+            cond: C::lt(E::konst(0), work.clone()),
+            body: sym_body,
+            pre: None,
+            assume: None,
+        };
+        let sym_rank = crate::find_rank(&sym_lp, &[], &mut opts)
+            .expect("CEGAR predicate game-synth must prove symbolic cooldown loop with zero laws");
+        let sym_v = prove_loop(&sym_lp, &[], &sym_rank, &mut opts);
+        assert!(sym_v.proven && sym_v.checked);
+
+        // Broken starving cooldown loop (`work += 2` at `cooldown == 0`, `-1, -1` -> net 0):
+        let mut bad_body = IndexMap::new();
+        bad_body.insert(
+            "cooldown".into(),
+            E::ite(C::eq(cd.clone(), E::konst(0)), E::konst(2), E::sub(cd.clone(), E::konst(1))),
+        );
+        bad_body.insert(
+            "work".into(),
+            E::ite(
+                C::eq(cd.clone(), E::konst(0)),
+                E::add(work.clone(), E::konst(2)),
+                E::sub(work.clone(), E::konst(1)),
+            ),
+        );
+        let bad_lp = Loop {
+            name: "broken_cegar_cooldown".into(),
+            params: vec!["n".into()],
+            inputs: vec![],
+            state,
+            cond: C::lt(E::konst(0), work),
+            body: bad_body,
+            pre: None,
+            assume: None,
+        };
+        let recur = synthesize_loop_nonterm_with_games(&bad_lp, &mut opts)
+            .expect("must find kernel-verified Recur for broken cooldown loop");
+        assert!(check_recur(&bad_lp, &recur));
+
+        // 2. CEGAR-refined energy bucket (ONLY `cooldown == 0` in AST!):
+        let make_cb = |refill: u64| -> Machine {
+            let tokens = E::var("tokens");
+            let mut st = IndexMap::new();
+            st.insert("cooldown".into(), E::konst(0));
+            st.insert("tokens".into(), E::var("init"));
+            let mut step = IndexMap::new();
+            step.insert(
+                "cooldown".into(),
+                E::ite(C::eq(cd.clone(), E::konst(0)), E::konst(3), E::sub(cd.clone(), E::konst(1))),
+            );
+            step.insert(
+                "tokens".into(),
+                E::ite(
+                    C::eq(cd.clone(), E::konst(0)),
+                    E::add(tokens.clone(), E::konst(refill)),
+                    E::sub(tokens, E::konst(1)),
+                ),
+            );
+            make_empty_machine(
+                &format!("cegar_cooldown_bucket_r{refill}"),
+                vec!["init"],
+                vec!["tick"],
+                st,
+                step,
+                None,
+                Some(C::le(E::var("tick"), E::konst(0))),
+            )
+        };
+
+        let mut cb_opts = ProveOptions::default();
+        let safe_cb = make_cb(3);
+        let safe_cb_res = synthesize_energy_invariant_predicates(&safe_cb, &[], &E::var("tokens"), &mut cb_opts);
+        assert!(safe_cb_res.proven && safe_cb_res.checked, "expected CEGAR-proven cooldown bucket, got {:?}", safe_cb_res.why);
+        assert!(safe_cb_res.cegar_rounds >= 2);
+        let mut verify_laws = safe_cb_res.helper_laws.clone();
+        verify_laws.push(safe_cb_res.law.expect("must return energy law"));
+        let rv = prove_laws(&safe_cb, &verify_laws, &mut cb_opts);
+        assert!(rv.proven && rv.checked);
+
+        let mut bad_cb_opts = ProveOptions::default();
+        let bad_cb = make_cb(2);
+        let bad_cb_res = synthesize_energy_invariant_predicates(&bad_cb, &[], &E::var("tokens"), &mut bad_cb_opts);
+        assert!(!bad_cb_res.proven);
+        let cex = bad_cb_res.counterexample.expect("must replay starving cooldown bucket");
+        assert_eq!(cex.cycle_mean, BigRat::new(BigInt::from(-1i64), BigInt::from(4i64)));
+        assert_eq!(cex.final_resource, 0);
+    }
+
+    #[test]
+    fn multi_tier_retry_backoff_and_queue_drain_zero_mode_liveness() {
+        // 1. Multi-tier retry/backoff counter (`attempts < 3`, `cooldown == 0`, unbounded `backoff`, zero mode var!)
+        let att = E::var("attempts");
+        let cd = E::var("cooldown");
+        let work = E::var("work");
+        let bo = E::var("backoff");
+        let op = E::var("op");
+        let act = C::and(vec![C::eq(op.clone(), E::konst(1)), C::lt(E::konst(0), work.clone())]);
+        let cooling = C::lt(E::konst(0), cd.clone());
+        let act_ready = C::and(vec![act.clone(), C::not(cooling.clone())]);
+
+        let mut st = IndexMap::new();
+        st.insert("attempts".into(), E::konst(0));
+        st.insert("cooldown".into(), E::konst(0));
+        st.insert("work".into(), E::var("n"));
+        let mut step = IndexMap::new();
+        step.insert(
+            "cooldown".into(),
+            E::ite(
+                act,
+                E::ite(
+                    cooling,
+                    E::sub(cd.clone(), E::konst(1)),
+                    E::ite(C::lt(att.clone(), E::konst(3)), bo, E::konst(0)),
+                ),
+                cd,
+            ),
+        );
+        step.insert(
+            "attempts".into(),
+            E::ite(
+                act_ready.clone(),
+                E::ite(
+                    C::eq(att.clone(), E::konst(0)),
+                    E::konst(1),
+                    E::ite(
+                        C::eq(att.clone(), E::konst(1)),
+                        E::konst(2),
+                        E::ite(C::lt(att.clone(), E::konst(3)), E::konst(3), E::konst(0)),
+                    ),
+                ),
+                att.clone(),
+            ),
+        );
+        step.insert(
+            "work".into(),
+            E::ite(
+                act_ready,
+                E::ite(
+                    C::eq(att, E::konst(0)),
+                    E::add(work.clone(), E::konst(1)),
+                    E::sub(work.clone(), E::konst(1)),
+                ),
+                work.clone(),
+            ),
+        );
+        let m_retry = make_empty_machine(
+            "multi_tier_retry_backoff",
+            vec!["n", "backoff"],
+            vec!["op"],
+            st,
+            step,
+            None,
+            Some(C::le(op.clone(), E::konst(1))),
+        );
+        let mut hreq = IndexMap::new();
+        hreq.insert("op".into(), E::konst(1));
+        let mut opts = ProveOptions::default();
+        let (v_retry, r_retry) = crate::find_leads_to(
+            &m_retry,
+            &[],
+            &C::lt(E::konst(0), work.clone()),
+            &C::eq(work, E::konst(0)),
+            vec![Helpful { when: None, request: hreq.clone() }],
+            Fairness::Weak,
+            &mut opts,
+        );
+        assert!(v_retry.proven && v_retry.checked, "expected proven multi-tier retry, got {:?}", v_retry);
+        assert!(r_retry.is_some());
+
+        // 2. Threshold-gated queue drain (`inflight == 0` / `inflight >= cap`, symbolic `cap > 1`, zero mode var!)
+        let q = E::var("queued");
+        let inf = E::var("inflight");
+        let cap = E::var("cap");
+        let act_q = C::and(vec![C::eq(op.clone(), E::konst(1)), C::lt(E::konst(0), q.clone())]);
+        let mut st_q = IndexMap::new();
+        st_q.insert("queued".into(), E::var("n"));
+        st_q.insert("inflight".into(), E::konst(0));
+        let mut step_q = IndexMap::new();
+        step_q.insert(
+            "inflight".into(),
+            E::ite(
+                act_q.clone(),
+                E::ite(
+                    C::eq(inf.clone(), E::konst(0)),
+                    cap.clone(),
+                    E::ite(C::le(cap.clone(), inf.clone()), E::konst(1), E::konst(0)),
+                ),
+                inf.clone(),
+            ),
+        );
+        step_q.insert(
+            "queued".into(),
+            E::ite(
+                act_q,
+                E::ite(
+                    C::eq(inf, E::konst(0)),
+                    E::add(q.clone(), E::konst(1)),
+                    E::sub(q.clone(), E::konst(1)),
+                ),
+                q.clone(),
+            ),
+        );
+        let m_queue = make_empty_machine(
+            "threshold_gated_queue_drain",
+            vec!["n", "cap"],
+            vec!["op"],
+            st_q,
+            step_q,
+            Some(C::lt(E::konst(1), cap)),
+            Some(C::le(op, E::konst(1))),
+        );
+        let (v_q, r_q) = crate::find_leads_to(
+            &m_queue,
+            &[],
+            &C::lt(E::konst(0), q.clone()),
+            &C::eq(q, E::konst(0)),
+            vec![Helpful { when: None, request: hreq }],
+            Fairness::Weak,
+            &mut opts,
+        );
+        assert!(v_q.proven && v_q.checked, "expected proven queue drain, got {:?}", v_q);
+        assert!(r_q.is_some());
+    }
+
+    #[test]
+    fn dual_bucket_credit_drainer_zero_mode_energy_and_loop() {
+        // 1. Dual-bucket credit energy invariant (`tankA == 0` AND `tankB == 0`, symbolic `capA > 0, capB > 0`)
+        let make_db = |refill: u64| -> Machine {
+            let credits = E::var("credits");
+            let ta = E::var("tankA");
+            let tb = E::var("tankB");
+            let ca = E::var("capA");
+            let cb = E::var("capB");
+            let both_empty = C::and(vec![C::eq(ta.clone(), E::konst(0)), C::eq(tb.clone(), E::konst(0))]);
+            let a_full = C::lt(E::konst(0), ta.clone());
+            let mut st = IndexMap::new();
+            st.insert("credits".into(), E::var("init"));
+            st.insert("tankA".into(), E::konst(0));
+            st.insert("tankB".into(), E::konst(0));
+            let mut step = IndexMap::new();
+            step.insert(
+                "tankA".into(),
+                E::ite(both_empty.clone(), ca.clone(), E::ite(a_full.clone(), E::konst(0), ta)),
+            );
+            step.insert(
+                "tankB".into(),
+                E::ite(both_empty.clone(), cb.clone(), E::ite(a_full, tb, E::konst(0))),
+            );
+            step.insert(
+                "credits".into(),
+                E::ite(
+                    both_empty,
+                    E::add(credits.clone(), E::konst(refill)),
+                    E::sub(credits, E::konst(3)),
+                ),
+            );
+            make_empty_machine(
+                &format!("dual_bucket_r{refill}"),
+                vec!["init", "capA", "capB"],
+                vec!["tick"],
+                st,
+                step,
+                Some(C::and(vec![C::lt(E::konst(0), ca), C::lt(E::konst(0), cb)])),
+                Some(C::le(E::var("tick"), E::konst(0))),
+            )
+        };
+
+        let mut opts = ProveOptions::default();
+        let safe_db = make_db(6);
+        let safe_res = synthesize_energy_invariant(&safe_db, &[], &E::var("credits"), "", &mut opts);
+        assert!(safe_res.proven && safe_res.checked, "expected proven dual-bucket law, got {:?}", safe_res.why);
+        let rv = prove_laws(&safe_db, &[safe_res.law.expect("must have law")], &mut opts);
+        assert!(rv.proven && rv.checked);
+
+        let bad_db = make_db(5);
+        let bad_res = synthesize_energy_invariant(&bad_db, &[], &E::var("credits"), "", &mut opts);
+        assert!(!bad_res.proven);
+        let cex = bad_res.counterexample.expect("must replay starving dual-bucket");
+        assert_eq!(cex.cycle_mean, BigRat::new(BigInt::from(-1i64), BigInt::from(3i64)));
+        assert_eq!(cex.final_resource, 0);
+        let mut st = init_state(&bad_db, &cex.params).expect("init_state must succeed");
+        for req in &cex.trace {
+            assert_eq!(allowed(&bad_db, &cex.params, &st, req).ok(), Some(true));
+            let (next, _) = step_state(&bad_db, &cex.params, &st, req).expect("step must succeed");
+            st = next;
+        }
+        assert_eq!(st.scalars.get("credits").copied(), Some(0));
+
+        // 2. Dual-bucket amortized loop drainer (no linear rank over `(primary, secondary)` exists!)
+        let p = E::var("primary");
+        let s = E::var("secondary");
+        let p1_spos = C::and(vec![C::eq(p.clone(), E::konst(1)), C::lt(E::konst(0), s.clone())]);
+        let mut l_state = IndexMap::new();
+        l_state.insert("primary".into(), E::var("a"));
+        l_state.insert("secondary".into(), E::var("b"));
+        let mut l_body = IndexMap::new();
+        l_body.insert(
+            "primary".into(),
+            E::ite(
+                C::eq(p.clone(), E::konst(0)),
+                E::konst(1),
+                E::ite(p1_spos.clone(), E::add(p.clone(), E::konst(2)), E::sub(p.clone(), E::konst(2))),
+            ),
+        );
+        l_body.insert(
+            "secondary".into(),
+            E::ite(p1_spos, E::sub(s.clone(), E::konst(1)), s.clone()),
+        );
+        let db_loop = Loop {
+            name: "dual_bucket_amortized_drain".into(),
+            params: vec!["a".into(), "b".into()],
+            inputs: vec![],
+            state: l_state,
+            cond: C::or(vec![C::lt(E::konst(0), p), C::lt(E::konst(0), s)]),
+            body: l_body,
+            pre: None,
+            assume: None,
+        };
+        let rank = crate::find_rank(&db_loop, &[], &mut opts)
+            .expect("must find predicate-abstracted amortized rank for dual-bucket loop");
+        let v_lp = prove_loop(&db_loop, &[], &rank, &mut opts);
+        assert!(v_lp.proven && v_lp.checked);
     }
 }
