@@ -760,6 +760,13 @@ typedef struct gdp_rb_kv_c {
     const gdp_c_t *cond;
 } gdp_rb_kv_c_t;
 
+typedef struct gdp_rb_step_law {
+    const char *name;
+    const gdp_c_t *when_cond; /* optional trigger condition (NULL if unconditional) */
+    const gdp_c_t *then_cond; /* post-step obligation (may use gdp_e_next / "x'") */
+    size_t steps;             /* 0 or 1 = single-step; k > 1 = k-step law */
+} gdp_rb_step_law_t;
+
 typedef struct gdp_rule_builder {
     gdp_arena_t *arena;
     const char *name;
@@ -777,6 +784,9 @@ typedef struct gdp_rule_builder {
     const gdp_c_t *assume;
     gdp_rb_kv_c_t *laws;
     size_t n_laws, cap_laws;
+    /* Strictly additive extension for step laws (all 8-byte aligned, zero padding) */
+    gdp_rb_step_law_t *step_laws;
+    size_t n_step_laws, cap_step_laws;
 } gdp_rule_builder_t;
 
 void gdp_rb_init(gdp_rule_builder_t *rb, gdp_arena_t *arena, const char *name);
@@ -788,6 +798,10 @@ bool gdp_rb_add_flag(gdp_rule_builder_t *rb, const char *name, const gdp_c_t *co
 void gdp_rb_set_pre(gdp_rule_builder_t *rb, const gdp_c_t *pre);
 void gdp_rb_set_assume(gdp_rule_builder_t *rb, const gdp_c_t *assume);
 bool gdp_rb_add_law(gdp_rule_builder_t *rb, const char *name, const gdp_c_t *holds);
+bool gdp_rb_add_step_law(gdp_rule_builder_t *rb, const char *name, const gdp_c_t *then_cond);
+bool gdp_rb_add_step_law_when(gdp_rule_builder_t *rb, const char *name,
+                              const gdp_c_t *when_cond, const gdp_c_t *then_cond,
+                              size_t steps);
 
 /* Expression & condition constructors */
 const gdp_e_t *gdp_e_var(gdp_arena_t *a, const char *name);
@@ -801,6 +815,8 @@ const gdp_e_t *gdp_e_max(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs)
 const gdp_e_t *gdp_e_if(gdp_arena_t *a, const gdp_c_t *cond, const gdp_e_t *then_e,
                         const gdp_e_t *else_e);
 const gdp_e_t *gdp_e_get(gdp_arena_t *a, const char *map, const gdp_e_t *key);
+/* Primed post-step expression helper for StepLaw obligations (e.g. used -> used') */
+const gdp_e_t *gdp_e_next(gdp_arena_t *a, const gdp_e_t *expr);
 
 const gdp_c_t *gdp_c_lt(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
 const gdp_c_t *gdp_c_le(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
@@ -809,6 +825,11 @@ const gdp_c_t *gdp_c_not(gdp_arena_t *a, const gdp_c_t *x);
 const gdp_c_t *gdp_c_flag(gdp_arena_t *a, const char *name);
 const gdp_c_t *gdp_c_and(gdp_arena_t *a, const gdp_c_t *const *xs, size_t n);
 const gdp_c_t *gdp_c_or(gdp_arena_t *a, const gdp_c_t *const *xs, size_t n);
+const gdp_c_t *gdp_c_true(gdp_arena_t *a);
+const gdp_c_t *gdp_c_false(gdp_arena_t *a);
+/* Parse a serialized IR condition JSON (e.g. guard_json from synthesize_guard) into gdp_c_t */
+const gdp_c_t *gdp_c_from_json(gdp_arena_t *a, const char *json, size_t len,
+                               char *err_buf, size_t err_cap);
 
 /* Serialize rule builder to a JSON prove_laws RPC request payload (arena-allocated). */
 char *gdp_rb_to_prove_laws_json(const gdp_rule_builder_t *rb, size_t *out_len);
@@ -845,11 +866,290 @@ bool gdp_bridge_prove_and_verify_rule(gdp_bridge_t *bridge, const gdp_rule_build
                                       gdp_proof_t *out_proof, char *err_buf, size_t err_cap);
 
 /*
- * Zero-transport-trust document verification: asks bridge for `goals_of` if needed, then ALWAYS
- * checks the certificate locally through `gdp_check_interchange_json` before sealing `out_proof`.
+ * Zero-transport-trust document verification: checks directly in `gdp_wired_kernel.c` for
+ * `goals`/`dagGoals`/`qgoals`/`laws`, or asks bridge for `goals_of` on higher-level kinds
+ * (`stepLaws`/`kInduction`/`liveness`/etc.) and ALWAYS re-verifies locally before sealing!
  */
 bool gdp_bridge_verify_document(gdp_bridge_t *bridge, const char *doc_json, size_t doc_len,
                                 gdp_proof_t *out_proof, char *err_buf, size_t err_cap);
+
+/* -------------------------------------------------------------------------
+ * Full Stateful-Rule Workflow SDK (All structs ordered largest-align-first)
+ * ------------------------------------------------------------------------- */
+
+/* Multi-rule conflict & mutual-violation detection */
+typedef struct gdp_rb_binding {
+    const char *local_var;
+    const char *shared_var;
+} gdp_rb_binding_t;
+
+typedef struct gdp_rule_entry {
+    const char *name;
+    const gdp_rule_builder_t *rule;
+    const gdp_rb_binding_t *bindings;
+    size_t n_bindings;
+} gdp_rule_entry_t;
+
+typedef struct gdp_conflict_item {
+    const char *kind;         /* "schema" | "satisfiability" | "interference" | "decision" | "dead_transition" */
+    const char *rule_a;
+    const char *rule_b;
+    const char *summary;
+    const char *witness_json; /* NULL if no concrete witness */
+} gdp_conflict_item_t;
+
+typedef struct gdp_conflict_report {
+    gdp_conflict_item_t *conflicts;
+    size_t n_conflicts;
+    const char *raw_json;
+    bool ok;
+    bool conflict_free;
+    bool proven_conflict_free;
+    bool checked;
+} gdp_conflict_report_t;
+
+bool gdp_bridge_check_conflicts(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                                const gdp_rule_entry_t *entries, size_t n_entries,
+                                const char *const *compare_flags, size_t n_compare_flags,
+                                gdp_conflict_report_t *out_report,
+                                char *err_buf, size_t err_cap);
+
+/* Detailed proving, refutation traces, counterexample search & invariant inference */
+typedef enum gdp_verdict_kind {
+    GDP_VERDICT_PROVEN = 0,
+    GDP_VERDICT_REFUTED,
+    GDP_VERDICT_UNKNOWN,
+    GDP_VERDICT_ERROR
+} gdp_verdict_kind_t;
+
+typedef struct gdp_prove_result {
+    gdp_proof_t proof;               /* ONLY valid/sealed when verdict == GDP_VERDICT_PROVEN AND kernel-verified! */
+    const char *failing_goal;
+    const char *why;
+    const char *witness_json;
+    const char *counterexample_json; /* minimal trace from search_counterexample when refuted */
+    size_t n_inferred_laws;
+    const char *raw_json;
+    gdp_verdict_kind_t verdict;
+} gdp_prove_result_t;
+
+bool gdp_bridge_prove_rule_detailed(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                                    const gdp_rule_builder_t *rb, bool allow_infer,
+                                    uint64_t budget, gdp_prove_result_t *out_res,
+                                    char *err_buf, size_t err_cap);
+
+bool gdp_bridge_search_counterexample(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                                      const gdp_rule_builder_t *rb, size_t law_index,
+                                      size_t max_steps, size_t max_runs, bool minimize,
+                                      bool *out_found, const char **out_cex_json,
+                                      char *err_buf, size_t err_cap);
+
+bool gdp_bridge_infer_laws(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                           const gdp_rule_builder_t *rb, uint64_t budget,
+                           gdp_prove_result_t *out_res,
+                           const char ***out_inferred_texts, size_t *out_n_inferred,
+                           char *err_buf, size_t err_cap);
+
+/* Guard synthesis & rule hygiene auditing */
+typedef struct gdp_synth_guard_result {
+    const char *guard_source;
+    const char *guard_json;
+    const char *repaired_machine_json;
+    const char *tight_witness_json;
+    const char *why;
+    const char *raw_json;
+    bool proven;
+    bool checked;
+    bool weakest;
+} gdp_synth_guard_result_t;
+
+bool gdp_bridge_synthesize_guard(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                                 const gdp_rule_builder_t *rb, const char *flag_name,
+                                 const char *const *reads, size_t n_reads,
+                                 bool check_weakest, uint64_t budget,
+                                 gdp_synth_guard_result_t *out_res,
+                                 char *err_buf, size_t err_cap);
+
+typedef struct gdp_shadowed_arm {
+    const char *state_field;
+    size_t depth;
+    bool proven_unreachable;
+} gdp_shadowed_arm_t;
+
+typedef struct gdp_audit_report {
+    const char **dead_flags;
+    size_t n_dead_flags;
+    const char **always_true_flags;
+    size_t n_always_true_flags;
+    const char **vacuous_step_laws;
+    size_t n_vacuous_step_laws;
+    gdp_shadowed_arm_t *shadowed_arms;
+    size_t n_shadowed_arms;
+    const char *summary;
+    const char *raw_json;
+    bool clean;
+    bool pre_unsatisfiable;
+    bool assume_unsatisfiable;
+} gdp_audit_report_t;
+
+bool gdp_bridge_audit_rule(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                           const gdp_rule_builder_t *rb, uint64_t budget,
+                           gdp_audit_report_t *out_report,
+                           char *err_buf, size_t err_cap);
+
+/* Semantic diff & live-state migration proving */
+typedef enum gdp_diff_kind {
+    GDP_DIFF_EQUIVALENT = 0,
+    GDP_DIFF_STRICTLY_TIGHTER,
+    GDP_DIFF_STRICTLY_LOOSER,
+    GDP_DIFF_INCOMPARABLE,
+    GDP_DIFF_UNKNOWN
+} gdp_diff_kind_t;
+
+typedef struct gdp_delta_check {
+    const char *witness_json;
+    bool possible;
+    bool proven;
+    bool checked;
+} gdp_delta_check_t;
+
+typedef struct gdp_diff_result {
+    gdp_delta_check_t newly_allowed;
+    gdp_delta_check_t newly_denied;
+    const char *classification_str;
+    const char *raw_json;
+    gdp_diff_kind_t classification;
+} gdp_diff_result_t;
+
+bool gdp_bridge_diff_rules(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                           const gdp_rule_builder_t *old_rb,
+                           const gdp_rule_builder_t *new_rb,
+                           const char *compare_flag_old,
+                           const char *compare_flag_new,
+                           const gdp_rb_kv_e_t *state_map, size_t n_state_map,
+                           uint64_t budget,
+                           gdp_diff_result_t *out_res,
+                           char *err_buf, size_t err_cap);
+
+typedef struct gdp_migration_result {
+    const char *why;
+    const char *witness_json;
+    const char *raw_json;
+    bool proven;
+    bool checked;
+    bool v1_ok;
+    bool transfer_ok;
+    bool v2_from_any_ok;
+} gdp_migration_result_t;
+
+bool gdp_bridge_prove_migration(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                                const gdp_rule_builder_t *v1_rb,
+                                const gdp_rule_builder_t *v2_rb,
+                                const gdp_rb_kv_e_t *migrate_map, size_t n_migrate,
+                                const gdp_c_t *preserves_cond,
+                                uint64_t budget,
+                                gdp_migration_result_t *out_res,
+                                char *err_buf, size_t err_cap);
+
+/* Step laws, k-induction, liveness, extremal linear bounds & 64-bit BV safety */
+bool gdp_bridge_prove_step_laws(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                                const gdp_rule_builder_t *rb, uint64_t budget,
+                                gdp_prove_result_t *out_res,
+                                char *err_buf, size_t err_cap);
+
+bool gdp_bridge_prove_k_induction(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                                  const gdp_rule_builder_t *rb,
+                                  size_t target_law_index, size_t max_k,
+                                  size_t *out_used_k, uint64_t budget,
+                                  gdp_prove_result_t *out_res,
+                                  char *err_buf, size_t err_cap);
+
+typedef enum gdp_fairness {
+    GDP_FAIRNESS_NONE = 0,
+    GDP_FAIRNESS_WEAK,
+    GDP_FAIRNESS_STRONG
+} gdp_fairness_t;
+
+typedef struct gdp_liveness_helpful {
+    const gdp_c_t *when_cond;    /* optional trigger (NULL if unconditional) */
+    const gdp_rb_kv_e_t *request;
+    size_t n_request;
+} gdp_liveness_helpful_t;
+
+typedef struct gdp_liveness_spec {
+    const char *name;
+    const gdp_c_t *from;
+    const gdp_c_t *to;
+    const gdp_e_t *const *rank;  /* 1+ lexicographic ranking expressions */
+    size_t n_rank;
+    const gdp_rb_kv_e_t *request;
+    size_t n_request;
+    const gdp_liveness_helpful_t *helpful;
+    size_t n_helpful;
+    gdp_fairness_t fairness;
+} gdp_liveness_spec_t;
+
+bool gdp_bridge_prove_liveness(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                               const gdp_rule_builder_t *rb,
+                               const gdp_liveness_spec_t *live,
+                               uint64_t budget,
+                               gdp_prove_result_t *out_res,
+                               char *err_buf, size_t err_cap);
+
+typedef enum gdp_bound_dir {
+    GDP_BOUND_UPPER = 0,
+    GDP_BOUND_LOWER,
+    GDP_BOUND_BOTH
+} gdp_bound_dir_t;
+
+typedef struct gdp_bound_coef {
+    const char *param;
+    int64_t coef;
+} gdp_bound_coef_t;
+
+typedef struct gdp_extremal_bound {
+    const char *text;
+    gdp_bound_coef_t *coefs;
+    size_t n_coefs;
+    int64_t constant;
+    const char *tight_witness_json;
+    bool present;
+    bool proven;
+    bool checked;
+    bool tight;
+} gdp_extremal_bound_t;
+
+typedef struct gdp_bounds_report {
+    gdp_extremal_bound_t upper;
+    gdp_extremal_bound_t lower;
+    const char *raw_json;
+} gdp_bounds_report_t;
+
+bool gdp_bridge_bounds_of(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                          const gdp_rule_builder_t *rb,
+                          const gdp_e_t *target,
+                          const char *const *basis_params, size_t n_basis,
+                          gdp_bound_dir_t dir, uint64_t budget,
+                          gdp_bounds_report_t *out_rep,
+                          char *err_buf, size_t err_cap);
+
+typedef struct gdp_bv_result {
+    size_t clauses;
+    size_t rup_steps;
+    const char *reason;
+    const char *counterexample_json;
+    const char *raw_json;
+    gdp_verdict_kind_t verdict;
+    bool proven;
+    bool checked;
+    bool trapped;
+} gdp_bv_result_t;
+
+bool gdp_bridge_prove_bv(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                         const char *name, const char *bv_cond_json,
+                         bool check_traps, uint64_t budget,
+                         gdp_bv_result_t *out_res,
+                         char *err_buf, size_t err_cap);
 
 #ifdef __cplusplus
 }
