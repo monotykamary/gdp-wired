@@ -5,6 +5,7 @@ pub mod big_kernel;
 pub mod check;
 pub mod counts_ghost;
 pub mod cyclic;
+pub mod dag_cert;
 pub mod kernel;
 pub mod obligations;
 pub mod qkernel;
@@ -33,6 +34,11 @@ pub use counts_ghost::{
 pub use cyclic::{
     base_hyps, check_cyclic, descent_goal, facts_avoid, inst_hyps, lex_lt, main_goal,
     premise_goal, refuse_cyclic, use_hyps,
+};
+pub use dag_cert::{
+    DAG_CERT_FORMAT, DAG_CERT_VERSION, DagCert, DagCertNode, DagLit, check_dag_cert,
+    check_dag_cert_json, check_dag_goal, dag_lit_key, decode_dag_cert_json, encode_dag_cert_json,
+    tree_to_dag_cert,
 };
 pub use kernel::{
     CellParts, Path, PathAtom, atom_of, canon, canon_flip, cell_parts, check, check_at,

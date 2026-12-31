@@ -13,7 +13,8 @@ use gdp_wired_ir::{
     Constraint, Goal, Lin, Step, Tree, WorkBudget, cmp_utf16,
 };
 use gdp_wired_kernel::{
-    Path, atom_of, canon, canon_flip, check_at, check_refutation, is_monomial, leaf_constraints,
+    DagCert, DagCertNode, DagLit, Path, PathAtom, atom_of, canon, canon_flip, check_at,
+    check_dag_cert, check_refutation, is_monomial, leaf_constraints, try_leaf_constraints,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,42 @@ impl Default for CdclOptions {
             use_lp: true,
         }
     }
+}
+
+/// Controls whether `grow_cdcl_dag` unfolds to a `Tree` first or emits a `DagCert` directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DagCertMode {
+    /// Try `unfold` up to `opts.max_leaves`, falling back to `DagCert` if unfolding blows up.
+    Fallback,
+    /// Skip tree unfolding and emit a kernel-checked `DagCert` directly from the CDCL resolution DAG.
+    Always,
+    /// Tree unfolding only (no `DagCert` fallback).
+    Never,
+}
+
+/// Outcome of `grow_cdcl_dag`, supporting both ordinary `Tree` proofs and compact `DagCert` proofs.
+#[derive(Clone, Debug)]
+pub enum CdclDagOutcome {
+    ProvedTree {
+        tree: Tree,
+        dag: Dag,
+        nodes: usize,
+    },
+    ProvedDag {
+        cert: DagCert,
+        dag: Dag,
+        nodes: usize,
+    },
+    Sat {
+        witness: BTreeMap<String, i64>,
+        path: Path,
+        nodes: usize,
+    },
+    Unknown {
+        why: String,
+        path: Path,
+        nodes: usize,
+    },
 }
 
 /// Detailed CDCL(T) outcome including the resolution `Dag` for downstream interpolation.
@@ -317,6 +354,16 @@ pub fn grow_cdcl_with_dag(
     root: &Path,
     budget: &mut WorkBudget,
     opts: &CdclOptions,
+) -> CdclOutcome {
+    grow_cdcl_core(goal, root, budget, opts, false)
+}
+
+fn grow_cdcl_core(
+    goal: &Goal,
+    root: &Path,
+    budget: &mut WorkBudget,
+    opts: &CdclOptions,
+    skip_unfold: bool,
 ) -> CdclOutcome {
     let mut vars: Vec<Var> = Vec::new();
     let mut var_by_name: HashMap<String, usize> = HashMap::new();
@@ -1195,7 +1242,7 @@ pub fn grow_cdcl_with_dag(
                     top,
                     clausal: false,
                 };
-                if opts.model_only {
+                if opts.model_only || skip_unfold {
                     let core = if opts.record_core {
                         let mut core_set = BTreeSet::new();
                         let mut seen = HashSet::new();
@@ -1547,4 +1594,415 @@ pub fn unfold(
     }
 
     go(dag.top, dag, &mut trail, &mut reader, &mut leaves, max_leaves, budget)
+}
+
+/// Emits a compact, topologically ordered `DagCert` directly from a CDCL(T) resolution `Dag`
+/// without unfolding into a split tree, and verifies it through `gdp_wired_kernel::check_dag_cert`
+/// before returning `Some(cert)`.
+pub fn emit_dag_cert(
+    goal: &Goal,
+    dag: &Dag,
+    root: &Path,
+    budget: &mut WorkBudget,
+) -> Option<DagCert> {
+    if dag.top >= dag.nodes.len() {
+        return None;
+    }
+
+    // Iterative post-order reachability from `dag.top` (prunes dead branches and prevents cycles).
+    let mut order: Vec<usize> = Vec::new();
+    let mut state: Vec<u8> = vec![0; dag.nodes.len()];
+    let mut stack: Vec<usize> = vec![dag.top];
+    while let Some(&u) = stack.last() {
+        if state[u] == 2 {
+            stack.pop();
+            continue;
+        }
+        match &dag.nodes[u] {
+            DagNode::Hyp { .. } => return None,
+            DagNode::Res { yes, no, .. } => {
+                if state[u] == 0 {
+                    state[u] = 1;
+                    if *yes >= dag.nodes.len() || *no >= dag.nodes.len() {
+                        return None;
+                    }
+                    if state[*yes] == 1 || state[*no] == 1 {
+                        return None;
+                    }
+                    if state[*no] == 0 {
+                        stack.push(*no);
+                    }
+                    if state[*yes] == 0 {
+                        stack.push(*yes);
+                    }
+                    continue;
+                }
+            }
+            DagNode::Leaf { .. } => {}
+        }
+        stack.pop();
+        state[u] = 2;
+        order.push(u);
+    }
+
+    let canon_lin = |lin: &Lin| -> Lin {
+        let mut keys: Vec<&str> = lin
+            .terms
+            .iter()
+            .filter(|(_, c)| **c != 0)
+            .map(|(k, _)| k.as_str())
+            .collect();
+        keys.sort_by(|a, b| cmp_utf16(a, b));
+        let mut terms = IndexMap::with_capacity(keys.len());
+        for k in keys {
+            terms.insert(k.to_string(), lin.terms[k]);
+        }
+        Lin { terms }
+    };
+
+    let mut remap: Vec<Option<usize>> = vec![None; dag.nodes.len()];
+    let mut out_nodes: Vec<DagCertNode> = Vec::with_capacity(order.len());
+
+    for (idx, &u) in order.iter().enumerate() {
+        remap[u] = Some(idx);
+        match &dag.nodes[u] {
+            DagNode::Hyp { .. } => return None,
+            DagNode::Res { yes, no, on } => {
+                let y = remap[*yes]?;
+                let n = remap[*no]?;
+                if y >= idx || n >= idx {
+                    return None;
+                }
+                out_nodes.push(DagCertNode::Res {
+                    yes: y,
+                    no: n,
+                    pivot: canon_lin(on),
+                });
+            }
+            DagNode::Leaf {
+                inputs,
+                steps,
+                lits: lits_opt,
+                ..
+            } => {
+                let raw_lits = lits_opt.as_ref()?;
+                let lits: Vec<DagLit> = raw_lits
+                    .iter()
+                    .map(|(lin, holds)| DagLit {
+                        lin: canon_lin(lin),
+                        holds: *holds,
+                    })
+                    .collect();
+
+                let mut leaf_path = Path::new();
+                let mut dup: usize = 0;
+                for a in root.values() {
+                    let id = canon(&a.lin);
+                    if leaf_path.contains_key(&id) {
+                        leaf_path.insert(format!("@{dup}"), a.clone());
+                        dup += 1;
+                    } else {
+                        leaf_path.insert(id, a.clone());
+                    }
+                }
+                for lit in &lits {
+                    let id = canon(&lit.lin);
+                    let atom = PathAtom {
+                        lin: lit.lin.clone(),
+                        holds: lit.holds,
+                    };
+                    if leaf_path.contains_key(&id) {
+                        leaf_path.insert(format!("@{dup}"), atom);
+                        dup += 1;
+                    } else {
+                        leaf_path.insert(id, atom);
+                    }
+                }
+
+                let rows = try_leaf_constraints(goal, &leaf_path).ok()?;
+                let mut at: HashMap<String, usize> = HashMap::with_capacity(rows.len());
+                for (j, r) in rows.iter().enumerate() {
+                    at.entry(canon(&r.lin)).or_insert(j);
+                }
+
+                let mut mapped = Vec::with_capacity(steps.len());
+                let mut all_mapped = true;
+                for s in steps {
+                    match s {
+                        Step::Input { index } => {
+                            let Some(inp) = inputs.get(*index) else {
+                                all_mapped = false;
+                                break;
+                            };
+                            if let Some(&j) = at.get(&canon(inp)) {
+                                mapped.push(Step::Input { index: j });
+                            } else {
+                                all_mapped = false;
+                                break;
+                            }
+                        }
+                        other => mapped.push(other.clone()),
+                    }
+                }
+
+                let leaf_steps = if all_mapped && check_refutation(&rows, &mapped, true) {
+                    mapped
+                } else if rows.len() > 60 {
+                    if let Some(fast) = refute_fast(&rows, budget) {
+                        if check_refutation(&rows, &fast, true) {
+                            fast
+                        } else {
+                            match solve(&rows, true, budget) {
+                                SolverVerdict::Refuted { steps: fresh }
+                                    if check_refutation(&rows, &fresh, true) =>
+                                {
+                                    fresh
+                                }
+                                _ => return None,
+                            }
+                        }
+                    } else {
+                        match solve(&rows, true, budget) {
+                            SolverVerdict::Refuted { steps: fresh }
+                                if check_refutation(&rows, &fresh, true) =>
+                            {
+                                fresh
+                            }
+                            _ => return None,
+                        }
+                    }
+                } else {
+                    match solve(&rows, true, budget) {
+                        SolverVerdict::Refuted { steps: fresh }
+                            if check_refutation(&rows, &fresh, true) =>
+                        {
+                            fresh
+                        }
+                        _ => return None,
+                    }
+                };
+
+                out_nodes.push(DagCertNode::Leaf {
+                    lits,
+                    leaf: leaf_steps,
+                    products: None,
+                    squares: None,
+                });
+            }
+        }
+    }
+
+    let cert = DagCert { nodes: out_nodes };
+    check_dag_cert(goal, &cert, root).then_some(cert)
+}
+
+/// Runs CDCL(T) and emits either a kernel-checked `Tree` or a kernel-checked `DagCert`
+/// depending on `mode`, bypassing exponential tree unfolding when `Always` or when `unfold`
+/// hits `opts.max_leaves` under `Fallback`.
+pub fn grow_cdcl_dag(
+    goal: &Goal,
+    root: &Path,
+    budget: &mut WorkBudget,
+    opts: &CdclOptions,
+    mode: DagCertMode,
+) -> CdclDagOutcome {
+    let search_opts = CdclOptions {
+        record_dag: true,
+        ..opts.clone()
+    };
+    match grow_cdcl_core(goal, root, budget, &search_opts, true) {
+        CdclOutcome::Refuted {
+            dag: Some(dag),
+            nodes,
+            ..
+        } => {
+            if mode != DagCertMode::Always {
+                if let Some(tree) = unfold(goal, &dag, root, opts.max_leaves, budget) {
+                    if check_at(goal, &tree, root) {
+                        return CdclDagOutcome::ProvedTree { tree, dag, nodes };
+                    }
+                }
+                if mode == DagCertMode::Never {
+                    return CdclDagOutcome::Unknown {
+                        why: "unfold".into(),
+                        path: root.clone(),
+                        nodes,
+                    };
+                }
+            }
+            if let Some(cert) = emit_dag_cert(goal, &dag, root, budget) {
+                CdclDagOutcome::ProvedDag { cert, dag, nodes }
+            } else {
+                CdclDagOutcome::Unknown {
+                    why: "dag_cert".into(),
+                    path: root.clone(),
+                    nodes,
+                }
+            }
+        }
+        CdclOutcome::Proved { tree, dag, nodes } => CdclDagOutcome::ProvedTree { tree, dag, nodes },
+        CdclOutcome::Sat {
+            witness,
+            path,
+            nodes,
+        } => CdclDagOutcome::Sat {
+            witness,
+            path,
+            nodes,
+        },
+        CdclOutcome::Unknown { why, path, nodes } => CdclDagOutcome::Unknown { why, path, nodes },
+        CdclOutcome::Refuted {
+            dag: None, nodes, ..
+        } => CdclDagOutcome::Unknown {
+            why: "refuted without dag".into(),
+            path: root.clone(),
+            nodes,
+        },
+    }
+}
+
+#[cfg(test)]
+mod dag_cert_tests {
+    use super::*;
+    use gdp_wired_ir::{C, E};
+    use gdp_wired_kernel::{check_dag_cert_json, check_dag_goal, encode_dag_cert_json};
+
+    fn pebbling_goal(stages: usize) -> Goal {
+        let mut hyps = vec![
+            C::or(vec![
+                C::le(E::var("la0"), E::konst(0)),
+                C::le(E::var("lb0"), E::konst(0)),
+            ]),
+            C::or(vec![
+                C::le(E::var("ra0"), E::konst(0)),
+                C::le(E::var("rb0"), E::konst(0)),
+            ]),
+        ];
+        for i in 0..stages {
+            let ls = [E::var(format!("la{i}")), E::var(format!("lb{i}"))];
+            let rs = [E::var(format!("ra{i}")), E::var(format!("rb{i}"))];
+            let l_next = [
+                C::le(E::var(format!("la{}", i + 1)), E::konst(0)),
+                C::le(E::var(format!("lb{}", i + 1)), E::konst(0)),
+            ];
+            let r_next = [
+                C::le(E::var(format!("ra{}", i + 1)), E::konst(0)),
+                C::le(E::var(format!("rb{}", i + 1)), E::konst(0)),
+            ];
+            for p in &ls {
+                for q in &rs {
+                    hyps.push(C::or(vec![
+                        C::le(E::konst(1), p.clone()),
+                        C::le(E::konst(1), q.clone()),
+                        l_next[0].clone(),
+                        l_next[1].clone(),
+                    ]));
+                    hyps.push(C::or(vec![
+                        C::le(E::konst(1), p.clone()),
+                        C::le(E::konst(1), q.clone()),
+                        r_next[0].clone(),
+                        r_next[1].clone(),
+                    ]));
+                }
+            }
+        }
+        hyps.push(C::le(E::konst(1), E::var(format!("la{stages}"))));
+        hyps.push(C::le(E::konst(1), E::var(format!("lb{stages}"))));
+        Goal::new(format!("pebbling-{stages}"), hyps)
+    }
+
+    #[test]
+    fn exponential_pebbling_hits_unfold_wall_but_proves_linearly_with_dag_cert() {
+        let stages = 18;
+        let g = pebbling_goal(stages);
+        let tree_opts = CdclOptions {
+            max_leaves: 2_000,
+            ..CdclOptions::default()
+        };
+
+        // 1. Tree unfolding alone hits max_leaves on Omega(2^18) pebbling DAG!
+        let mut budget_tree = WorkBudget::unlimited();
+        let t_tree = std::time::Instant::now();
+        let tree_only = grow_cdcl_dag(&g, &Path::new(), &mut budget_tree, &tree_opts, DagCertMode::Never);
+        let tree_ms = t_tree.elapsed().as_secs_f64() * 1000.0;
+        assert!(matches!(tree_only, CdclDagOutcome::Unknown { ref why, .. } if why == "unfold"));
+
+        // 2. Direct DagCert mode proves compactly and verifies with check_dag_goal + JSON round-trip!
+        let mut budget_dag = WorkBudget::unlimited();
+        let t0 = std::time::Instant::now();
+        let out = grow_cdcl_dag(
+            &g,
+            &Path::new(),
+            &mut budget_dag,
+            &CdclOptions::default(),
+            DagCertMode::Always,
+        );
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        match out {
+            CdclDagOutcome::ProvedDag { cert, .. } => {
+                let t_chk = std::time::Instant::now();
+                assert!(check_dag_goal(&g, &cert));
+                let chk_ms = t_chk.elapsed().as_secs_f64() * 1000.0;
+                let json = encode_dag_cert_json(&cert);
+                assert!(check_dag_cert_json(&g, &json, &Path::new()));
+                eprintln!(
+                    "[rust dag-cert bench] pebbling-{stages}: tree unfold FAILED at max_leaves=2000 after {tree_ms:.1}ms; \
+                     DagCert proved+checked in {elapsed_ms:.1}ms (check={chk_ms:.1}ms) with {} nodes (vs Omega(2^{stages}) = {} tree leaves)",
+                    cert.nodes.len(),
+                    1usize << stages
+                );
+                assert!(cert.nodes.len() < 200 * stages);
+                assert!(cert.nodes.len() * 32 < (1usize << stages));
+            }
+            other => panic!("expected ProvedDag, got {other:?}"),
+        }
+
+        // 3. Automatic fallback past max_leaves also recovers cleanly!
+        let mut budget_fb = WorkBudget::unlimited();
+        let fb_opts = CdclOptions {
+            max_leaves: 256,
+            ..CdclOptions::default()
+        };
+        match grow_cdcl_dag(&g, &Path::new(), &mut budget_fb, &fb_opts, DagCertMode::Fallback) {
+            CdclDagOutcome::ProvedDag { cert, .. } => assert!(check_dag_goal(&g, &cert)),
+            other => panic!("expected ProvedDag fallback, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dag_cert_respects_non_empty_root_path() {
+        let g = Goal::new(
+            "root-path",
+            vec![
+                C::or(vec![
+                    C::le(E::var("x"), E::konst(0)),
+                    C::le(E::var("y"), E::konst(0)),
+                ]),
+                C::le(E::konst(1), E::var("y")),
+            ],
+        );
+        let mut root = Path::new();
+        let x_lin = Lin::v("x");
+        root.insert(
+            canon(&x_lin),
+            PathAtom {
+                lin: x_lin,
+                holds: false,
+            },
+        );
+        let mut budget = WorkBudget::unlimited();
+        match grow_cdcl_dag(
+            &g,
+            &root,
+            &mut budget,
+            &CdclOptions::default(),
+            DagCertMode::Always,
+        ) {
+            CdclDagOutcome::ProvedDag { cert, .. } => {
+                assert!(check_dag_cert(&g, &cert, &root));
+                assert!(!check_dag_goal(&g, &cert));
+            }
+            other => panic!("expected ProvedDag under root, got {other:?}"),
+        }
+    }
 }
