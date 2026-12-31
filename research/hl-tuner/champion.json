@@ -1,0 +1,66 @@
+{
+  "schema": "gdp-wired/proof-reflex/v1",
+  "version": "reflex-v1-champion",
+  "enabled": true,
+  "candidateScale": 1,
+  "candidateCap": 40,
+  "splitMaxInitAct": 0.12,
+  "shapeWeights": {
+    "var_le_const": 8,
+    "var_le_param": 8,
+    "var_le_var": 18,
+    "sum2_le_var": 22,
+    "sum3_plus": 22,
+    "scaled_linear": -20,
+    "cell_bound": 12,
+    "cell_relation": 10,
+    "relational_cube": 0,
+    "mod_remainder": 4,
+    "unreachable_mode": 4
+  },
+  "keyArityWeights": {
+    "k0": 0,
+    "k1": 0,
+    "k2": 0,
+    "k3p": 0
+  },
+  "guardWeights": {
+    "none": 8,
+    "mode_eq": 4,
+    "key_neq": 6,
+    "written_cell": 2,
+    "linear_when": -6,
+    "compound": -10
+  },
+  "cutDivisorWeights": {
+    "2": 6,
+    "4": 4
+  },
+  "candidateTuning": {
+    "unitCoefBonus": 6,
+    "paramBoundBonus": 2,
+    "mirrorPairBonus": 4,
+    "termPenaltyPerExtra": 2,
+    "cubeLen2Bonus": 0,
+    "cubeLen3Penalty": 0
+  },
+  "splitKindWeights": {
+    "unary_zero": 24,
+    "unary_bound": 24,
+    "binary_diff": 24,
+    "binary_key_diff": 24,
+    "binary_sum": 24,
+    "multi_var": 24,
+    "scaled_split": 4,
+    "term_col": 4,
+    "map_cell": 24,
+    "monomial": 0
+  },
+  "splitTuning": {
+    "constZeroBonus": 0,
+    "constOneBonus": 0,
+    "largeConstPenalty": 4,
+    "termColPenalty": 6,
+    "monomialPenalty": 10
+  }
+}
