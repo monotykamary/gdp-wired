@@ -5,14 +5,15 @@
 
 # gdp-wired
 
-An **automatic, kernel-checked prover for stateful rules in TypeScript and Rust**—budgets, caps, rate limits,
+An **automatic, kernel-checked prover for stateful rules in TypeScript, Rust, and ISO C23 (+ FTLC)**—budgets, caps, rate limits,
 workflows, access policies, and distributed protocols. Write the rule and its laws with no proof to write:
 `gdp-wired` proves them automatically, checks every proof tree in a small trusted kernel, exports them for Lean 4
 to check again, and refutes false laws with concrete counterexample runs. Use it as a dev dependency in tests and CI,
-ship plain compiled JavaScript or native Rust, or check existing code in 11 languages via the CLI.
+ship plain compiled JavaScript, native Rust, or compile-time verified C23/C++26 via FTLC, or check existing code in 11 languages via the CLI.
 
 Docs and interactive guide: [gdpwired.dev](https://gdpwired.dev) · [Guide](https://gdpwired.dev/guide) ·
-[Rust SDK & Frontiers](https://gdpwired.dev/guide/rust) · [Multi-language CLI](https://gdpwired.dev/languages)
+[C23 & FTLC SDK](https://gdpwired.dev/c-sdk) · [Multi-language CLI](https://gdpwired.dev/languages) ·
+[Rust SDK](docs/RUST.md)
 
 ## Prove a stateful rule (TypeScript & Rust)
 
@@ -137,6 +138,39 @@ Standalone record arguments must be immutable plain-data snapshots with stable o
 and Proxies are outside the contract, even if their TypeScript types match (see the guide's record-argument section).
 The [checker comparison](compare/tla/README.md) runs the same rules through symbolic proof,
 Everystate and TLA-ts.
+
+## 0.77.0: Native ISO C23 + FTLC SDK, DagCert v1.2, Proof-Reflex HL & Effect Workflows
+
+Building on `0.73.0`–`0.76.0` (full proof-carrying Rust `unsafe` + 64-bit BV+RUP, WebGPU counterexample search,
+transitive MIR/TS effect inference, proof-aware ordinary functions, incremental proof cache, and first-class
+Effect v4/v3 durable workflow verification — see [`CHANGELOG.md`](CHANGELOG.md)), **`0.77.0`** adds:
+
+- **Native ISO C23 SDK & FTLC 0.5.9 compiler integration ([`docs/C_FTLC.md`](docs/C_FTLC.md),
+  [`docs/C_SDK_COVERAGE.md`](docs/C_SDK_COVERAGE.md), [`gdpwired.dev/c-sdk`](https://gdpwired.dev/c-sdk)):**
+  - Zero-dependency ISO C23 trusted kernel (`c/include/gdp_wired.h`, `c/src/gdp_wired_kernel.c`, `c/src/gdp_wired_check.c`)
+    verifying Interchange v1.0/v1.1/v1.2 (`goals`, `dagGoals`, `qgoals`, `laws`, `sos`, `rup`) with bounded arenas,
+    checked 64/128-bit math, pure-C23 SHA-256, sealed `gdp_proof_t`, and `gdp_policy_shield_t`. Compiles under `ftlc -O3`
+    in **104.8 ms** into a **226 KB static binary** and verifies `pebbling-18` in **298.7 ms avg** (2.9× faster than Rust
+    release, 1.7× faster than Bun TS, 19.8× faster than Python).
+  - Full native C23 workflow SDK (`c/src/gdp_wired_ffi_bridge.c`) with Zero-Transport-Trust local kernel re-verification
+    covering `check_conflicts`, detailed prove/refutation counterexamples, `infer_laws`, `synthesize_guard`, `audit_machine`,
+    `diff_machines`, `prove_migration`, `prove_step_laws`, `prove_k_induction`, `prove_liveness`, `bounds_of`, and exact
+    64-bit `prove_bv`.
+  - Native FTLC compiler plugin (`c/ftlc-plugin/gdp_plugin.cpp`) with compile-time `__load`/`__import` verification, direct
+    `.gdpspec` proving & refutation diagnostics (**7.7 ms** fail-fast with minimal counterexample + weakest guard repair),
+    compile-time `.gdpconflicts` multi-rule conflict gating (**9.0 ms**), whole-program `[[gdp::verified]]`/`[[gdp::shield]]`
+    enforcement emitting `gdp_trust_report.json`, C++26 contracts, and a surgical FTLC 0.5.9 patch unlocking native strict C23
+    `__import` (**10.8 ms** warm compile → **3.1 KB** binary).
+  - Verified C23 codegen (`gdp-wired/emit-c`, Rust `emit_c`) and `ftlc --facts` effect auditor (`gdp-wired/ftlc-facts`,
+    Rust `effect_ftlc`, **46.1 ms** across 422 functions).
+- **Lemma-indexed DAG proof certificates (`DagCert` v1.2) & `SosLeaf` quadratic SOS kernel:** Lean-first `Kern.dag_sound`
+  and `SosLeaf.lean` (zero `sorry`, standard axioms only) with TS/Rust/C23/Python parity, collapsing exponential tree blowup
+  (`pebbling-24`: 3,404 DAG nodes vs ≥16.7M tree leaves), plus `SortedArray`-backed order-book primitives.
+- **Zero-token Proof-Reflex HL (`gdp-wired/proof-reflex`) & sub-exponential solver upgrades:** `reflex-v2-champion` (1:1 TS/Rust
+  SHA-256 parity `bde05878...`) proving **8/8 IC3Syn** (including `learning_switch_i4` & `learning_switch`) and **7/10 DuoAI**
+  with 0 false positives; three-tier arithmetic fallback (randomized-pivot Simplex, exact `BigRat` facial-reduction Farkas LP,
+  exact LLL branching); orbit-canonical symmetry quotienting, treewidth views, $O(n)$ PB cutting-planes quorums,
+  predicate-abstracted parity/energy game synthesis, and pure zero-Mathlib Lean 4.37.1 foundations ([`docs/MATH_FOUNDATIONS.md`](docs/MATH_FOUNDATIONS.md)).
 
 ## 0.72.0: Rust Core, Native Rust SDK & Frontier Capabilities
 
