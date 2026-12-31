@@ -26,10 +26,342 @@ use crate::unsafe_concurrency::ConcurrentProtocolReport;
 use crate::unsafe_loops_and_structs::{LoopSafetyReport, UnsafeStructReport};
 use crate::unsafe_mir::MirSafetyReport;
 use crate::unsafe_safety::{SafetyReport, SiteStatus};
-use gdp_wired_ir::Verdict;
+use gdp_wired_ir::{Step, Tree, Verdict};
 use gdp_wired_solver::BvVerdict;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+
+/// Standard foundational Lean 4 axioms permitted by default in `lake comparator` and handoff audits.
+pub const STANDARD_LEAN_AXIOMS: [&str; 3] = ["propext", "Quot.sound", "Classical.choice"];
+
+/// Schema identifier for machine-readable Lean handoff assumption ledgers.
+pub const HANDOFF_ASSUMPTIONS_SCHEMA: &str = "gdp-wired/handoff-assumptions/v1";
+
+/// Returns `true` if an axiom name represents a soundness bypass (`sorry`, `sorryAx`, `admit`,
+/// `Lean.ofReduceBool`, `Lean.trustCompiler`, or `native_decide.ax_*`) that must ALWAYS be refused
+/// fail-closed, even if listed in `permitted_axioms` or `megatheorems`.
+pub fn is_forbidden_lean_axiom(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("native_decide.ax_") {
+        return true;
+    }
+    let last = lower.rsplit('.').next().unwrap_or(&lower);
+    matches!(
+        last,
+        "sorryax" | "sorry" | "admit" | "ofreducebool" | "trustcompiler"
+    )
+}
+
+/// External Lean library dependency (e.g., `Mathlib`, `PaperLib`, `cslib`, `cslib-frontier`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalLeanLib {
+    pub name: String,
+    #[serde(default, alias = "lakePackage")]
+    pub lake_package: String,
+    #[serde(default)]
+    pub imports: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// Explicitly tracked `@[megatheorem]` or external Lean axiom declaration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MegatheoremSpec {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub citation: Option<String>,
+    #[serde(default = "default_megatheorem_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub axioms: Vec<String>,
+}
+
+fn default_megatheorem_kind() -> String {
+    "megatheorem".to_string()
+}
+
+/// Single entry inside a [`HandoffAssumptionLedger`], mapping 1:1 to a `verdict.assumes` string.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffAssumptionEntry {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub citation: Option<String>,
+    #[serde(default)]
+    pub axioms: Vec<String>,
+    #[serde(alias = "verdictAssume")]
+    pub verdict_assume: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<bool>,
+}
+
+/// Machine-readable assumption ledger emitted by TypeScript `lean-kernel/handoff-spec.ts`
+/// (`gdp-wired/handoff-assumptions/v1`), mapping 1:1 onto `verdict.assumes` and Rust [`TrustReport`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffAssumptionLedger {
+    pub schema: String,
+    pub id: String,
+    #[serde(alias = "leanVersion")]
+    pub lean_version: String,
+    #[serde(alias = "challengeModule")]
+    pub challenge_module: String,
+    #[serde(alias = "solutionModule")]
+    pub solution_module: String,
+    #[serde(default, alias = "permittedAxioms")]
+    pub permitted_axioms: Vec<String>,
+    #[serde(default, alias = "standardAxiomsOnly")]
+    pub standard_axioms_only: bool,
+    #[serde(default, alias = "externalLibs")]
+    pub external_libs: Vec<ExternalLeanLib>,
+    #[serde(default)]
+    pub megatheorems: Vec<MegatheoremSpec>,
+    #[serde(default)]
+    pub entries: Vec<HandoffAssumptionEntry>,
+    #[serde(default, alias = "verdictAssumes")]
+    pub verdict_assumes: Vec<String>,
+    #[serde(default, alias = "noExternalAxioms")]
+    pub no_external_axioms: bool,
+}
+
+/// Receipt from Lean 4.37.1's `lake comparator` (or `leanchecker-fallback`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComparatorReceipt {
+    pub mode: String,
+    pub passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandboxed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paranoid: Option<bool>,
+    #[serde(alias = "challengeModule")]
+    pub challenge_module: String,
+    #[serde(alias = "solutionModule")]
+    pub solution_module: String,
+    #[serde(default, alias = "permittedAxioms")]
+    pub permitted_axioms: Vec<String>,
+    #[serde(default, alias = "kernelReports", skip_serializing_if = "BTreeMap::is_empty")]
+    pub kernel_reports: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Receipt from an independent extra proof checker (`lean4lean`, `con-leche`, `con-ron`, or pluggable binary).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraCheckerReceipt {
+    pub name: String,
+    pub binary: String,
+    pub status: String,
+    #[serde(default, alias = "durationMs")]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub output: String,
+}
+
+/// Deserializable mirror of TypeScript's `FactHandoffReceipt` (`gdp-wired/lean-handoff/v1`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeanHandoffReceipt {
+    pub schema: String,
+    pub id: String,
+    #[serde(alias = "specSha256")]
+    pub spec_sha256: String,
+    #[serde(default, alias = "challengeSha256", skip_serializing_if = "Option::is_none")]
+    pub challenge_sha256: Option<String>,
+    #[serde(default, alias = "comparatorJsonSha256", skip_serializing_if = "Option::is_none")]
+    pub comparator_json_sha256: Option<String>,
+    #[serde(alias = "proofSha256")]
+    pub proof_sha256: String,
+    #[serde(alias = "oleanSha256")]
+    pub olean_sha256: String,
+    pub leanchecker: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparator: Option<ComparatorReceipt>,
+    #[serde(default, alias = "extraCheckers")]
+    pub extra_checkers: Vec<ExtraCheckerReceipt>,
+    #[serde(default, alias = "assumptionLedger", skip_serializing_if = "Option::is_none")]
+    pub assumption_ledger: Option<HandoffAssumptionLedger>,
+    #[serde(default, alias = "usedExternalAxioms")]
+    pub used_external_axioms: Vec<String>,
+    #[serde(default, alias = "standardAxiomsOnly", skip_serializing_if = "Option::is_none")]
+    pub standard_axioms_only: Option<bool>,
+    pub version: String,
+    #[serde(default, alias = "dischargedFns")]
+    pub discharged_fns: Vec<String>,
+    #[serde(default)]
+    pub theorems: Vec<String>,
+    #[serde(default)]
+    pub axioms: BTreeMap<String, Vec<String>>,
+}
+
+/// Reviewer-readable "anti-leanslop" proof summary metadata attachable to a [`TrustReport`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProofSummaryReceipt {
+    #[serde(alias = "ruleName")]
+    pub rule_name: String,
+    #[serde(alias = "kernelChecked")]
+    pub kernel_checked: bool,
+    #[serde(alias = "totalObligations")]
+    pub total_obligations: usize,
+    #[serde(alias = "originalNodes")]
+    pub original_nodes: usize,
+    #[serde(alias = "compressedNodes")]
+    pub compressed_nodes: usize,
+    #[serde(alias = "originalLeaves")]
+    pub original_leaves: usize,
+    #[serde(alias = "compressedLeaves")]
+    pub compressed_leaves: usize,
+    #[serde(alias = "originalSteps")]
+    pub original_steps: usize,
+    #[serde(alias = "compressedSteps")]
+    pub compressed_steps: usize,
+    #[serde(default, alias = "prunedBranches")]
+    pub pruned_branches: usize,
+    #[serde(default, alias = "farkasCoreRows")]
+    pub farkas_core_rows: usize,
+    #[serde(default)]
+    pub cuts: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invariants: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+}
+
+/// Compute a concise reviewer-readable [`ProofSummaryReceipt`] directly from a Rust [`Verdict`],
+/// analyzing split-tree shape, reachable Farkas core steps vs dead steps, and integer cuts.
+pub fn summarize_verdict_rust(name: impl Into<String>, verdict: &Verdict) -> ProofSummaryReceipt {
+    let rule_name = name.into();
+    let kernel_checked = verdict.proven && verdict.checked;
+
+    #[derive(Default)]
+    struct Acc {
+        obligations: usize,
+        nodes: usize,
+        leaves: usize,
+        steps: usize,
+        reachable_steps: usize,
+        farkas_core_rows: usize,
+        cuts: usize,
+    }
+
+    fn walk_tree(tree: &Tree, acc: &mut Acc) {
+        acc.nodes += 1;
+        match tree {
+            Tree::Split { yes, no, .. } => {
+                walk_tree(yes, acc);
+                walk_tree(no, acc);
+            }
+            Tree::Leaf { leaf, .. } => {
+                acc.leaves += 1;
+                acc.steps += leaf.len();
+                if leaf.is_empty() {
+                    return;
+                }
+                let mut live = BTreeSet::new();
+                let mut stack = vec![leaf.len() - 1];
+                while let Some(idx) = stack.pop() {
+                    if !live.insert(idx) {
+                        continue;
+                    }
+                    if let Some(step) = leaf.get(idx) {
+                        match step {
+                            Step::Input { .. } => {}
+                            Step::Combine { a, b, .. } => {
+                                stack.push(*a);
+                                stack.push(*b);
+                            }
+                            Step::Cut { of, .. } => {
+                                stack.push(*of);
+                            }
+                        }
+                    }
+                }
+                acc.reachable_steps += live.len();
+                let mut used_rows = BTreeSet::new();
+                for idx in live {
+                    if let Some(step) = leaf.get(idx) {
+                        match step {
+                            Step::Input { index } => {
+                                used_rows.insert(*index);
+                            }
+                            Step::Cut { .. } => {
+                                acc.cuts += 1;
+                            }
+                            Step::Combine { .. } => {}
+                        }
+                    }
+                }
+                acc.farkas_core_rows += used_rows.len();
+            }
+        }
+    }
+
+    let mut acc = Acc::default();
+    let mut invariants = Vec::new();
+    if let Some(p) = &verdict.proof {
+        for (goal_name, tree) in &p.trees {
+            acc.obligations += 1;
+            invariants.push(goal_name.clone());
+            walk_tree(tree, &mut acc);
+        }
+    }
+    if let Some(sp) = &verdict.step_proof {
+        for (goal_name, tree) in &sp.laws.trees {
+            acc.obligations += 1;
+            invariants.push(goal_name.clone());
+            walk_tree(tree, &mut acc);
+        }
+        for (goal_name, tree) in &sp.trees {
+            acc.obligations += 1;
+            invariants.push(goal_name.clone());
+            walk_tree(tree, &mut acc);
+        }
+    }
+
+    let badge = if kernel_checked { "CHECKED" } else { "UNCHECKED" };
+    let mut md = String::new();
+    let _ = writeln!(md, "# Proof Audit Summary: `{rule_name}` [{badge}]");
+    let _ = writeln!(
+        md,
+        "- Obligations: {} | Tree: {} node(s), {} leaf/leaves | Steps: {} total ({} reachable core steps, {} integer cut(s)) | Core rows: {}",
+        acc.obligations, acc.nodes, acc.leaves, acc.steps, acc.reachable_steps, acc.cuts, acc.farkas_core_rows
+    );
+    if !verdict.assumes.is_empty() {
+        let _ = writeln!(md, "- Assumptions ({}): {}", verdict.assumes.len(), verdict.assumes.join("; "));
+    }
+    let digest = verdict
+        .proof
+        .as_ref()
+        .and_then(digest_json)
+        .or_else(|| verdict.step_proof.as_ref().and_then(digest_json));
+
+    ProofSummaryReceipt {
+        rule_name,
+        kernel_checked,
+        total_obligations: acc.obligations,
+        original_nodes: acc.nodes,
+        compressed_nodes: acc.nodes,
+        original_leaves: acc.leaves,
+        compressed_leaves: acc.leaves,
+        original_steps: acc.steps,
+        compressed_steps: acc.reachable_steps,
+        pruned_branches: 0,
+        farkas_core_rows: acc.farkas_core_rows,
+        cuts: acc.cuts,
+        invariants,
+        markdown: Some(md),
+        digest,
+    }
+}
 
 /// Explicit Rattle-style per-layer claim & threat-model boundary specification.
 ///
@@ -111,6 +443,12 @@ pub struct TrustReport {
     pub trusted: Vec<TrustEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unproved: Vec<TrustEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumption_ledgers: Vec<HandoffAssumptionLedger>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comparator_receipts: Vec<ComparatorReceipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proof_summaries: Vec<ProofSummaryReceipt>,
 }
 
 impl Default for TrustReport {
@@ -151,6 +489,9 @@ impl TrustReport {
                 ),
             ],
             unproved: Vec::new(),
+            assumption_ledgers: Vec::new(),
+            comparator_receipts: Vec::new(),
+            proof_summaries: Vec::new(),
         }
     }
 
@@ -1393,6 +1734,256 @@ impl TrustReport {
         self
     }
 
+    /// Record a machine-readable [`HandoffAssumptionLedger`] (`gdp-wired/handoff-assumptions/v1`),
+    /// mapping every `externalLibs` / `@[megatheorem]` / external axiom entry 1:1 into `trusted`
+    /// and refusing any forbidden soundness-bypass axiom (`sorryAx`, `Lean.ofReduceBool`, etc.)
+    /// fail-closed into `unproved`.
+    pub fn record_assumption_ledger(&mut self, ledger: &HandoffAssumptionLedger) -> &mut Self {
+        let mut forbidden_found = Vec::new();
+        for ax in &ledger.permitted_axioms {
+            if is_forbidden_lean_axiom(ax) {
+                forbidden_found.push(ax.clone());
+            }
+        }
+        for m in &ledger.megatheorems {
+            if is_forbidden_lean_axiom(&m.name) {
+                forbidden_found.push(m.name.clone());
+            }
+            for ax in &m.axioms {
+                if is_forbidden_lean_axiom(ax) {
+                    forbidden_found.push(ax.clone());
+                }
+            }
+        }
+        if !forbidden_found.is_empty() {
+            forbidden_found.sort();
+            forbidden_found.dedup();
+            self.unproved.push(TrustEntry::new(
+                format!("lean_assumptions:{}", ledger.id),
+                "lean4:forbidden_axiom",
+                format!(
+                    "assumption ledger '{}' attempted to permit forbidden axiom(s): {}",
+                    ledger.id,
+                    forbidden_found.join(", ")
+                ),
+                None,
+            ));
+            return self;
+        }
+
+        if !ledger.entries.is_empty() {
+            for entry in &ledger.entries {
+                let scope = match entry.kind.as_str() {
+                    "megatheorem" => "tcb:lean_megatheorem",
+                    "external-axiom" => "tcb:lean_external_axiom",
+                    "external-lib" => "tcb:lean_external_lib",
+                    _ => "tcb:lean_assumption",
+                };
+                self.record_trusted(
+                    format!("lean:{}:{}", ledger.id, entry.id),
+                    scope,
+                    entry.verdict_assume.clone(),
+                );
+            }
+        } else {
+            for (i, assume) in ledger.verdict_assumes.iter().enumerate() {
+                self.record_trusted(
+                    format!("lean:{}:assume[{i}]", ledger.id),
+                    "tcb:lean_assumption",
+                    assume.clone(),
+                );
+            }
+        }
+
+        if !self.assumption_ledgers.contains(ledger) {
+            self.assumption_ledgers.push(ledger.clone());
+        }
+        self
+    }
+
+    /// Record a Lean 4.37.1 statement-pinned handoff receipt (`lake comparator` + `leanchecker` +
+    /// optional multi-checker + assumption ledger).
+    ///
+    /// Strictly fail-closed:
+    /// - Refuses `leanchecker == false`, empty theorem list, or missing theorem axiom coverage.
+    /// - Refuses ANY forbidden axiom (`sorryAx`, `sorry`, `admit`, `Lean.ofReduceBool`,
+    ///   `Lean.trustCompiler`, `*native_decide.ax_*`), even if forged into `permitted_axioms`.
+    /// - Refuses ANY axiom outside `STANDARD_LEAN_AXIOMS` + explicitly declared megatheorems/axioms.
+    /// - Refuses a failed `lake comparator` receipt (`passed == false`) or failed extra checker.
+    pub fn record_lean_handoff(&mut self, receipt: &LeanHandoffReceipt) -> &mut Self {
+        let mut errors: Vec<String> = Vec::new();
+        let mut allowed: BTreeSet<String> = STANDARD_LEAN_AXIOMS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+
+        if let Some(ledger) = &receipt.assumption_ledger {
+            let before_unproved = self.unproved.len();
+            self.record_assumption_ledger(ledger);
+            if self.unproved.len() > before_unproved {
+                errors.push("assumption ledger contained forbidden axiom(s)".into());
+            } else {
+                for m in &ledger.megatheorems {
+                    let axs = if m.axioms.is_empty() {
+                        vec![m.name.clone()]
+                    } else {
+                        m.axioms.clone()
+                    };
+                    for ax in axs {
+                        if is_forbidden_lean_axiom(&ax) {
+                            errors.push(format!("forbidden axiom '{ax}' in megatheorem '{}'", m.name));
+                        } else {
+                            allowed.insert(ax);
+                        }
+                    }
+                }
+            }
+        }
+
+        if !receipt.leanchecker {
+            errors.push("leanchecker --fresh was not confirmed (leanchecker == false)".into());
+        }
+        if receipt.theorems.is_empty() {
+            errors.push("receipt lists zero required theorems".into());
+        }
+
+        // Audit every theorem's axioms fail-closed.
+        let mut observed_external: BTreeSet<String> = BTreeSet::new();
+        for thm in &receipt.theorems {
+            match receipt.axioms.get(thm) {
+                None => errors.push(format!("missing axiom report for required theorem '{thm}'")),
+                Some(axs) => {
+                    for ax in axs {
+                        if is_forbidden_lean_axiom(ax) {
+                            errors.push(format!("theorem '{thm}' depends on forbidden axiom '{ax}'"));
+                        } else if !allowed.contains(ax) {
+                            errors.push(format!("theorem '{thm}' depends on undeclared axiom '{ax}'"));
+                        } else if !STANDARD_LEAN_AXIOMS.contains(&ax.as_str()) {
+                            observed_external.insert(ax.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        // Validate comparator receipt if present.
+        let mut comparator_mode = "leanchecker".to_string();
+        if let Some(comp) = &receipt.comparator {
+            for ax in &comp.permitted_axioms {
+                if is_forbidden_lean_axiom(ax) {
+                    errors.push(format!("comparator permitted forbidden axiom '{ax}'"));
+                }
+            }
+            for (k_name, k_judgement) in &comp.kernel_reports {
+                if k_judgement != "success" {
+                    errors.push(format!(
+                        "comparator kernel '{k_name}' did not succeed (judgement={k_judgement})"
+                    ));
+                }
+            }
+            if comp.mode != "disabled" && !comp.passed {
+                errors.push(format!(
+                    "comparator ({}) did not pass{}",
+                    comp.mode,
+                    comp.detail
+                        .as_deref()
+                        .map(|d| format!(": {d}"))
+                        .unwrap_or_default()
+                ));
+            } else if comp.mode != "disabled" {
+                comparator_mode = comp.mode.clone();
+                self.comparator_receipts.push(comp.clone());
+            }
+        }
+
+        // Validate extra multi-checker receipts fail-closed.
+        let mut passed_checkers: Vec<String> = Vec::new();
+        for chk in &receipt.extra_checkers {
+            match chk.status.as_str() {
+                "passed" => passed_checkers.push(chk.name.clone()),
+                "unavailable" => {}
+                other => errors.push(format!(
+                    "extra checker '{}' ({}) did not pass (status={other})",
+                    chk.name, chk.binary
+                )),
+            }
+        }
+
+        if !errors.is_empty() {
+            self.unproved.push(TrustEntry::new(
+                format!("lean_handoff:{}", receipt.id),
+                "lean4:handoff_refused",
+                errors.join("; "),
+                Some(receipt.olean_sha256.clone()),
+            ));
+            return self;
+        }
+
+        let scope = if comparator_mode == "lake-comparator" {
+            "lean4:comparator"
+        } else {
+            "lean4:handoff"
+        };
+        let mut checkers = vec!["leanchecker --fresh".to_string()];
+        if comparator_mode == "lake-comparator" {
+            checkers.insert(0, "lake comparator".to_string());
+        }
+        checkers.extend(passed_checkers);
+        let axiom_note = if observed_external.is_empty() {
+            "standard axioms only".to_string()
+        } else {
+            let list: Vec<String> = observed_external.into_iter().collect();
+            format!("declared external axioms: [{}]", list.join(", "))
+        };
+        self.proved.push(TrustEntry::new(
+            format!("lean_handoff:{}", receipt.id),
+            scope,
+            format!(
+                "discharged {} fn(s), {} theorem(s) via [{}] ({})",
+                receipt.discharged_fns.len(),
+                receipt.theorems.len(),
+                checkers.join(", "),
+                axiom_note
+            ),
+            Some(receipt.olean_sha256.clone()),
+        ));
+        self
+    }
+
+    /// Record an anti-leanslop [`ProofSummaryReceipt`], refusing unchecked summaries fail-closed.
+    pub fn record_proof_summary(&mut self, summary: &ProofSummaryReceipt) -> &mut Self {
+        if !summary.kernel_checked {
+            self.unproved.push(TrustEntry::new(
+                format!("proof_summary:{}", summary.rule_name),
+                "proof_summary:unchecked",
+                "refused proof summary without kernel_checked == true",
+                summary.digest.clone(),
+            ));
+            return self;
+        }
+        self.proof_summaries.push(summary.clone());
+        self
+    }
+
+    /// Return the exact deterministic 1:1 `verdict.assumes` list across all recorded Lean
+    /// assumption ledgers and `verdict.assumes` entries.
+    pub fn verdict_assumes(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for ledger in &self.assumption_ledgers {
+            for a in &ledger.verdict_assumes {
+                if !out.contains(a) {
+                    out.push(a.clone());
+                }
+            }
+        }
+        for t in &self.trusted {
+            if t.scope == "assumption" && !out.contains(&t.detail) {
+                out.push(t.detail.clone());
+            }
+        }
+        out
+    }
+
     /// Returns `true` iff no unproved, unchecked, broken, refused, dirty, or conflicting findings
     /// have been recorded.
     pub fn is_clean(&self) -> bool {
@@ -1401,21 +1992,49 @@ impl TrustReport {
 
     /// Serialize the full trust report as a structured `serde_json::Value`.
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({
-            "clean": self.is_clean(),
-            "summary": {
+        let mut map = serde_json::Map::new();
+        map.insert("clean".into(), serde_json::json!(self.is_clean()));
+        map.insert(
+            "summary".into(),
+            serde_json::json!({
                 "proved": self.proved.len(),
                 "runtime_checked": self.runtime_checked.len(),
                 "tested_only": self.tested_only.len(),
                 "trusted": self.trusted.len(),
                 "unproved": self.unproved.len(),
-            },
-            "proved": self.proved,
-            "runtime_checked": self.runtime_checked,
-            "tested_only": self.tested_only,
-            "trusted": self.trusted,
-            "unproved": self.unproved,
-        })
+                "assumption_ledgers": self.assumption_ledgers.len(),
+                "comparator_receipts": self.comparator_receipts.len(),
+                "proof_summaries": self.proof_summaries.len(),
+            }),
+        );
+        map.insert("proved".into(), serde_json::json!(self.proved));
+        map.insert("runtime_checked".into(), serde_json::json!(self.runtime_checked));
+        map.insert("tested_only".into(), serde_json::json!(self.tested_only));
+        map.insert("trusted".into(), serde_json::json!(self.trusted));
+        map.insert("unproved".into(), serde_json::json!(self.unproved));
+        if !self.assumption_ledgers.is_empty() {
+            map.insert(
+                "assumption_ledgers".into(),
+                serde_json::json!(self.assumption_ledgers),
+            );
+            map.insert(
+                "verdict_assumes".into(),
+                serde_json::json!(self.verdict_assumes()),
+            );
+        }
+        if !self.comparator_receipts.is_empty() {
+            map.insert(
+                "comparator_receipts".into(),
+                serde_json::json!(self.comparator_receipts),
+            );
+        }
+        if !self.proof_summaries.is_empty() {
+            map.insert(
+                "proof_summaries".into(),
+                serde_json::json!(self.proof_summaries),
+            );
+        }
+        serde_json::Value::Object(map)
     }
 
     /// Render a crisp, scannable CLI/CI ledger summarizing every section of the trust report.
@@ -1458,6 +2077,36 @@ impl TrustReport {
             render_section(&mut out, "UNPROVED / FINDINGS", &self.unproved);
         }
         render_section(&mut out, "TRUSTED (TCB & explicit assumptions)", &self.trusted);
+        if !self.comparator_receipts.is_empty() {
+            let _ = writeln!(out, "\n[LEAN COMPARATOR] ({})", self.comparator_receipts.len());
+            for c in &self.comparator_receipts {
+                let _ = writeln!(
+                    out,
+                    "  - [{}] {} -> {} (passed={}, permitted_axioms={})",
+                    c.mode,
+                    c.challenge_module,
+                    c.solution_module,
+                    c.passed,
+                    c.permitted_axioms.len()
+                );
+            }
+        }
+        if !self.proof_summaries.is_empty() {
+            let _ = writeln!(out, "\n[PROOF SUMMARIES] ({})", self.proof_summaries.len());
+            for s in &self.proof_summaries {
+                let _ = writeln!(
+                    out,
+                    "  - {} — {} obligation(s), {}→{} nodes, {}→{} steps, {} core row(s)",
+                    s.rule_name,
+                    s.total_obligations,
+                    s.original_nodes,
+                    s.compressed_nodes,
+                    s.original_steps,
+                    s.compressed_steps,
+                    s.farkas_core_rows
+                );
+            }
+        }
         out
     }
 }
@@ -1650,5 +2299,187 @@ mod tests {
         let raw = serde_json::to_string(&report).expect("serialize TrustReport");
         let roundtrip: TrustReport = serde_json::from_str(&raw).expect("deserialize TrustReport");
         assert_eq!(roundtrip, report);
+    }
+
+    #[test]
+    fn lean_handoff_comparator_megatheorem_ledger_and_fail_closed_axiom_audits() {
+        // Deserialize TypeScript camelCase FactHandoffReceipt + HandoffAssumptionLedger JSON directly!
+        let ts_json = serde_json::json!({
+            "schema": "gdp-wired/lean-handoff/v1",
+            "id": "handshakes",
+            "specSha256": "aaaa",
+            "challengeSha256": "bbbb",
+            "comparatorJsonSha256": "cccc",
+            "proofSha256": "dddd",
+            "oleanSha256": "eeee1234567890",
+            "leanchecker": true,
+            "comparator": {
+                "mode": "lake-comparator",
+                "passed": true,
+                "challengeModule": "Challenge",
+                "solutionModule": "Verifier",
+                "permittedAxioms": ["propext", "Quot.sound", "Classical.choice", "PaperLib.Handshake.thm"]
+            },
+            "extraCheckers": [
+                {"name": "lean4lean", "binary": "lean4lean", "status": "passed", "durationMs": 42, "output": "ok"}
+            ],
+            "assumptionLedger": {
+                "schema": "gdp-wired/handoff-assumptions/v1",
+                "id": "handshakes",
+                "leanVersion": "4.37.1",
+                "challengeModule": "Challenge",
+                "solutionModule": "Verifier",
+                "permittedAxioms": ["propext", "Quot.sound", "Classical.choice", "PaperLib.Handshake.thm"],
+                "standardAxiomsOnly": false,
+                "externalLibs": [{"name": "PaperLib", "lakePackage": "PaperLib", "imports": ["PaperLib"]}],
+                "megatheorems": [{
+                    "name": "PaperLib.Handshake.thm",
+                    "library": "PaperLib",
+                    "citation": "arXiv:2601.00001",
+                    "kind": "megatheorem",
+                    "axioms": ["PaperLib.Handshake.thm"]
+                }],
+                "entries": [
+                    {
+                        "id": "external-lib:PaperLib",
+                        "kind": "external-lib",
+                        "name": "PaperLib",
+                        "library": "PaperLib",
+                        "axioms": [],
+                        "verdictAssume": "lean:external-lib:PaperLib"
+                    },
+                    {
+                        "id": "megatheorem:PaperLib.Handshake.thm",
+                        "kind": "megatheorem",
+                        "name": "PaperLib.Handshake.thm",
+                        "library": "PaperLib",
+                        "citation": "arXiv:2601.00001",
+                        "axioms": ["PaperLib.Handshake.thm"],
+                        "verdictAssume": "lean:megatheorem:PaperLib.Handshake.thm (library=PaperLib, citation=arXiv:2601.00001)",
+                        "used": true
+                    }
+                ],
+                "verdictAssumes": [
+                    "lean:external-lib:PaperLib",
+                    "lean:megatheorem:PaperLib.Handshake.thm (library=PaperLib, citation=arXiv:2601.00001)"
+                ],
+                "noExternalAxioms": false
+            },
+            "usedExternalAxioms": ["PaperLib.Handshake.thm"],
+            "standardAxiomsOnly": false,
+            "version": "Lean (version 4.37.1, x86_64-unknown-linux-gnu, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)",
+            "dischargedFns": ["pairs"],
+            "theorems": ["verified_handshakes_fact_0", "verified_handshakes_handoff_facts"],
+            "axioms": {
+                "verified_handshakes_fact_0": ["propext", "PaperLib.Handshake.thm"],
+                "verified_handshakes_handoff_facts": ["propext", "Quot.sound"]
+            }
+        });
+
+        let receipt: LeanHandoffReceipt =
+            serde_json::from_value(ts_json).expect("deserialize TS handoff receipt");
+
+        let mut report = TrustReport::new();
+        report.record_lean_handoff(&receipt);
+        assert!(report.is_clean(), "expected clean report, got:\n{}", report.render_text());
+        assert_eq!(report.proved.len(), 1);
+        assert_eq!(report.proved[0].scope, "lean4:comparator");
+        assert!(report.proved[0].detail.contains("lake comparator"));
+        assert!(report.proved[0].detail.contains("lean4lean"));
+        assert_eq!(report.comparator_receipts.len(), 1);
+        assert_eq!(report.assumption_ledgers.len(), 1);
+        assert_eq!(
+            report.verdict_assumes(),
+            vec![
+                "lean:external-lib:PaperLib".to_string(),
+                "lean:megatheorem:PaperLib.Handshake.thm (library=PaperLib, citation=arXiv:2601.00001)".to_string(),
+            ]
+        );
+        assert!(report.render_text().contains("[LEAN COMPARATOR]"));
+
+        // Fail-closed: undeclared custom axiom MUST be refused into unproved!
+        let mut undeclared = receipt.clone();
+        undeclared.axioms.insert(
+            "verified_handshakes_fact_0".into(),
+            vec!["Evil.undeclared".into()],
+        );
+        let mut r_undeclared = TrustReport::new();
+        r_undeclared.record_lean_handoff(&undeclared);
+        assert!(!r_undeclared.is_clean());
+        assert!(r_undeclared.proved.is_empty());
+        assert!(r_undeclared.unproved[0].detail.contains("undeclared axiom 'Evil.undeclared'"));
+
+        // Fail-closed: sorryAx MUST be refused even if forged into megatheorems & permitted_axioms!
+        let mut forged_sorry = receipt.clone();
+        forged_sorry.axioms.insert(
+            "verified_handshakes_fact_0".into(),
+            vec!["sorryAx".into()],
+        );
+        if let Some(ref mut l) = forged_sorry.assumption_ledger {
+            l.permitted_axioms.push("sorryAx".into());
+            l.megatheorems.push(MegatheoremSpec {
+                name: "sorryAx".into(),
+                library: None,
+                citation: None,
+                kind: "external-axiom".into(),
+                axioms: vec!["sorryAx".into()],
+            });
+        }
+        let mut r_sorry = TrustReport::new();
+        r_sorry.record_lean_handoff(&forged_sorry);
+        assert!(!r_sorry.is_clean());
+        assert!(r_sorry.proved.is_empty());
+
+        // Fail-closed: failed comparator OR failed extra checker MUST be refused!
+        let mut failed_comp = receipt.clone();
+        failed_comp.comparator.as_mut().unwrap().passed = false;
+        let mut r_comp = TrustReport::new();
+        r_comp.record_lean_handoff(&failed_comp);
+        assert!(!r_comp.is_clean());
+        assert!(r_comp.proved.is_empty());
+
+        let mut failed_extra = receipt.clone();
+        failed_extra.extra_checkers[0].status = "failed".into();
+        let mut r_extra = TrustReport::new();
+        r_extra.record_lean_handoff(&failed_extra);
+        assert!(!r_extra.is_clean());
+        assert!(r_extra.proved.is_empty());
+
+        // Proof summary helper on a real proven Verdict + fail-closed unchecked refusal
+        let mut rb = RuleBuilder::new("summary_cap");
+        let cap = rb.param("cap");
+        rb.pre(cap.at_least(1));
+        let amt = rb.input("amt");
+        let used = rb.state("used", 0);
+        let allow = rb.flag("allow", (used.clone() + amt.clone()).at_most(&cap));
+        rb.set_state(&used, when(allow, used.clone() + amt, used.clone()));
+        let law = rb.law("used_le_cap", used.at_most(&cap));
+        let mach = rb.build();
+        let mut opts = ProveOptions::default();
+        let verdict = prove_laws(&mach, &[law], &mut opts);
+        assert!(verdict.proven && verdict.checked);
+
+        let summary = summarize_verdict_rust("summary_cap", &verdict);
+        assert!(summary.kernel_checked);
+        assert!(summary.total_obligations >= 2);
+        assert!(summary.farkas_core_rows > 0);
+        assert!(summary.markdown.as_deref().unwrap().contains("[CHECKED]"));
+
+        report.record_proof_summary(&summary);
+        assert!(report.is_clean());
+        assert!(report.render_text().contains("[PROOF SUMMARIES]"));
+        assert_eq!(report.to_json()["summary"]["proof_summaries"], 1);
+
+        // Serde round-trip with all new fields populated
+        let raw = serde_json::to_string(&report).expect("serialize full TrustReport");
+        let roundtrip: TrustReport = serde_json::from_str(&raw).expect("deserialize full TrustReport");
+        assert_eq!(roundtrip, report);
+
+        // Unchecked proof summary MUST be refused fail-closed
+        let mut bad_summary = summary;
+        bad_summary.kernel_checked = false;
+        let mut r_bad_sum = TrustReport::new();
+        r_bad_sum.record_proof_summary(&bad_summary);
+        assert!(!r_bad_sum.is_clean());
     }
 }

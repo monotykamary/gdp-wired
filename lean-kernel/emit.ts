@@ -4,7 +4,20 @@
 // building, so it ships in the package (`gdp-wired/lean`); export-kernel.ts is the repo's script around it.
 import {type C, type E, type Law, type Machine, type Recurrence} from '../core/machine.ts'
 import type {AssumptionLedger} from '../core/assumptions.ts'
-import {emitFactObligation, stripHandoffImports, type FactObligationBundle} from './handoff-spec.ts'
+import {
+  assertSafeAxiomName,
+  buildHandoffAssumptionLedger,
+  emitFactObligation,
+  normalizeExternalLibs,
+  normalizeMegatheorems,
+  stripHandoffImports,
+  type ComparatorConfig,
+  type ExternalLeanLibInput,
+  type ExternalLeanLibSpec,
+  type FactObligationBundle,
+  type HandoffAssumptionLedger,
+  type MegatheoremSpec,
+} from './handoff-spec.ts'
 export {primitiveFunctionLean, toLeanIntegerPrimitive, primitiveSpecimenLean} from './integer-primitives.ts'
 export {wordReads, wordDigitLean, wordKeyPartsLean, wordMapOverlayLean} from './word-division-export.ts'
 // Legacy restricted scalar digit-range convenience lane; generic words use WordSReach below.
@@ -2447,13 +2460,112 @@ export type LeanItem =
 // loops with `<id>_halts`; decisions with `<id>`. A machine with sets has its step laws as `<id>_stepN_holds`.
 // Throws if the kernel can't prove one.
 //
+export type CacheResetOptions = Readonly<{
+  /** Minimum number of items before `new_file` cache resets activate automatically (default: 64). */
+  threshold?: number
+  /** Minimum emitted body size in bytes before `new_file` cache resets activate automatically (default: 1 MiB). */
+  byteThreshold?: number
+  /** Number of exported items grouped between `new_file` cache resets (default: 1 when explicitly enabled, 4 when auto-triggered). */
+  chunkSize?: number
+  /** Optional Lean identifier prefix passed to `new_file <prefix>_<i>` (omitted by default to preserve mainModule). */
+  modulePrefix?: string
+}>
+
+export const DEFAULT_CACHE_RESET_ITEM_THRESHOLD = 64
+export const DEFAULT_CACHE_RESET_BYTE_THRESHOLD = 1024 * 1024
+export const DEFAULT_CACHE_RESET_CHUNK_SIZE = 4
+
+/** Build a pure core Lean 4 elaboration-cache-reset preamble modeled after `gln/Challenge.lean`
+ *  (no Mathlib/Batteries `open private` dependency; unique `local` syntax + `private` elaborators
+ *  so multiple sharded files can all be imported together by an umbrella module without colliding).
+ *  Clears `auxLemmasExt`, `Match.matcherExt`, and `sparseCasesOnCacheExt` (with `log := .unlogged`
+ *  for Lean 4.37.1's write-logged extension check). */
+export function newFileCacheResetPreamble(tag = 'default'): string {
+  const safeTag = tag.replace(/[^A-Za-z0-9_]/g, '_') || 'default'
+  return `open Lean Meta Elab Command in
+local syntax (name := gdp_open_priv_${safeTag}) "gdp_open_private" ident ident "from" ident : command
+
+open Lean Meta Elab Command in
+@[local command_elab gdp_open_priv_${safeTag}]
+private def elabGdpOpenPriv_${safeTag} : CommandElab
+  | \`(gdp_open_priv_${safeTag}| gdp_open_private $alias:ident $target:ident from $mod:ident) => do
+    let env ← getEnv
+    let some modIdx := env.getModuleIdx? mod.getId
+      | throwError "new_file: unknown module \`{mod.getId}\`"
+    let targetStr := target.getId.toString
+    let mut found : Option Name := none
+    for name in env.header.moduleData[modIdx.toNat]!.constNames do
+      let userStr := ((privateToUserName? name).getD name).toString
+      if userStr == targetStr || userStr.endsWith ("." ++ targetStr) then
+        found := some name
+        break
+    let some privName := found
+      | throwError "new_file: declaration \`{targetStr}\` not found in \`{mod.getId}\`"
+    modifyScope fun scope => { scope with openDecls := .explicit alias.getId privName :: scope.openDecls }
+  | _ => throwUnsupportedSyntax
+
+gdp_open_private gdpMatcherExt Match.matcherExt from Lean.Meta.Match.Match
+gdp_open_private gdpSparseCasesOnCacheExt sparseCasesOnCacheExt from Lean.Meta.Constructions.SparseCasesOn
+
+open Lean Meta Elab Command in
+local syntax (name := gdp_new_file_${safeTag}) "new_file" (ppSpace ident)? : command
+
+open Lean Meta Elab Command in
+@[local command_elab gdp_new_file_${safeTag}]
+private def elabGdpNewFile_${safeTag} : CommandElab
+  | \`(gdp_new_file_${safeTag}| new_file $[$m:ident]?) => do
+    if let some m := m then modifyEnv (·.setMainModule m.getId)
+    modifyEnv (auxLemmasExt.setState · {})
+    modifyEnv (gdpMatcherExt.setState · {})
+    modifyEnv (gdpSparseCasesOnCacheExt.setState · {} (log := .unlogged))
+  | _ => throwUnsupportedSyntax`
+}
+
+export const NEW_FILE_CACHE_RESET_PREAMBLE = newFileCacheResetPreamble('default')
+
+const SAFE_IDENT_RE = /^[A-Za-z][A-Za-z0-9_]{0,127}$/
+const SAFE_MODULE_RE = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*$/
+
+export function wrapWithNewFileCacheReset(
+  parts: readonly string[],
+  opts: Readonly<{chunkSize?: number, modulePrefix?: string}> = {},
+): string {
+  const chunkSize = opts.chunkSize ?? 1
+  if (!Number.isSafeInteger(chunkSize) || chunkSize < 1) {
+    throw new Error(`lean-emit: cacheReset chunkSize must be a positive integer, got ${String(chunkSize)}`)
+  }
+  if (opts.modulePrefix !== undefined && !SAFE_IDENT_RE.test(opts.modulePrefix)) {
+    throw new Error(`lean-emit: invalid cacheReset modulePrefix '${opts.modulePrefix}'`)
+  }
+  const blocks: string[] = []
+  for (let i = 0, chunk = 0; i < parts.length; i += chunkSize, chunk++) {
+    const slice = parts.slice(i, i + chunkSize).join('\n\n')
+    const resetLine = opts.modulePrefix ? `new_file ${opts.modulePrefix}_${chunk}` : 'new_file'
+    blocks.push(`section\n${resetLine}\n\n${slice}\n\nend`)
+  }
+  return blocks.join('\n\n')
+}
+
+export type ToLeanOptions = Readonly<{
+  title?: string
+  native?: boolean
+  cyclic?: boolean
+  /** Enable/configure `new_file` elaboration cache resets:
+   *  - `true`: always emit `new_file` preamble and reset caches between items;
+   *  - `false`: never emit;
+   *  - `undefined` (default) or `CacheResetOptions`: activate automatically past item/byte threshold. */
+  cacheReset?: boolean | CacheResetOptions
+  /** Optional external Lean libraries whose module imports should be emitted at the top of the file. */
+  externalLibs?: readonly ExternalLeanLibInput[]
+}>
+
 // `native`: each check by `native_decide` (compiled Lean, several times faster on a large certificate), not by
 // `decide +kernel` (Lean's kernel alone). Every such theorem then also rests on an axiom of its own that `#print axioms`
 // names (`…_native.native_decide.ax_…`): it trusts Lean's compiler, its runtime and the C compiler. Defaults to off, or
 // to GDP_LEAN_NATIVE=1 (the suite's quick runs); a release's proofs stay on Lean's kernel and its core axioms.
 // `cyclic`: each machine, loop and fold the cyclic route covers from cyclic certificates (see cycMachineToLean); defaults
 // to GDP_CERT=cyclic. `certReport` then says which items went which way.
-export function toLean(items: LeanItem[], opts: {title?: string, native?: boolean, cyclic?: boolean} = {}): string {
+export function toLean(items: LeanItem[], opts: ToLeanOptions = {}): string {
   // Generic intrinsic machines use the same serialized certificates, with every
   // extra hypothesis constructed and discharged by WordFacts under WordSReach.
   // Other item kinds need their own concrete-world simulation, never SReach.
@@ -2482,7 +2594,7 @@ export function toLean(items: LeanItem[], opts: {title?: string, native?: boolea
   minimal.on = true
   try { return toLeanWith(items, opts) } finally { checkBy = outer; certsOn = outerCerts; minimal.on = wasMinimal }
 }
-function toLeanWith(items: LeanItem[], opts: {title?: string}): string {
+function toLeanWith(items: LeanItem[], opts: ToLeanOptions): string {
   const ident = (id: string) => { const s = id.replace(/[^A-Za-z0-9_]/g, '_'); return /^[A-Za-z]/.test(s) ? s : `x_${s}` }
   const parts: string[] = [], theorems: string[] = []
   let goals = 0
@@ -2615,20 +2727,44 @@ function toLeanWith(items: LeanItem[], opts: {title?: string}): string {
     }
     if (envOf()?.GDP_LEAN_TIMES === '1') console.error(`lean item ${item.id}: ${Math.round(performance.now() - tItem)} ms, ${parts.at(-1)?.length ?? 0} bytes`)
   }
+  const bodyPlain = parts.join('\n\n')
+  const externalLibs = normalizeExternalLibs(opts.externalLibs)
+  const externalImports = [...new Set(externalLibs.flatMap(lib => lib.imports))].map(mod => `import ${mod}\n`).join('')
+
+  let useCacheReset = false
+  let chunkSize = DEFAULT_CACHE_RESET_CHUNK_SIZE
+  let modulePrefix: string | undefined
+  if (opts.cacheReset === true) {
+    useCacheReset = parts.length > 0
+    chunkSize = 1
+  } else if (opts.cacheReset !== false) {
+    const cfg = typeof opts.cacheReset === 'object' ? opts.cacheReset : undefined
+    const threshold = cfg?.threshold ?? DEFAULT_CACHE_RESET_ITEM_THRESHOLD
+    const byteThreshold = cfg?.byteThreshold ?? DEFAULT_CACHE_RESET_BYTE_THRESHOLD
+    useCacheReset = parts.length > 0 && (items.length >= threshold || bodyPlain.length >= byteThreshold)
+    chunkSize = cfg?.chunkSize ?? DEFAULT_CACHE_RESET_CHUNK_SIZE
+    modulePrefix = cfg?.modulePrefix
+  }
+
+  const body = useCacheReset ? wrapWithNewFileCacheReset(parts, {chunkSize, ...(modulePrefix ? {modulePrefix} : {})}) : bodyPlain
+  const cacheImport = useCacheReset ? 'import Lean\n' : ''
+  const cacheTag = modulePrefix ?? (items[0] ? ident(items[0].id) : 'default')
+  const cachePreamble = useCacheReset ? `\n${newFileCacheResetPreamble(cacheTag)}\n` : ''
+
   // The file the items need: Live.lean for a liveness or a loop, Sets.lean (which imports Steps.lean) for any machine.
   const finiteImport = items.some(item => 'aggregate' in item && item.aggregate.certificate.kind === 'finite-sum') ? 'import FiniteSumComposition\n' : ''
   const ghostImport = items.some(item => 'aggregate' in item && item.aggregate.certificate.kind === 'ghost-write') ? 'import Sums\nimport GhostWriteTransport\nimport GhostSourceViews\n' : ''
   const groupedImport = items.some(item => 'aggregate' in item && item.aggregate.certificate.kind === 'grouped-sum') ? 'import GroupedSums\n' : ''
-  return `import History
+  return `${cacheImport}${externalImports}import History
 ${finiteImport}${ghostImport}${groupedImport}${wordReads(items).length ? 'import WordFacts\nimport WordSMachine\n' : ''}${items.some(item => 'countedGoal' in item || 'countedMachine' in item) ? 'import QAlpha\n' : ''}${items.some(item => 'machine' in item && item.machine.sums && Object.keys(item.machine.sums).length) ? 'import Sums\n' : ''}${items.some(item => 'neverEnds' in item) ? 'import NonTerm\n' : ''}${items.some(item => 'kInduction' in item) ? 'import KInd\n' : ''}${cycTexts ? 'import BridgeRules\n' : ''}${items.some(item => 'cyclic' in item) ? (items.some(item => 'cyclic' in item && (item.bridge || item.recur || item.fold)) ? 'import Bridge\n' : 'import Cyclic\n') : ''}${items.some(item => 'cyclic' in item && item.data) ? 'import Data\n' : ''}import ${items.some(item => 'refinement' in item) ? 'Refine' : items.some(item => 'machine' in item && (item.ghosts?.length || item.laws.some(l => l.some?.length))) ? 'Ghost' : items.some(item => ('machine' in item && item.liveness?.length) || 'loop' in item) ? 'Live' : items.some(item => 'machine' in item) ? 'Sets' : 'Steps'}
 open Kern Cert
 set_option maxRecDepth 100000
 set_option maxHeartbeats 0
-
+${cachePreamble}
 /-! ${opts.title ?? 'Laws proven by gdp-wired'}: the kernel's proofs, checked by Lean against the twin (Kernel.lean and the
 files it imports), whose soundness theorems are proven there. -/
 
-${parts.join('\n\n')}
+${body}
 
 ${theorems.map(t => `#print axioms ${t}`).join('\n')}
 `
@@ -2637,34 +2773,489 @@ ${theorems.map(t => `#print axioms ${t}`).join('\n')}
 // Rules over the rationals (core/rationals.ts), each through Rationals.lean's Q.machine_sound: lean-kernel/qlean.ts.
 export {rationalsToLean} from './qlean.ts'
 export {machineAssumptions, ruleOutAssumptions, type AssumptionLedger, type AssumptionLedgerSchema, type LeanAssumptionSummary, type MachineAssumptionsOptions, type RuleOutAssumptionInput, type TranslationBoundary, type UnprovedFnAssumption} from '../core/assumptions.ts'
-export {HANDOFF_LEAN_VERSION, HANDOFF_SCHEMA, auditHandoffAxioms, emitFactObligation, stripHandoffImports, type FactHandoffOptions, type FactObligationBundle, type FactObligationItem} from './handoff-spec.ts'
+export {
+  HANDOFF_ASSUMPTIONS_SCHEMA,
+  HANDOFF_LEAN_VERSION,
+  HANDOFF_SCHEMA,
+  STANDARD_PERMITTED_AXIOMS,
+  assertSafeAxiomName,
+  auditHandoffAxioms,
+  buildHandoffAssumptionLedger,
+  emitFactObligation,
+  finalizeHandoffAssumptionLedger,
+  normalizeExternalLibs,
+  normalizeMegatheorems,
+  stripHandoffImports,
+  type AuditHandoffAxiomsOptions,
+  type ComparatorConfig,
+  type ExternalLeanLibInput,
+  type ExternalLeanLibName,
+  type ExternalLeanLibSpec,
+  type FactHandoffOptions,
+  type FactObligationBundle,
+  type FactObligationItem,
+  type HandoffAssumptionEntry,
+  type HandoffAssumptionLedger,
+  type MegatheoremSpec,
+} from './handoff-spec.ts'
+
+export type LeanProjectOptions = Readonly<{
+  name?: string
+  currentFamily?: boolean
+  assumptions?: AssumptionLedger | HandoffAssumptionLedger
+  /** Optional external Lean libraries (e.g. `'Mathlib'`, `'PaperLib'`, `'cslib'`, `'cslib-frontier'`). */
+  externalLibs?: readonly ExternalLeanLibInput[]
+  /** Explicitly tracked `@[megatheorem]` / external axioms recorded in the assumption ledger. */
+  megatheorems?: readonly MegatheoremSpec[]
+  /** Convenience shorthand for additional explicitly tracked external axiom names. */
+  externalAxioms?: readonly string[]
+  /** Optional `comparator.json` config bundled alongside the Lake project. */
+  comparator?: ComparatorConfig
+  /** Optional canonical `Challenge.lean` bundled alongside `comparator.json`. */
+  challengeLean?: string
+  /** Emit `lakefile.lean` (default, backward compatible) or `lakefile.toml`. */
+  lakefileFormat?: 'lean' | 'toml'
+  /** Optional package-wide `weakLeanArgs` (e.g. `['-j4']`) when emitting `lakefile.toml`. */
+  weakLeanArgs?: readonly string[]
+}>
+
+function selectEmbeddedLibrary(sources: readonly string[], currentFamily?: boolean): Record<string, string> {
+  const oldNames: ReadonlySet<string> = new Set(legacyFamilyOrder)
+  const modernNames = new Set(Object.keys(leanLibrary).filter(n => !oldNames.has(n)).map(n => n.slice(0, -5)))
+  const current = currentFamily === true || sources.some(file => {
+    const cutFamily = /^(?:noncomputable )?def [^\s:]+ : List CEntryF :=/m.test(file)
+    const modernImport = [...file.matchAll(/^\s*import\s+([^\n]+)/gm)].some(m => m[1]!.split(/\s+/).some(n => modernNames.has(n)))
+    return cutFamily || modernImport || file.includes('RowAlpha.') || file.includes('forall_some_of_ghostsubst_bound')
+  })
+  return current ? leanLibrary : Object.fromEntries(legacyFamilyOrder.map(n => [n, legacyFamilyLibrary[n] ?? leanLibrary[n]!]))
+}
+
+function renderLakeRequireLean(libs: readonly ExternalLeanLibSpec[]): string {
+  if (!libs.length) return ''
+  return `${libs.map(lib => {
+    if (lib.git) return `require ${lib.lakePackage} from git "${lib.git}"${lib.rev ? ` @ "${lib.rev}"` : ''}`
+    if (lib.path) return `require ${lib.lakePackage} from "${lib.path}"`
+    return `require ${lib.lakePackage}`
+  }).join('\n')}\n\n`
+}
+
+function renderLakeRequireToml(libs: readonly ExternalLeanLibSpec[]): string {
+  if (!libs.length) return ''
+  return `${libs.map(lib => {
+    const lines = ['[[require]]', `name = "${lib.lakePackage}"`]
+    if (lib.git) lines.push(`git = "${lib.git}"`)
+    if (lib.rev) lines.push(`rev = "${lib.rev}"`)
+    if (lib.path) lines.push(`path = "${lib.path}"`)
+    return lines.join('\n')
+  }).join('\n\n')}\n\n`
+}
+
+function tomlString(s: string): string {
+  if (/[\r\n"\\]/.test(s)) throw new Error(`lean-emit: unsafe TOML string '${s}'`)
+  return `"${s}"`
+}
+
+function renderLeanOptionsToml(options?: Readonly<Record<string, boolean | number | string>>): string {
+  if (!options) return ''
+  const entries = Object.entries(options)
+  if (!entries.length) return ''
+  const items = entries.map(([name, val]) => {
+    if (!SAFE_MODULE_RE.test(name)) throw new Error(`lean-emit: invalid Lean option name '${name}'`)
+    const lit = typeof val === 'boolean' ? String(val)
+      : typeof val === 'number' && Number.isSafeInteger(val) ? String(val)
+      : typeof val === 'string' ? tomlString(val)
+      : (() => { throw new Error(`lean-emit: unsupported Lean option value for '${name}'`) })()
+    return `{name = ${tomlString(name)}, value = ${lit}}`
+  })
+  return `leanOptions = [${items.join(', ')}]\n`
+}
+
+function validateComparatorConfig(cfg: ComparatorConfig): ComparatorConfig {
+  if (!SAFE_MODULE_RE.test(cfg.challenge_module) || !SAFE_MODULE_RE.test(cfg.solution_module)) {
+    throw new Error('lean-emit: invalid module name in comparator config')
+  }
+  for (const ax of cfg.permitted_axioms) assertSafeAxiomName(ax, 'leanProject')
+  return cfg
+}
 
 // A Lake project that builds the twin and the file: `lake build` in its folder checks every proof.
-export function leanProject(file: string, opts: {name?: string, currentFamily?: boolean, assumptions?: AssumptionLedger} = {}): Record<string, string> {
+export function leanProject(file: string, opts: LeanProjectOptions = {}): Record<string, string> {
   const name = opts.name ?? 'Proofs'
-  // Only generated cut-family declarations need the new family library. Merely
-  // mentioning CEntryF in a comment or identifier must not change a cut-free project.
-  const cutFamily = /^(?:noncomputable )?def [^\s:]+ : List CEntryF :=/m.test(file)
-  const oldNames:ReadonlySet<string> = new Set(legacyFamilyOrder)
-  const modernNames = new Set(Object.keys(leanLibrary).filter(n => !oldNames.has(n)).map(n => n.slice(0, -5)))
-  const modernImport = [...file.matchAll(/^\s*import\s+([^\n]+)/gm)].some(m => m[1]!.split(/\s+/).some(n => modernNames.has(n)))
-  const current = opts.currentFamily === true || cutFamily || modernImport || file.includes('RowAlpha.') || file.includes('forall_some_of_ghostsubst_bound')
-  const library = current ? leanLibrary : Object.fromEntries(legacyFamilyOrder.map(n => [n, legacyFamilyLibrary[n] ?? leanLibrary[n]!]))
-  const modules = [...Object.keys(library).map(f => f.replace(/\.lean$/, '')), name]
-  return {
-    ...library,
-    [`${name}.lean`]: (file.includes('RowAlpha.') ? 'import RowAlpha\n' : '') + (file.includes('forall_some_of_ghostsubst_bound') ? 'import BoundGhost\n' : '') + file,
-    ...(opts.assumptions ? {'assumptions.json': `${JSON.stringify(opts.assumptions, null, 2)}\n`} : {}),
-    'lean-toolchain': 'leanprover/lean4:v4.37.1\n',
-    'lakefile.lean': `import Lake
+  if (!SAFE_IDENT_RE.test(name)) throw new Error(`lean-emit: invalid project module name '${name}'`)
+  const externalLibs = normalizeExternalLibs(opts.externalLibs)
+  const megatheorems = normalizeMegatheorems(opts.megatheorems, opts.externalAxioms)
+  const hasHandoffPremises = externalLibs.length > 0 || megatheorems.length > 0
+  const synthesizedLedger = hasHandoffPremises
+    ? buildHandoffAssumptionLedger({
+        id: name,
+        challengeModule: opts.comparator?.challenge_module ?? 'Challenge',
+        solutionModule: opts.comparator?.solution_module ?? name,
+        externalLibs,
+        megatheorems,
+      })
+    : undefined
+  if (opts.comparator) validateComparatorConfig(opts.comparator)
+
+  const sources = opts.challengeLean ? [file, opts.challengeLean] : [file]
+  const library = selectEmbeddedLibrary(sources, opts.currentFamily)
+  const modules = [
+    ...Object.keys(library).map(f => f.replace(/\.lean$/, '')),
+    name,
+    ...(opts.challengeLean ? ['Challenge'] : []),
+  ]
+  const lakeFormat = opts.lakefileFormat ?? 'lean'
+  const lakefileEntry: Record<string, string> = lakeFormat === 'toml'
+    ? {
+        'lakefile.toml': `name = ${tomlString(name.toLowerCase())}
+defaultTargets = [${tomlString(name)}]
+${opts.weakLeanArgs?.length ? `weakLeanArgs = [${opts.weakLeanArgs.map(tomlString).join(', ')}]\n` : ''}
+${renderLakeRequireToml(externalLibs)}[[lean_lib]]
+name = ${tomlString(name)}
+roots = [${modules.map(tomlString).join(', ')}]
+`,
+      }
+    : {
+        'lakefile.lean': `import Lake
 open Lake DSL
 
 package ${name.toLowerCase()}
 
-@[default_target]
+${renderLakeRequireLean(externalLibs)}@[default_target]
 lean_lib ${name} where
   roots := #[${modules.map(mod => `\`${mod}`).join(', ')}]
 `,
+      }
+
+  const assumptionFiles: Record<string, string> = {}
+  if (opts.assumptions) {
+    assumptionFiles['assumptions.json'] = `${JSON.stringify(opts.assumptions, null, 2)}\n`
+    if (synthesizedLedger && opts.assumptions.schema !== synthesizedLedger.schema) {
+      assumptionFiles['handoff-assumptions.json'] = `${JSON.stringify(synthesizedLedger, null, 2)}\n`
+    }
+  } else if (synthesizedLedger) {
+    assumptionFiles['assumptions.json'] = `${JSON.stringify(synthesizedLedger, null, 2)}\n`
+  }
+
+  return {
+    ...library,
+    [`${name}.lean`]: (file.includes('RowAlpha.') ? 'import RowAlpha\n' : '') + (file.includes('forall_some_of_ghostsubst_bound') ? 'import BoundGhost\n' : '') + file,
+    ...(opts.challengeLean ? {'Challenge.lean': opts.challengeLean} : {}),
+    ...(opts.comparator ? {'comparator.json': `${JSON.stringify(opts.comparator, null, 2)}\n`} : {}),
+    ...(opts.comparator && !externalLibs.length
+      ? {
+          'lake-manifest.json': `${JSON.stringify({
+            version: '1.2.0',
+            packagesDir: '.lake/packages',
+            packages: [],
+            name: name.toLowerCase(),
+            lakeDir: '.lake',
+          }, null, 2)}\n`,
+        }
+      : {}),
+    ...assumptionFiles,
+    'lean-toolchain': 'leanprover/lean4:v4.37.1\n',
+    ...lakefileEntry,
+  }
+}
+
+// --- Multi-target Lake sharding for large exported Lean corpora (`Trees*.lean` / domain suites) ----------------------
+
+export type LeanShardInput = Readonly<{
+  /** Lean module name for this shard (e.g. `'Trees0'`, `'BillingShard0'`). */
+  name: string
+  /** Complete Lean source file contents for this shard. */
+  source: string
+  /** Optional suite/domain name recorded in `shards.json`. */
+  suite?: string
+  /** Optional per-shard Lake `leanOptions` (e.g. `{autoImplicit: false, maxHeartbeats: 4000000}`). */
+  leanOptions?: Readonly<Record<string, boolean | number | string>>
+  /** Optional per-shard `weakLeanArgs` (e.g. `['--tstack=400000']`). */
+  weakLeanArgs?: readonly string[]
+}>
+
+export type ShardedLeanProjectOptions = Readonly<{
+  /** Lake package name (default: `'gdp_corpus'`). */
+  packageName?: string
+  /** Parallel Lean worker flag emitted in `weakLeanArgs = ["-j<N>"]` (default: 4; pass 0 to omit). */
+  parallelJobs?: number
+  /** Optional thread stack size in bytes (e.g. `400000` -> `--tstack=400000`, as in `gln/lakefile.toml`). */
+  tstack?: number
+  /** Default `leanOptions` applied to every shard target unless overridden per shard. */
+  defaultLeanOptions?: Readonly<Record<string, boolean | number | string>>
+  /** Whether to emit a top-level umbrella module importing all shards (default: true). */
+  includeUmbrella?: boolean
+  /** Name of the umbrella module (default: `'TreesAll'`). */
+  umbrellaName?: string
+  currentFamily?: boolean
+  externalLibs?: readonly ExternalLeanLibInput[]
+  megatheorems?: readonly MegatheoremSpec[]
+  externalAxioms?: readonly string[]
+  assumptions?: AssumptionLedger | HandoffAssumptionLedger
+  comparator?: ComparatorConfig
+  challengeLean?: string
+}>
+
+export type ShardManifestEntry = Readonly<{
+  name: string
+  target: string
+  file: string
+  suite?: string
+  bytes: number
+  theorems: readonly string[]
+}>
+
+export type ShardedCorpusResult = Readonly<{
+  shards: readonly LeanShardInput[]
+  umbrellaName: string
+  umbrellaSource: string
+  manifest: readonly ShardManifestEntry[]
+  project: Record<string, string>
+}>
+
+function extractTheoremNames(source: string): string[] {
+  return [...source.matchAll(/^\s*theorem\s+([A-Za-z_][A-Za-z0-9_.']*)/gm)].map(m => m[1]!)
+}
+
+/** Assemble a multi-target `lakefile.toml` Lake project (modeled on `gln/lakefile.toml`)
+ *  from pre-split Lean shard files (`Trees*.lean` / domain suites) so `lake build`
+ *  compiles shards independently with bounded per-target memory and parallel jobs. */
+export function shardedLeanProject(
+  shards: readonly LeanShardInput[],
+  opts: ShardedLeanProjectOptions = {},
+): Record<string, string> {
+  if (!shards.length) throw new Error('shardedLeanProject: expected at least one shard')
+  const pkgName = opts.packageName ?? 'gdp_corpus'
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(pkgName)) {
+    throw new Error(`shardedLeanProject: invalid packageName '${pkgName}'`)
+  }
+  const externalLibs = normalizeExternalLibs(opts.externalLibs)
+  const megatheorems = normalizeMegatheorems(opts.megatheorems, opts.externalAxioms)
+  const hasHandoffPremises = externalLibs.length > 0 || megatheorems.length > 0
+  const includeUmbrella = opts.includeUmbrella ?? true
+  const umbrellaName = opts.umbrellaName ?? 'TreesAll'
+  if (includeUmbrella && !SAFE_IDENT_RE.test(umbrellaName)) {
+    throw new Error(`shardedLeanProject: invalid umbrellaName '${umbrellaName}'`)
+  }
+  if (opts.comparator) validateComparatorConfig(opts.comparator)
+
+  const sources = [...shards.map(s => s.source), ...(opts.challengeLean ? [opts.challengeLean] : [])]
+  const library = selectEmbeddedLibrary(sources, opts.currentFamily)
+  const libModules = Object.keys(library).map(f => f.replace(/\.lean$/, ''))
+  const libModuleSet = new Set(libModules)
+
+  const seenShards = new Set<string>()
+  for (const shard of shards) {
+    if (!SAFE_IDENT_RE.test(shard.name)) {
+      throw new Error(`shardedLeanProject: invalid shard module name '${shard.name}'`)
+    }
+    if (seenShards.has(shard.name)) {
+      throw new Error(`shardedLeanProject: duplicate shard name '${shard.name}'`)
+    }
+    if (libModuleSet.has(shard.name) || shard.name === 'GdpKernelLib' || (includeUmbrella && shard.name === umbrellaName)) {
+      throw new Error(`shardedLeanProject: shard name '${shard.name}' collides with reserved library/umbrella target`)
+    }
+    seenShards.add(shard.name)
+  }
+
+  const parallelJobs = opts.parallelJobs ?? 4
+  if (!Number.isSafeInteger(parallelJobs) || parallelJobs < 0) {
+    throw new Error(`shardedLeanProject: invalid parallelJobs '${String(parallelJobs)}'`)
+  }
+  if (opts.tstack !== undefined && (!Number.isSafeInteger(opts.tstack) || opts.tstack <= 0)) {
+    throw new Error(`shardedLeanProject: invalid tstack '${String(opts.tstack)}'`)
+  }
+
+  const files: Record<string, string> = {...library}
+  const manifest: ShardManifestEntry[] = []
+  const libBlocks: string[] = [
+    `[[lean_lib]]
+name = "GdpKernelLib"
+roots = [${libModules.map(tomlString).join(', ')}]
+globs = [${libModules.map(tomlString).join(', ')}]`,
+  ]
+  const defaultTargets: string[] = []
+
+  for (const [idx, shard] of shards.entries()) {
+    const filePath = `${shard.name}.lean`
+    const prefixed = (shard.source.includes('RowAlpha.') ? 'import RowAlpha\n' : '')
+      + (shard.source.includes('forall_some_of_ghostsubst_bound') ? 'import BoundGhost\n' : '')
+      + shard.source
+    files[filePath] = prefixed
+
+    const targetName = `s${idx}_${shard.name}`
+    defaultTargets.push(targetName)
+    const mergedOptions = {...opts.defaultLeanOptions, ...shard.leanOptions}
+    const shardWeakArgs = [
+      ...(opts.tstack !== undefined ? [`--tstack=${opts.tstack}`] : []),
+      ...(shard.weakLeanArgs ?? []),
+    ]
+    const optLine = renderLeanOptionsToml(Object.keys(mergedOptions).length ? mergedOptions : undefined)
+    const argsLine = shardWeakArgs.length ? `weakLeanArgs = [${shardWeakArgs.map(tomlString).join(', ')}]\n` : ''
+    libBlocks.push(`[[lean_lib]]
+name = ${tomlString(targetName)}
+roots = [${tomlString(shard.name)}]
+globs = [${tomlString(shard.name)}]
+${optLine}${argsLine}`.trimEnd())
+
+    manifest.push({
+      name: shard.name,
+      target: targetName,
+      file: filePath,
+      ...(shard.suite !== undefined ? {suite: shard.suite} : {}),
+      bytes: prefixed.length,
+      theorems: extractTheoremNames(prefixed),
+    })
+  }
+
+  if (includeUmbrella) {
+    const umbrellaSource = `${shards.map(s => `import ${s.name}`).join('\n')}\n`
+    files[`${umbrellaName}.lean`] = umbrellaSource
+    defaultTargets.push(umbrellaName)
+    libBlocks.push(`[[lean_lib]]
+name = ${tomlString(umbrellaName)}
+roots = [${tomlString(umbrellaName)}]
+globs = [${tomlString(umbrellaName)}]`)
+  }
+
+  if (opts.challengeLean) {
+    files['Challenge.lean'] = opts.challengeLean
+    libBlocks.push(`[[lean_lib]]
+name = "Challenge"
+roots = ["Challenge"]
+globs = ["Challenge"]`)
+  }
+
+  const topWeakArgs = parallelJobs > 0 ? `weakLeanArgs = ["-j${parallelJobs}"]\n` : ''
+  files['lakefile.toml'] = `name = ${tomlString(pkgName)}
+defaultTargets = [${defaultTargets.map(tomlString).join(', ')}]
+${topWeakArgs}
+${renderLakeRequireToml(externalLibs)}${libBlocks.join('\n\n')}
+`
+  files['lean-toolchain'] = 'leanprover/lean4:v4.37.1\n'
+  files['shards.json'] = `${JSON.stringify({
+    schema: 'gdp-wired/lean-shards/v1',
+    packageName: pkgName,
+    leanVersion: '4.37.1',
+    umbrella: includeUmbrella ? umbrellaName : null,
+    totalShards: manifest.length,
+    totalBytes: manifest.reduce((acc, m) => acc + m.bytes, 0),
+    totalTheorems: manifest.reduce((acc, m) => acc + m.theorems.length, 0),
+    shards: manifest,
+  }, null, 2)}\n`
+
+  if (opts.comparator) {
+    files['comparator.json'] = `${JSON.stringify(opts.comparator, null, 2)}\n`
+  }
+
+  const synthesizedLedger = hasHandoffPremises
+    ? buildHandoffAssumptionLedger({
+        id: pkgName,
+        challengeModule: opts.comparator?.challenge_module ?? 'Challenge',
+        solutionModule: opts.comparator?.solution_module ?? (includeUmbrella ? umbrellaName : shards[0]!.name),
+        externalLibs,
+        megatheorems,
+      })
+    : undefined
+
+  if (opts.assumptions) {
+    files['assumptions.json'] = `${JSON.stringify(opts.assumptions, null, 2)}\n`
+    if (synthesizedLedger && opts.assumptions.schema !== synthesizedLedger.schema) {
+      files['handoff-assumptions.json'] = `${JSON.stringify(synthesizedLedger, null, 2)}\n`
+    }
+  } else if (synthesizedLedger) {
+    files['assumptions.json'] = `${JSON.stringify(synthesizedLedger, null, 2)}\n`
+  }
+
+  return files
+}
+
+export type ShardLeanItemsOptions = ShardedLeanProjectOptions & Readonly<{
+  /** Prefix for generated shard module names (default: `'Trees'`). */
+  shardPrefix?: string
+  /** Maximum items per shard (default: 16). */
+  maxItemsPerShard?: number
+  /** Soft byte budget per shard before starting a new shard (default: 256 KiB). */
+  maxShardBytes?: number
+  /** Optional suite grouping function (e.g. `item => item.id.split('_')[0] ?? 'core'`). */
+  groupBySuite?: (item: LeanItem) => string
+  title?: string
+  native?: boolean
+  cyclic?: boolean
+  cacheReset?: boolean | CacheResetOptions
+}>
+
+/** Partition a large `LeanItem[]` corpus into balanced per-suite / size-bounded Lean shard files
+ *  and assemble a multi-target `lakefile.toml` project with `new_file` cache reset support. */
+export function shardLeanItems(items: readonly LeanItem[], opts: ShardLeanItemsOptions = {}): ShardedCorpusResult {
+  if (!items.length) throw new Error('shardLeanItems: expected at least one LeanItem')
+  const prefix = opts.shardPrefix ?? 'Trees'
+  if (!SAFE_IDENT_RE.test(prefix)) throw new Error(`shardLeanItems: invalid shardPrefix '${prefix}'`)
+  const maxItems = opts.maxItemsPerShard ?? 16
+  const maxBytes = opts.maxShardBytes ?? 256 * 1024
+  if (!Number.isSafeInteger(maxItems) || maxItems < 1) {
+    throw new Error(`shardLeanItems: maxItemsPerShard must be a positive integer, got ${String(maxItems)}`)
+  }
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1024) {
+    throw new Error(`shardLeanItems: maxShardBytes must be >= 1024, got ${String(maxBytes)}`)
+  }
+
+  // Group items by optional suite name while preserving deterministic declaration order.
+  const groups = new Map<string, LeanItem[]>()
+  for (const item of items) {
+    const rawSuite = opts.groupBySuite ? opts.groupBySuite(item) : ''
+    const suite = rawSuite ? rawSuite.replace(/[^A-Za-z0-9_]/g, '_') : ''
+    let list2 = groups.get(suite)
+    if (!list2) { list2 = []; groups.set(suite, list2) }
+    list2.push(item)
+  }
+
+  const shards: LeanShardInput[] = []
+  let globalIdx = 0
+  for (const [suite, suiteItems] of groups) {
+    let chunk: LeanItem[] = []
+    let estBytes = 0
+    let suiteShardIdx = 0
+    const flush = (): void => {
+      if (!chunk.length) return
+      const name = suite ? `${prefix}_${suite}_${suiteShardIdx++}` : `${prefix}${globalIdx++}`
+      const source = toLean(chunk, {
+        title: opts.title ? `${opts.title} (${name})` : `${name}`,
+        ...(opts.native !== undefined ? {native: opts.native} : {}),
+        ...(opts.cyclic !== undefined ? {cyclic: opts.cyclic} : {}),
+        ...(opts.cacheReset !== undefined ? {cacheReset: opts.cacheReset} : {}),
+        ...(opts.externalLibs !== undefined ? {externalLibs: opts.externalLibs} : {}),
+      })
+      shards.push({
+        name,
+        source,
+        ...(suite ? {suite} : {}),
+      })
+      chunk = []
+      estBytes = 0
+    }
+
+    for (const item of suiteItems) {
+      // Estimate item weight cheaply before compiling the chunk.
+      const weight = JSON.stringify(item).length * 2
+      if (chunk.length > 0 && (chunk.length >= maxItems || estBytes + weight > maxBytes)) {
+        flush()
+      }
+      chunk.push(item)
+      estBytes += weight
+    }
+    flush()
+  }
+
+  const umbrellaName = opts.umbrellaName ?? `${prefix}All`
+  const project = shardedLeanProject(shards, {...opts, umbrellaName})
+  const umbrellaSource = project[`${umbrellaName}.lean`] ?? ''
+  const parsedManifest = JSON.parse(project['shards.json']!) as {shards: ShardManifestEntry[]}
+  return {
+    shards,
+    umbrellaName,
+    umbrellaSource,
+    manifest: parsedManifest.shards,
+    project,
   }
 }
 

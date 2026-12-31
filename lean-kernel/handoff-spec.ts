@@ -5,16 +5,100 @@
 //   - `Spec.lean` is always regenerated from the canonical `Machine` AST + `defs`
 //     inside namespace `GdpHandoffSpec`, pinning both the plain Nat propositions
 //     and their exact bridge into `Kern.MLaw.Holds` / `Kern.holdsOver`.
+//   - `Challenge.lean` and `comparator.json` pin the exact target theorem statements
+//     and permitted axioms for Lean 4.37.1's `lake comparator`.
 //   - A human or proof agent edits only `Proof.lean`.
 //   - `Verifier.lean` imports both `Spec` and `Proof`, type-checks each proof
-//     against `GdpHandoffSpec.*`, prints fully-qualified axioms, and is replayed
-//     through `leanchecker --fresh`.
+//     against `GdpHandoffSpec.*`, prints fully-qualified axioms, and is verified
+//     through `lake comparator` and/or `leanchecker --fresh` (plus optional extra checkers).
 import {directOf, walk, type C, type Law, type Machine} from '../core/machine.ts'
 import {answers, standard} from './axiom-audit.ts'
 import {leanSurface, leanTerms} from './lean-terms.ts'
 
 export const HANDOFF_SCHEMA = 'gdp-wired/lean-handoff/v1'
+export const HANDOFF_ASSUMPTIONS_SCHEMA = 'gdp-wired/handoff-assumptions/v1'
 export const HANDOFF_LEAN_VERSION = '4.37.1'
+export const STANDARD_PERMITTED_AXIOMS = ['propext', 'Quot.sound', 'Classical.choice'] as const
+
+export type ExternalLeanLibName = 'Mathlib' | 'PaperLib' | 'cslib' | 'cslib-frontier' | (string & {})
+
+export type ExternalLeanLibSpec = Readonly<{
+  /** Canonical library name (e.g. 'Mathlib', 'PaperLib', 'cslib', 'cslib-frontier'). */
+  name: ExternalLeanLibName
+  /** Lake dependency package name emitted in `lakefile.toml` / `lakefile.lean`. */
+  lakePackage: string
+  /** Lean module imports emitted into generated Lean files (may be `[]` for link-only deps). */
+  imports: readonly string[]
+  /** Optional git URL for Lake `require`. */
+  git?: string
+  /** Optional git revision / tag / branch pin. */
+  rev?: string
+  /** Optional local filesystem path for Lake `require`. */
+  path?: string
+}>
+
+export type ExternalLeanLibInput =
+  | ExternalLeanLibName
+  | Readonly<{
+      name: ExternalLeanLibName
+      lakePackage?: string
+      imports?: readonly string[]
+      git?: string
+      rev?: string
+      path?: string
+    }>
+
+export type MegatheoremSpec = Readonly<{
+  /** Fully-qualified Lean declaration or axiom name (e.g. `PaperLib.MainTheorem.result`). */
+  name: string
+  /** Source library (e.g. `'PaperLib'`, `'cslib'`, `'Mathlib'`). */
+  library?: ExternalLeanLibName
+  /** Literature / paper / DOI / provenance citation for reviewers. */
+  citation?: string
+  /** Whether this is a literature `@[megatheorem]` or an explicit external axiom. */
+  kind?: 'megatheorem' | 'external-axiom'
+  /** Exact Lean axiom name(s) introduced into `#print axioms` (defaults to `[name]`). */
+  axioms?: readonly string[]
+}>
+
+export type ComparatorConfig = Readonly<{
+  challenge_module: string
+  solution_module: string
+  theorem_names: readonly string[]
+  permitted_axioms: readonly string[]
+  enable_nanoda: boolean
+  external_kernels?: Readonly<Record<string, readonly string[]>>
+}>
+
+export type HandoffAssumptionEntry = Readonly<{
+  id: string
+  kind: 'megatheorem' | 'external-axiom' | 'external-lib'
+  name: string
+  library?: string
+  citation?: string
+  axioms: readonly string[]
+  /** Exact 1:1 string mapping onto `verdict.assumes` and Rust `TrustReport`. */
+  verdictAssume: string
+  /** Populated after verification: whether any axiom from this entry was actually used. */
+  used?: boolean
+}>
+
+export type HandoffAssumptionLedger = Readonly<{
+  schema: typeof HANDOFF_ASSUMPTIONS_SCHEMA
+  id: string
+  leanVersion: typeof HANDOFF_LEAN_VERSION
+  challengeModule: string
+  solutionModule: string
+  permittedAxioms: readonly string[]
+  standardAxiomsOnly: boolean
+  externalLibs: readonly ExternalLeanLibSpec[]
+  megatheorems: readonly MegatheoremSpec[]
+  entries: readonly HandoffAssumptionEntry[]
+  /** Deterministic 1:1 list mapping directly onto `verdict.assumes` and Rust `TrustReport`. */
+  verdictAssumes: readonly string[]
+  /** True iff no megatheorems or external axioms are declared/permitted. */
+  noExternalAxioms: boolean
+}>
 
 export type FactObligationItem = Readonly<{
   index: number
@@ -34,6 +118,14 @@ export type FactHandoffOptions = Readonly<{
   defs?: string
   /** Include built-in `recur` and `divBy`/`modBy` facts in addition to custom `.fns` facts (default: false). */
   includeBuiltIns?: boolean
+  /** Optional external Lean libraries (e.g. `'Mathlib'`, `'PaperLib'`, `'cslib'`, `'cslib-frontier'`). */
+  externalLibs?: readonly ExternalLeanLibInput[]
+  /** Explicitly tracked `@[megatheorem]` / external axioms permitted alongside standard axioms. */
+  megatheorems?: readonly MegatheoremSpec[]
+  /** Convenience shorthand for additional explicitly tracked external axiom names. */
+  externalAxioms?: readonly string[]
+  /** Whether to set `enable_nanoda: true` in `comparator.json` (default: false). */
+  enableNanoda?: boolean
 }>
 
 export type FactObligationBundle = Readonly<{
@@ -51,11 +143,37 @@ export type FactObligationBundle = Readonly<{
   proofStubLean: string
   /** Fixed `Verifier.lean` pinning every theorem to `GdpHandoffSpec.*` and printing full axioms. */
   verifierLean: string
+  /** Canonical `Challenge.lean` pinning exact target theorem statements for `lake comparator`. */
+  challengeLean: string
+  /** Structured `comparator.json` configuration matching Lean 4.37.1 `lake comparator`. */
+  comparatorConfig: ComparatorConfig
+  /** Canonical pretty-printed `comparator.json` text. */
+  comparatorJson: string
+  /** Normalized external libraries declared for this handoff. */
+  externalLibs: readonly ExternalLeanLibSpec[]
+  /** Normalized `@[megatheorem]` / external axiom entries declared for this handoff. */
+  megatheorems: readonly MegatheoremSpec[]
+  /** Complete list of permitted axioms (`STANDARD_PERMITTED_AXIOMS` + explicitly declared external axioms). */
+  permittedAxioms: readonly string[]
+  /** Machine-readable assumption ledger mapping 1:1 onto `verdict.assumes` and Rust `TrustReport`. */
+  assumptionLedger: HandoffAssumptionLedger
   requiredTheorems: readonly string[]
 }>
 
 const ID_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
+const LEAN_MODULE_RE = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*$/
+const LEAN_QUALIFIED_NAME_RE = /^[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*$/
+const LAKE_PACKAGE_RE = /^[A-Za-z0-9_-]{1,64}$/
+const SAFE_LOCATOR_RE = /^[^\r\n"'`\\]+$/
+const FORBIDDEN_AXIOM_RE = /(?:^|\.)(?:sorryAx|sorry|admit|ofReduceBool|trustCompiler)$|native_decide\.ax_/i
 const MAX_DEFS_BYTES = 256 * 1024
+
+const EXTERNAL_LIB_PRESETS: Readonly<Record<string, {lakePackage: string, imports: readonly string[]}>> = {
+  Mathlib: {lakePackage: 'mathlib', imports: ['Mathlib']},
+  PaperLib: {lakePackage: 'PaperLib', imports: ['PaperLib']},
+  cslib: {lakePackage: 'cslib', imports: ['Cslib']},
+  'cslib-frontier': {lakePackage: 'cslib-frontier', imports: ['CslibFrontier']},
+}
 
 function assertLeanId(id: string): void {
   if (!ID_RE.test(id)) throw new Error(`lean-handoff: invalid Lean identifier '${id}'`)
@@ -64,6 +182,213 @@ function assertLeanId(id: string): void {
 function assertSafeName(name: string, where: string): void {
   if (!name || name === 'ρ' || name === 'μ' || name.includes('«') || name.includes('»') || /[\r\n]/.test(name))
     throw new Error(`${where}: variable name '${name}' cannot be printed safely in Lean`)
+}
+
+/** Validate a Lean axiom name and refuse soundness-bypassing axioms (sorry, admit, native_decide, ofReduceBool) fail-closed. */
+export function assertSafeAxiomName(name: string, where = 'lean-handoff'): void {
+  if (!LEAN_QUALIFIED_NAME_RE.test(name)) {
+    throw new Error(`${where}: invalid Lean axiom name '${name}'`)
+  }
+  if (FORBIDDEN_AXIOM_RE.test(name)) {
+    throw new Error(`${where}: forbidden axiom '${name}' can never be permitted`)
+  }
+}
+
+export function normalizeExternalLibs(inputs?: readonly ExternalLeanLibInput[]): readonly ExternalLeanLibSpec[] {
+  if (!inputs?.length) return []
+  const out: ExternalLeanLibSpec[] = []
+  const seen = new Map<string, ExternalLeanLibSpec>()
+  for (const raw of inputs) {
+    const obj = typeof raw === 'string' ? {name: raw} : raw
+    const name = obj.name
+    if (typeof name !== 'string' || !LAKE_PACKAGE_RE.test(name)) {
+      throw new Error(`lean-handoff: invalid external library name '${String(name)}'`)
+    }
+    const preset = EXTERNAL_LIB_PRESETS[name]
+    const lakePackage = obj.lakePackage ?? preset?.lakePackage ?? name
+    if (!LAKE_PACKAGE_RE.test(lakePackage)) {
+      throw new Error(`lean-handoff: invalid Lake package name '${lakePackage}' for '${name}'`)
+    }
+    const imports = obj.imports !== undefined ? [...obj.imports] : preset ? [...preset.imports] : [name]
+    for (const mod of imports) {
+      if (!LEAN_MODULE_RE.test(mod)) {
+        throw new Error(`lean-handoff: invalid Lean import module '${mod}' for external library '${name}'`)
+      }
+    }
+    for (const [field, val] of [['git', obj.git], ['rev', obj.rev], ['path', obj.path]] as const) {
+      if (val !== undefined && (!val.trim() || !SAFE_LOCATOR_RE.test(val))) {
+        throw new Error(`lean-handoff: unsafe ${field} locator for external library '${name}'`)
+      }
+    }
+    if (obj.git !== undefined && obj.path !== undefined) {
+      throw new Error(`lean-handoff: external library '${name}' cannot set both 'git' and 'path'`)
+    }
+    const spec: ExternalLeanLibSpec = {
+      name,
+      lakePackage,
+      imports,
+      ...(obj.git !== undefined ? {git: obj.git} : {}),
+      ...(obj.rev !== undefined ? {rev: obj.rev} : {}),
+      ...(obj.path !== undefined ? {path: obj.path} : {}),
+    }
+    const prev = seen.get(name)
+    if (prev) {
+      if (JSON.stringify(prev) !== JSON.stringify(spec)) {
+        throw new Error(`lean-handoff: conflicting declarations for external library '${name}'`)
+      }
+      continue
+    }
+    seen.set(name, spec)
+    out.push(spec)
+  }
+  return out
+}
+
+export function normalizeMegatheorems(
+  megatheorems?: readonly MegatheoremSpec[],
+  externalAxioms?: readonly string[],
+): readonly MegatheoremSpec[] {
+  const out: MegatheoremSpec[] = []
+  const seen = new Map<string, MegatheoremSpec>()
+  const addSpec = (raw: MegatheoremSpec): void => {
+    assertSafeAxiomName(raw.name, 'lean-handoff')
+    const kind = raw.kind ?? 'megatheorem'
+    if (kind !== 'megatheorem' && kind !== 'external-axiom') {
+      throw new Error(`lean-handoff: invalid megatheorem kind '${String(kind)}'`)
+    }
+    const axioms = raw.axioms?.length ? [...new Set(raw.axioms)] : [raw.name]
+    for (const ax of axioms) assertSafeAxiomName(ax, 'lean-handoff')
+    if (raw.library !== undefined && !LAKE_PACKAGE_RE.test(raw.library)) {
+      throw new Error(`lean-handoff: invalid library '${raw.library}' on megatheorem '${raw.name}'`)
+    }
+    if (raw.citation !== undefined && /[\r\n]/.test(raw.citation)) {
+      throw new Error(`lean-handoff: citation for '${raw.name}' must be single-line`)
+    }
+    const spec: MegatheoremSpec = {
+      name: raw.name,
+      kind,
+      axioms,
+      ...(raw.library !== undefined ? {library: raw.library} : {}),
+      ...(raw.citation !== undefined ? {citation: raw.citation} : {}),
+    }
+    const prev = seen.get(spec.name)
+    if (prev) {
+      if (JSON.stringify(prev) !== JSON.stringify(spec)) {
+        throw new Error(`lean-handoff: conflicting declarations for megatheorem/axiom '${spec.name}'`)
+      }
+      return
+    }
+    seen.set(spec.name, spec)
+    out.push(spec)
+  }
+  for (const m of megatheorems ?? []) addSpec(m)
+  for (const ax of externalAxioms ?? []) addSpec({name: ax, kind: 'external-axiom', axioms: [ax]})
+  return out
+}
+
+export function buildHandoffAssumptionLedger(params: Readonly<{
+  id: string
+  challengeModule?: string
+  solutionModule?: string
+  externalLibs?: readonly ExternalLeanLibInput[]
+  megatheorems?: readonly MegatheoremSpec[]
+  externalAxioms?: readonly string[]
+}>): HandoffAssumptionLedger {
+  const externalLibs = normalizeExternalLibs(params.externalLibs)
+  const megatheorems = normalizeMegatheorems(params.megatheorems, params.externalAxioms)
+  const permittedSet = new Set<string>(STANDARD_PERMITTED_AXIOMS)
+  const entries: HandoffAssumptionEntry[] = []
+
+  for (const lib of externalLibs) {
+    const meta = [
+      ...(lib.rev ? [`rev=${lib.rev}`] : []),
+      ...(lib.git ? [`git=${lib.git}`] : []),
+      ...(lib.path ? [`path=${lib.path}`] : []),
+    ]
+    const suffix = meta.length ? ` (${meta.join(', ')})` : ''
+    entries.push({
+      id: `external-lib:${lib.name}`,
+      kind: 'external-lib',
+      name: lib.name,
+      library: lib.name,
+      axioms: [],
+      verdictAssume: `lean:external-lib:${lib.name}${suffix}`,
+    })
+  }
+
+  let hasExternalAxiom = false
+  for (const m of megatheorems) {
+    const kind = m.kind ?? 'megatheorem'
+    const axioms = m.axioms ?? [m.name]
+    for (const ax of axioms) {
+      if (!standard.includes(ax)) {
+        permittedSet.add(ax)
+        hasExternalAxiom = true
+      }
+    }
+    const meta = [
+      ...(m.library ? [`library=${m.library}`] : []),
+      ...(m.citation ? [`citation=${m.citation}`] : []),
+    ]
+    const suffix = meta.length ? ` (${meta.join(', ')})` : ''
+    entries.push({
+      id: `${kind}:${m.name}`,
+      kind,
+      name: m.name,
+      ...(m.library !== undefined ? {library: m.library} : {}),
+      ...(m.citation !== undefined ? {citation: m.citation} : {}),
+      axioms,
+      verdictAssume: `lean:${kind}:${m.name}${suffix}`,
+    })
+  }
+
+  return {
+    schema: HANDOFF_ASSUMPTIONS_SCHEMA,
+    id: params.id,
+    leanVersion: HANDOFF_LEAN_VERSION,
+    challengeModule: params.challengeModule ?? 'Challenge',
+    solutionModule: params.solutionModule ?? 'Verifier',
+    permittedAxioms: [...permittedSet],
+    standardAxiomsOnly: !hasExternalAxiom,
+    externalLibs,
+    megatheorems,
+    entries,
+    verdictAssumes: entries.map(e => e.verdictAssume),
+    noExternalAxioms: !hasExternalAxiom,
+  }
+}
+
+/** Update a `HandoffAssumptionLedger` with observed `#print axioms` output so callers know which
+ *  declared megatheorems / external axioms were actually depended on during proof verification. */
+export function finalizeHandoffAssumptionLedger(
+  ledger: HandoffAssumptionLedger,
+  axiomsByTheorem: Readonly<Record<string, readonly string[]>>,
+): Readonly<{
+  ledger: HandoffAssumptionLedger
+  usedExternalAxioms: readonly string[]
+  standardAxiomsOnly: boolean
+}> {
+  const observed = new Set<string>()
+  for (const list of Object.values(axiomsByTheorem)) {
+    for (const ax of list) observed.add(ax)
+  }
+  const usedExternalAxioms = [...observed].filter(ax => !standard.includes(ax)).sort()
+  const entries = ledger.entries.map((entry): HandoffAssumptionEntry => {
+    if (entry.kind === 'external-lib') return entry
+    const used = entry.axioms.some(ax => observed.has(ax))
+    return {...entry, used}
+  })
+  const standardAxiomsOnly = usedExternalAxioms.length === 0
+  return {
+    ledger: {
+      ...ledger,
+      entries,
+      standardAxiomsOnly,
+      noExternalAxioms: ledger.noExternalAxioms && standardAxiomsOnly,
+    },
+    usedExternalAxioms,
+    standardAxiomsOnly,
+  }
 }
 
 function isBuiltInDischarged(fn: NonNullable<Machine['fns']>[string]): boolean {
@@ -100,6 +425,16 @@ export function emitFactObligation(id: string, machine: Machine, opts: FactHando
   assertLeanId(id)
   const defs = opts.defs?.trim() ?? ''
   if (defs.length > MAX_DEFS_BYTES) throw new Error(`lean-handoff: defs exceeds ${MAX_DEFS_BYTES} bytes`)
+
+  const assumptionLedger = buildHandoffAssumptionLedger({
+    id,
+    challengeModule: 'Challenge',
+    solutionModule: 'Verifier',
+    externalLibs: opts.externalLibs,
+    megatheorems: opts.megatheorems,
+    externalAxioms: opts.externalAxioms,
+  })
+  const {externalLibs, megatheorems, permittedAxioms} = assumptionLedger
 
   const fns = machine.fns ?? {}
   const fnNames = new Set(Object.keys(fns))
@@ -165,6 +500,7 @@ export function emitFactObligation(id: string, machine: Machine, opts: FactHando
   const propDefs: string[] = []
   const stubTheorems: string[] = []
   const verifiedTheorems: string[] = []
+  const challengeTheorems: string[] = []
   const requiredTheorems: string[] = []
 
   const singleFacts: {fact: Law, item: FactObligationItem}[] = []
@@ -237,6 +573,7 @@ export function emitFactObligation(id: string, machine: Machine, opts: FactHando
     propDefs.push(`/-- ${cleanDoc(fact.name)} -/\ndef ${propName} : Prop := ${prop}`)
     stubTheorems.push(`/-- ${cleanDoc(fact.name)} -/\ntheorem ${theoremName} : ${qualifiedPropName} := by\n  sorry`)
     verifiedTheorems.push(`theorem ${verifiedName} : ${qualifiedPropName} := ${theoremName}`)
+    challengeTheorems.push(`theorem ${verifiedName} : ${qualifiedPropName} := sorry`)
     requiredTheorems.push(verifiedName)
   }
 
@@ -254,6 +591,7 @@ export function emitFactObligation(id: string, machine: Machine, opts: FactHando
 
   const bridgeBlocks: string[] = []
   const verifierBridgeBlocks: string[] = []
+  const challengeBridgeBlocks: string[] = []
 
   if (singleFacts.length) {
     const listLit = leanList(singleFacts.map(({fact}) => `⟨${encC(fact.holds)}, ${fact.forall ? `some ${ix(fact.forall)}` : 'none'}⟩`))
@@ -278,6 +616,8 @@ ${branches}`)
     verifierBridgeBlocks.push(`theorem ${verifiedName} (ρ : Nat → Nat) (μ : Nat → Nat → Nat) ${fnHypBinders} :
     ∀ l ∈ GdpHandoffSpec.${id}_handoff_facts, l.Holds ρ μ :=
   GdpHandoffSpec.${id}_handoff_facts_of_plain ${singleFacts.map(({item}) => item.verifiedName).join(' ')} ρ μ ${fnHypNames.join(' ')}`)
+    challengeBridgeBlocks.push(`theorem ${verifiedName} (ρ : Nat → Nat) (μ : Nat → Nat → Nat) ${fnHypBinders} :
+    ∀ l ∈ GdpHandoffSpec.${id}_handoff_facts, l.Holds ρ μ := sorry`)
     requiredTheorems.push(verifiedName)
   }
 
@@ -304,12 +644,16 @@ ${branches}`)
     verifierBridgeBlocks.push(`theorem ${verifiedName} (ρ : Nat → Nat) (μ : Nat → Nat → Nat) ${fnHypBinders} :
     ∀ p ∈ GdpHandoffSpec.${id}_handoff_pfacts, holdsOver p.1 μ p.2 ρ :=
   GdpHandoffSpec.${id}_handoff_pfacts_of_plain ${multiFacts.map(({item}) => item.verifiedName).join(' ')} ρ μ ${fnHypNames.join(' ')}`)
+    challengeBridgeBlocks.push(`theorem ${verifiedName} (ρ : Nat → Nat) (μ : Nat → Nat → Nat) ${fnHypBinders} :
+    ∀ p ∈ GdpHandoffSpec.${id}_handoff_pfacts, holdsOver p.1 μ p.2 ρ := sorry`)
     requiredTheorems.push(verifiedName)
   }
 
+  const externalImports = [...new Set(externalLibs.flatMap(lib => lib.imports))]
+  const externalImportHeader = externalImports.length ? `${externalImports.map(mod => `import ${mod}`).join('\n')}\n` : ''
   const specPrelude = `namespace GdpHandoffSpec\n${propDefs.join('\n\n')}\nend GdpHandoffSpec`
 
-  const specLean = `import ${importModule}
+  const specLean = `${externalImportHeader}import ${importModule}
 open Kern Cert
 set_option maxRecDepth 100000
 
@@ -325,7 +669,7 @@ end GdpHandoffSpec
   const proofStubLean = `import Spec
 open Kern Cert
 
-/-! Fill in the proofs below. Do not edit Spec.lean: verification regenerates Spec.lean from the rule. -/
+/-! Fill in the proofs below. Do not edit Spec.lean or Challenge.lean: verification regenerates them from the rule. -/
 
 ${stubTheorems.join('\n\n')}
 `
@@ -342,6 +686,23 @@ ${verifierBridgeBlocks.length ? `\n${verifierBridgeBlocks.join('\n\n')}\n` : ''}
 ${axiomPrints}
 `
 
+  const challengeLean = `import Spec
+open Kern Cert
+
+/-! Canonical challenge statements for \`lake comparator\` (\`${id}\`). Regenerated from the canonical Machine AST. -/
+
+${challengeTheorems.join('\n')}
+${challengeBridgeBlocks.length ? `\n${challengeBridgeBlocks.join('\n\n')}\n` : ''}`
+
+  const comparatorConfig: ComparatorConfig = {
+    challenge_module: 'Challenge',
+    solution_module: 'Verifier',
+    theorem_names: [...requiredTheorems],
+    permitted_axioms: [...permittedAxioms],
+    enable_nanoda: opts.enableNanoda ?? false,
+  }
+  const comparatorJson = `${JSON.stringify(comparatorConfig, null, 2)}\n`
+
   return {
     schema: HANDOFF_SCHEMA,
     id,
@@ -353,6 +714,13 @@ ${axiomPrints}
     specLean,
     proofStubLean,
     verifierLean,
+    challengeLean,
+    comparatorConfig,
+    comparatorJson,
+    externalLibs,
+    megatheorems,
+    permittedAxioms,
+    assumptionLedger,
     requiredTheorems,
   }
 }
@@ -373,13 +741,30 @@ export function stripHandoffImports(proofSource: string): string {
   return out.join('\n').trim()
 }
 
+export type AuditHandoffAxiomsOptions = Readonly<{
+  /** Permitted axioms in addition to (or subset of) standard axioms. Forbidden axioms (`sorryAx`, `Lean.ofReduceBool`, etc.) are always refused fail-closed. */
+  permittedAxioms?: readonly string[]
+}>
+
 /** Strict pp.fullNames axiom audit over `Verifier.lean` stdout.
  *  Rejects any error, warning mentioning sorry/admit, missing/duplicate theorem row,
- *  or any axiom outside `propext`, `Classical.choice`, `Quot.sound`. */
-export function auditHandoffAxioms(log: string, requiredTheorems: readonly string[]): Readonly<Record<string, readonly string[]>> {
+ *  any forbidden soundness-bypass axiom, or any axiom outside the permitted set
+ *  (default: `propext`, `Classical.choice`, `Quot.sound`). */
+export function auditHandoffAxioms(
+  log: string,
+  requiredTheorems: readonly string[],
+  opts: AuditHandoffAxiomsOptions = {},
+): Readonly<Record<string, readonly string[]>> {
   if (!requiredTheorems.length) throw new Error('Expected at least one required handoff theorem.')
   if (/\b(?:error|warning):[^\r\n]*(?:sorry|admit)|declaration uses ['`]?sorry['`]?|\berror:/i.test(log)) {
     throw new Error('Lean reported an error or sorry/admit warning during handoff verification.')
+  }
+  const permitted = new Set<string>(standard)
+  if (opts.permittedAxioms !== undefined) {
+    for (const ax of opts.permittedAxioms) {
+      assertSafeAxiomName(ax, 'auditHandoffAxioms')
+      permitted.add(ax)
+    }
   }
   const rows = answers(log)
   const expectedSet = new Set(requiredTheorems)
@@ -391,8 +776,8 @@ export function auditHandoffAxioms(log: string, requiredTheorems: readonly strin
     const matching = rows.filter(r => r.name === name)
     if (matching.length !== 1) throw new Error(`Expected exactly one axiom report for '${name}', got ${matching.length}.`)
     const axioms = matching[0]!.axioms
-    const bad = axioms.filter(a => !standard.includes(a))
-    if (bad.length) throw new Error(`Theorem '${name}' depends on forbidden axiom(s): ${bad.join(', ')}.`)
+    const bad = axioms.filter(a => FORBIDDEN_AXIOM_RE.test(a) || !permitted.has(a))
+    if (bad.length) throw new Error(`Theorem '${name}' depends on forbidden or undeclared axiom(s): ${bad.join(', ')}.`)
     if (new Set(axioms).size !== axioms.length) throw new Error(`Duplicate axiom entry reported for '${name}'.`)
     result[name] = axioms
   }
