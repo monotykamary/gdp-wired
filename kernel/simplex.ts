@@ -17,6 +17,20 @@ import {startWork} from '../core/work-admission.ts'
 const eps = 1e-9
 // A bound's tolerance: relative past 1 (values drift by a few ulps a pivot).
 const tol = (b: number) => 1e-7 * Math.max(1, Math.abs(b))
+// Deterministic 32-bit mixing and xorshift PRNG for Tier-1 Random-Facet / Random-Edge fallback.
+const mix32 = (h: number, x: number): number => {
+  h ^= x | 0
+  h = Math.imul(h, 0x9e3779b1)
+  return (h ^ (h >>> 15)) >>> 0
+}
+const nextRand = (rng: {s: number}): number => {
+  let x = rng.s | 0
+  x ^= x << 13
+  x ^= x >>> 17
+  x ^= x << 5
+  rng.s = x === 0 ? 0x6d2b79f5 : x >>> 0
+  return rng.s
+}
 type Form = {slack: string, g: number, terms: [string, number][]} // the row's variable part is g · (the slack's form)
 const formMemo = new WeakMap<Lin, Form | {single: string, c: number} | null>()
 function formOf(lin: Lin): Form | {single: string, c: number} | null {
@@ -53,6 +67,9 @@ export class Simplex {
   private rows: {basic: number, coef: Map<number, number>}[] = []
   private colOf: Set<number>[] = []
   pivots = 0
+  // Tier-1 sub-exponential fallback: number of Bland pivots before switching to deterministic-seeded Random-Facet / Random-Edge.
+  blandThreshold = 256
+  fallbackPivots = 0
   private nnzN = 0
   private at = new WeakMap<Lin, {j: number, c: number} | null>()
   // (a row's variable and coefficient, kept per form)
@@ -209,10 +226,13 @@ export class Simplex {
   }
   // `greedy` (kernel/cdcl.ts's clausal mode): the most violated basic variable first and the sparsest nonbasic one that
   // can move, for the first `greedy` pivots of a check (`checkGreedy`), Bland's rule after (which can't cycle).
+  // When Bland exceeds `blandThreshold` pivots (Klee–Minty / stalling / high-pivot polytopes), switches cleanly to
+  // deterministic-seeded Random-Facet / Random-Edge sub-exponential pivoting (`checkSubExp`).
   greedy = 0
   check(maxPivots = 5_000): SimplexVerdict {
     if (this.greedy) return this.checkGreedy(maxPivots)
-    for (let n = 0; n < maxPivots; n++) {
+    const blandCap = Math.min(maxPivots, this.blandThreshold)
+    for (let n = 0; n < blandCap; n++) {
       // Bland: the violated basic variable of least index, then the nonbasic one of least index that can move.
       let b = -1
       for (const row of this.rows) {
@@ -232,10 +252,12 @@ export class Simplex {
       this.pivot(b, e, target)
       this.pivots++
     }
+    if (blandCap < maxPivots) return this.checkSubExp(maxPivots - blandCap)
     return {kind: 'unknown'}
   }
   private checkGreedy(maxPivots: number): SimplexVerdict {
-    for (let n = 0; n < maxPivots; n++) {
+    const blandCap = Math.min(maxPivots, this.greedy + this.blandThreshold)
+    for (let n = 0; n < blandCap; n++) {
       const g = n < this.greedy
       let b = -1, worst = 0
       for (const row of this.rows) {
@@ -253,6 +275,157 @@ export class Simplex {
       if (e < 0) return this.conflict(b, row, below)
       this.pivot(b, e, below ? this.lo[b]! : this.hi[b]!)
       this.pivots++
+    }
+    if (blandCap < maxPivots) return this.checkSubExp(maxPivots - blandCap)
+    return {kind: 'unknown'}
+  }
+  // Deterministic structural seed derived solely from the current tableau state (zero nondeterminism across runs).
+  private seedFromTableau(): number {
+    let h = 0x811c9dc5
+    h = mix32(h, this.rows.length)
+    h = mix32(h, this.val.length)
+    h = mix32(h, this.integral ? 1 : 0)
+    for (let r = 0; r < this.rows.length; r++) {
+      const row = this.rows[r]!, b = row.basic
+      h = mix32(h, b)
+      h = mix32(h, row.coef.size)
+      const x = this.val[b]!, lo = this.lo[b]!, hi = this.hi[b]!
+      const flags = (Number.isFinite(lo) ? 1 : 0) | (Number.isFinite(hi) ? 2 : 0)
+        | (x < lo - tol(lo) ? 4 : 0) | (x > hi + tol(hi) ? 8 : 0)
+      h = mix32(h, flags)
+      let seen = 0
+      for (const [j, a] of row.coef) {
+        h = mix32(h, (j << 1) | (a > 0 ? 1 : 0))
+        if (++seen >= 4) break
+      }
+    }
+    return h === 0 ? 0x6d2b79f5 : h
+  }
+  // Tier-1 fallback: deterministic-seeded Two-Phase Sub-Exponential Random-Facet / Randomized-Edge
+  // pivoting. Alternates:
+  //   Phase A (Randomized-Edge Min-Damage burst): randomized-weight steepest violation leaving variable +
+  //           uniform random selection among sparsest feasible-staying entering columns (O(d) progress).
+  //   Phase B (Fixed-Permutation Random-Facet / Permuted Bland): fresh Fisher–Yates facet ordering π held
+  //           fixed across a geometrically doubling epoch (100% acyclic, breaks adversarial Bland orderings).
+  private checkSubExp(remaining: number): SimplexVerdict {
+    const nVars = this.val.length
+    const rng = {s: this.seedFromTableau()}
+    const order = new Int32Array(nVars), rank = new Int32Array(nVars)
+    for (let j = 0; j < nVars; j++) { order[j] = j; rank[j] = j }
+    const shuffleAll = () => {
+      for (let i = nVars - 1; i > 0; i--) {
+        const k = nextRand(rng) % (i + 1)
+        const tmp = order[i]!; order[i] = order[k]!; order[k] = tmp
+      }
+      for (let i = 0; i < nVars; i++) rank[order[i]!] = i
+    }
+    shuffleAll()
+
+    const burstLen = Math.max(128, Math.min(512, this.rows.length * 4))
+    const degenLimit = Math.max(12, this.rows.length >> 1)
+    let blandEpochLen = Math.max(64, this.rows.length * 2)
+    let inRandomEdge = true
+    let phaseLeft = burstLen
+    let degenStreak = 0
+    const bestPool: number[] = []
+
+    for (let n = 0; n < remaining; n++) {
+      if (phaseLeft === 0) {
+        inRandomEdge = !inRandomEdge
+        shuffleAll()
+        if (inRandomEdge) {
+          phaseLeft = burstLen
+          degenStreak = 0
+        } else {
+          phaseLeft = blandEpochLen
+          blandEpochLen = Math.min(remaining, blandEpochLen * 2)
+        }
+      }
+      phaseLeft--
+
+      let b = -1
+      if (inRandomEdge) {
+        // Randomized-Facet steepest violation: deterministic per-epoch weight in [0.85, 1.15] breaks cycling & adversarial orderings.
+        let bestScore = -1
+        for (const row of this.rows) {
+          const j = row.basic, x = this.val[j]!, lo = this.lo[j]!, hi = this.hi[j]!
+          if (x < lo - tol(lo) || x > hi + tol(hi)) {
+            const viol = x < lo ? lo - x : x - hi
+            const w = 0.85 + ((rank[j]! & 15) * 0.02)
+            const score = viol * w
+            if (score > bestScore) { bestScore = score; b = j }
+          }
+        }
+      } else {
+        // Fixed-permutation Random-Facet (Permuted Bland): 100% acyclic!
+        let bestRank = nVars + 1
+        for (const row of this.rows) {
+          const j = row.basic, x = this.val[j]!
+          if (x < this.lo[j]! - tol(this.lo[j]!) || x > this.hi[j]! + tol(this.hi[j]!)) {
+            const rj = rank[j]!
+            if (rj < bestRank) { bestRank = rj; b = j }
+          }
+        }
+      }
+      if (b < 0) {
+        // Refresh basic values directly from nonbasics before returning sat to catch accumulated f64 shift drift.
+        for (const rw of this.rows) {
+          let value = 0
+          for (const [j, c] of rw.coef) value += c * this.val[j]!
+          this.val[rw.basic] = value
+        }
+        let drifted = false
+        for (const rw of this.rows) {
+          const j = rw.basic, x = this.val[j]!
+          if (x < this.lo[j]! - tol(this.lo[j]!) || x > this.hi[j]! + tol(this.hi[j]!)) { drifted = true; break }
+        }
+        if (!drifted) return {kind: 'sat'}
+        continue
+      }
+
+      const row = this.rows[this.rowOf[b]!]!, below = this.val[b]! < this.lo[b]!
+      const target = below ? this.lo[b]! : this.hi[b]!
+      const deltaB = target - this.val[b]!
+      let e = -1
+
+      if (!inRandomEdge) {
+        let minRankVal = nVars + 1
+        for (const [j, a] of row.coef) {
+          const up = below === a > 0
+          if (up ? this.val[j]! < this.hi[j]! - eps : this.val[j]! > this.lo[j]! + eps) {
+            const rj = rank[j]!
+            if (rj < minRankVal) { minRankVal = rj; e = j }
+          }
+        }
+        if (e < 0) return this.conflict(b, row, below)
+      } else {
+        // Randomized-Edge sparsest-column selection across all eligible nonbasic neighbors.
+        let minDeg = Infinity
+        bestPool.length = 0
+        for (const [j, a] of row.coef) {
+          const up = below === a > 0
+          if (up ? this.val[j]! < this.hi[j]! - eps : this.val[j]! > this.lo[j]! + eps) {
+            const deg = this.colOf[j]!.size
+            if (deg < minDeg) { minDeg = deg; bestPool.length = 0; bestPool.push(j) }
+            else if (deg === minDeg) bestPool.push(j)
+          }
+        }
+        if (bestPool.length === 0) return this.conflict(b, row, below)
+        e = bestPool.length === 1 ? bestPool[0]! : bestPool[nextRand(rng) % bestPool.length]!
+      }
+
+      const a = row.coef.get(e)!
+      const degen = Math.abs(deltaB / a) <= eps
+      this.pivot(b, e, target)
+      this.pivots++
+      this.fallbackPivots++
+      if (inRandomEdge) {
+        if (degen) {
+          if (++degenStreak >= degenLimit) phaseLeft = 0
+        } else {
+          degenStreak = 0
+        }
+      }
     }
     return {kind: 'unknown'}
   }

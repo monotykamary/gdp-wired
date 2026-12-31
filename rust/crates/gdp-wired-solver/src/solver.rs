@@ -544,7 +544,11 @@ pub fn solve_with_max_rows(
             let target = if c > 0 { down } else { up };
             let mb = c.abs();
             let Some(combined_lin) = checked_combine(&lins[o], 1, &lins[target], mb) else {
-                return SolverVerdict::Unknown { point: None };
+                return if !integral {
+                    facial_fallback(constraints, budget)
+                } else {
+                    SolverVerdict::Unknown { point: None }
+                };
             };
             let is_strict = stricts[o];
             let r_comb = push_row(
@@ -646,7 +650,11 @@ pub fn solve_with_max_rows(
 
         let pairs = pos.len().saturating_mul(neg.len());
         if pairs > 5usize.saturating_mul(max_rows) {
-            return SolverVerdict::Unknown { point: None };
+            return if !integral {
+                facial_fallback(constraints, budget)
+            } else {
+                SolverVerdict::Unknown { point: None }
+            };
         }
 
         let mut bounds = Vec::with_capacity(pos.len() + neg.len());
@@ -671,7 +679,11 @@ pub fn solve_with_max_rows(
                 let ma = b / g;
                 let mb = a / g;
                 let Some(combined_lin) = checked_combine(&lins[p], ma, &lins[n], mb) else {
-                    return SolverVerdict::Unknown { point: None };
+                    return if !integral {
+                        facial_fallback(constraints, budget)
+                    } else {
+                        SolverVerdict::Unknown { point: None }
+                    };
                 };
                 let is_strict = stricts[p] || stricts[n];
                 let r_comb = push_row(
@@ -724,7 +736,11 @@ pub fn solve_with_max_rows(
         }
         rows = best.into_values().collect();
         if rows.len() > max_rows {
-            return SolverVerdict::Unknown { point: None };
+            return if !integral {
+                facial_fallback(constraints, budget)
+            } else {
+                SolverVerdict::Unknown { point: None }
+            };
         }
     }
 
@@ -735,7 +751,12 @@ pub fn solve_with_max_rows(
     }
 
     if !integral {
-        return sat_over_q(constraints, &eliminated, &lins, &stricts);
+        let sat_q = sat_over_q(constraints, &eliminated, &lins, &stricts);
+        return if matches!(sat_q, SolverVerdict::Unknown { .. }) {
+            facial_fallback(constraints, budget)
+        } else {
+            sat_q
+        };
     }
 
     // Back-substitution over ℤ (last eliminated first).
@@ -802,9 +823,49 @@ pub fn solve_with_max_rows(
         };
     }
 
-    // Elimination was inexact for ℤ: compute a rational solution as a floored split hint.
+    // Elimination was inexact for ℤ: try Tier-3 LLL cuts/branching fallback before returning Unknown.
+    if let Some(verdict) = crate::lll_branch::lll_fallback_solve(constraints, budget) {
+        return verdict;
+    }
     let hint = rational_hint(constraints, &eliminated, &lins);
     SolverVerdict::Unknown { point: Some(hint) }
+}
+
+fn facial_fallback(constraints: &[Constraint], budget: &mut WorkBudget) -> SolverVerdict {
+    if budget.exhausted() {
+        return SolverVerdict::Unknown { point: None };
+    }
+    let opts = crate::facial_lp::FacialLpOptions::default();
+    match crate::facial_lp::solve_facial_lp(constraints, &opts, budget) {
+        crate::facial_lp::FacialLpVerdict::Refuted { steps, .. } => {
+            SolverVerdict::Refuted { steps }
+        }
+        crate::facial_lp::FacialLpVerdict::Sat {
+            witness, rational, ..
+        } => SolverVerdict::Sat {
+            witness,
+            rational: Some(rational),
+        },
+        crate::facial_lp::FacialLpVerdict::Unknown { .. } => {
+            SolverVerdict::Unknown { point: None }
+        }
+    }
+}
+
+fn facial_big_fallback(constraints: &[BigConstraint], budget: &mut WorkBudget) -> BigSolverVerdict {
+    if budget.exhausted() {
+        return BigSolverVerdict::Unknown;
+    }
+    let opts = crate::facial_lp::FacialLpOptions::default();
+    match crate::facial_lp::solve_facial_lp_big(constraints, &opts, budget) {
+        crate::facial_lp::BigFacialLpVerdict::Refuted { steps, .. } => {
+            BigSolverVerdict::Refuted { steps }
+        }
+        crate::facial_lp::BigFacialLpVerdict::Sat { witness, .. } => {
+            BigSolverVerdict::Sat { witness }
+        }
+        crate::facial_lp::BigFacialLpVerdict::Unknown { .. } => BigSolverVerdict::Unknown,
+    }
 }
 
 fn rational_hint(
@@ -1584,7 +1645,11 @@ pub fn solve_big_with_max_rows(
             break;
         };
         if pos.len().saturating_mul(neg.len()) > 5usize.saturating_mul(max_rows) {
-            return BigSolverVerdict::Unknown;
+            return if !integral {
+                facial_big_fallback(constraints, budget)
+            } else {
+                BigSolverVerdict::Unknown
+            };
         }
 
         let mut bounds = Vec::with_capacity(pos.len() + neg.len());
@@ -1660,7 +1725,11 @@ pub fn solve_big_with_max_rows(
         }
         rows = best.into_values().collect();
         if rows.len() > max_rows {
-            return BigSolverVerdict::Unknown;
+            return if !integral {
+                facial_big_fallback(constraints, budget)
+            } else {
+                BigSolverVerdict::Unknown
+            };
         }
     }
 
@@ -1742,6 +1811,8 @@ pub fn solve_big_with_max_rows(
     });
     if holds {
         BigSolverVerdict::Sat { witness: point }
+    } else if !integral {
+        facial_big_fallback(constraints, budget)
     } else {
         BigSolverVerdict::Unknown
     }

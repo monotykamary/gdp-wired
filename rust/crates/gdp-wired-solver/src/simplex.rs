@@ -15,9 +15,40 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const EPS: f64 = 1e-9;
 
+/// Default pivot threshold before Bland's rule switches to deterministic-seeded
+/// Random-Facet / Random-Edge sub-exponential pivoting (Tier 1 fallback).
+pub const DEFAULT_BLAND_THRESHOLD: usize = 256;
+
 #[inline]
 fn tol(b: f64) -> f64 {
     1e-7 * b.abs().max(1.0)
+}
+
+#[inline]
+fn mix64(mut h: u64, x: u64) -> u64 {
+    h ^= x.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h = h.rotate_left(27).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^ (h >> 31)
+}
+
+#[inline]
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn shuffle_prefix(order: &mut [usize], rank: &mut [usize], len: usize, rng: &mut u64) {
+    let n = len.min(order.len());
+    for i in (1..n).rev() {
+        let j = (splitmix64(rng) as usize) % (i + 1);
+        order.swap(i, j);
+    }
+    for (pos, &v) in order.iter().take(n).enumerate() {
+        rank[v] = pos;
+    }
 }
 
 /// Verdict returned by incremental Simplex checks.
@@ -183,6 +214,8 @@ pub struct FloatSimplex {
     pub bounds_only: bool,
     pub greedy: usize,
     pub pivots: usize,
+    pub bland_threshold: usize,
+    pub fallback_pivots: usize,
     pub changes: usize,
 
     index: HashMap<String, usize>,
@@ -225,6 +258,8 @@ impl FloatSimplex {
             bounds_only,
             greedy: 0,
             pivots: 0,
+            bland_threshold: DEFAULT_BLAND_THRESHOLD,
+            fallback_pivots: 0,
             changes: 0,
             index: HashMap::new(),
             names: Vec::new(),
@@ -595,11 +630,14 @@ impl FloatSimplex {
     }
 
     /// Runs dual Simplex pivots up to `max_pivots` (Bland's rule, or greedy prefix followed by Bland).
+    /// When Bland exceeds `bland_threshold` pivots, switches cleanly to deterministic-seeded
+    /// Random-Facet / Random-Edge sub-exponential pivoting (Tier 1 fallback).
     pub fn check(&mut self, max_pivots: usize) -> SimplexVerdict {
         if self.greedy > 0 {
             return self.check_greedy(max_pivots);
         }
-        for _ in 0..max_pivots {
+        let bland_cap = max_pivots.min(self.bland_threshold);
+        for _ in 0..bland_cap {
             let mut b: Option<usize> = None;
             for row in &self.rows {
                 let j = row.basic;
@@ -635,11 +673,15 @@ impl FloatSimplex {
             self.pivot(b, e, target);
             self.pivots += 1;
         }
+        if bland_cap < max_pivots {
+            return self.check_subexp(max_pivots - bland_cap);
+        }
         SimplexVerdict::Unknown
     }
 
     fn check_greedy(&mut self, max_pivots: usize) -> SimplexVerdict {
-        for n in 0..max_pivots {
+        let bland_cap = max_pivots.min(self.greedy.saturating_add(self.bland_threshold));
+        for n in 0..bland_cap {
             let g = n < self.greedy;
             let mut b: Option<usize> = None;
             let mut worst = 0.0;
@@ -698,6 +740,189 @@ impl FloatSimplex {
             let target = if below { self.lo[b] } else { self.hi[b] };
             self.pivot(b, e, target);
             self.pivots += 1;
+        }
+        if bland_cap < max_pivots {
+            return self.check_subexp(max_pivots - bland_cap);
+        }
+        SimplexVerdict::Unknown
+    }
+
+    fn seed_from_tableau(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        h = mix64(h, self.rows.len() as u64);
+        h = mix64(h, self.val.len() as u64);
+        h = mix64(h, self.integral as u64);
+        for row in &self.rows {
+            let b = row.basic;
+            h = mix64(h, b as u64);
+            h = mix64(h, row.coef.len() as u64);
+            let x = self.val[b];
+            let lo = self.lo[b];
+            let hi = self.hi[b];
+            let flags = (lo.is_finite() as u64)
+                | ((hi.is_finite() as u64) << 1)
+                | (((x < lo - tol(lo)) as u64) << 2)
+                | (((x > hi + tol(hi)) as u64) << 3);
+            h = mix64(h, flags);
+            for (&j, &a) in row.coef.iter().take(4) {
+                h = mix64(h, ((j as u64) << 1) | ((a > 0.0) as u64));
+            }
+        }
+        if h == 0 { 0x6d2b_79f5_9e37_79b9 } else { h }
+    }
+
+    fn check_subexp(&mut self, remaining: usize) -> SimplexVerdict {
+        let n_vars = self.val.len();
+        let mut rng = self.seed_from_tableau();
+        let mut order: Vec<usize> = (0..n_vars).collect();
+        let mut rank: Vec<usize> = (0..n_vars).collect();
+        shuffle_prefix(&mut order, &mut rank, n_vars, &mut rng);
+
+        let burst_len = (self.rows.len() * 4).clamp(128, 512);
+        let degen_limit = (self.rows.len() / 2).max(12);
+        let mut bland_epoch_len = (self.rows.len() * 2).max(64);
+        let mut in_random_edge = true;
+        let mut phase_left = burst_len;
+        let mut degen_streak = 0usize;
+        let mut best_pool: Vec<usize> = Vec::new();
+
+        for _ in 0..remaining {
+            if phase_left == 0 {
+                in_random_edge = !in_random_edge;
+                shuffle_prefix(&mut order, &mut rank, n_vars, &mut rng);
+                if in_random_edge {
+                    phase_left = burst_len;
+                    degen_streak = 0;
+                } else {
+                    phase_left = bland_epoch_len;
+                    bland_epoch_len = bland_epoch_len.saturating_mul(2).min(remaining);
+                }
+            }
+            phase_left -= 1;
+
+            let mut b: Option<usize> = None;
+            if in_random_edge {
+                let mut best_score = -1.0f64;
+                for row in &self.rows {
+                    let j = row.basic;
+                    let x = self.val[j];
+                    let lo = self.lo[j];
+                    let hi = self.hi[j];
+                    if x < lo - tol(lo) || x > hi + tol(hi) {
+                        let viol = if x < lo { lo - x } else { x - hi };
+                        let w = 0.85 + ((rank[j] & 15) as f64) * 0.02;
+                        let score = viol * w;
+                        if score > best_score {
+                            best_score = score;
+                            b = Some(j);
+                        }
+                    }
+                }
+            } else {
+                let mut best_rank = usize::MAX;
+                for row in &self.rows {
+                    let j = row.basic;
+                    let x = self.val[j];
+                    if x < self.lo[j] - tol(self.lo[j]) || x > self.hi[j] + tol(self.hi[j]) {
+                        let rj = rank[j];
+                        if rj < best_rank {
+                            best_rank = rj;
+                            b = Some(j);
+                        }
+                    }
+                }
+            }
+            let Some(b) = b else {
+                // Refresh basic values directly from nonbasics before returning Sat to catch f64 shift drift.
+                for rw in &self.rows {
+                    let mut value = 0.0;
+                    for (&j, &c) in &rw.coef {
+                        value += c * self.val[j];
+                    }
+                    self.val[rw.basic] = value;
+                }
+                let drifted = self.rows.iter().any(|rw| {
+                    let j = rw.basic;
+                    let x = self.val[j];
+                    x < self.lo[j] - tol(self.lo[j]) || x > self.hi[j] + tol(self.hi[j])
+                });
+                if !drifted {
+                    return SimplexVerdict::Sat;
+                }
+                continue;
+            };
+            let r = self.row_of[b].unwrap();
+            let below = self.val[b] < self.lo[b];
+            let target = if below { self.lo[b] } else { self.hi[b] };
+            let delta_b = target - self.val[b];
+
+            let e = if !in_random_edge {
+                let mut min_rank_e: Option<(usize, usize)> = None;
+                for (&j, &a) in &self.rows[r].coef {
+                    let up = below == (a > 0.0);
+                    let can_move = if up {
+                        self.val[j] < self.hi[j] - EPS
+                    } else {
+                        self.val[j] > self.lo[j] + EPS
+                    };
+                    if can_move {
+                        let rj = rank[j];
+                        if min_rank_e.is_none_or(|(_, mr)| rj < mr) {
+                            min_rank_e = Some((j, rj));
+                        }
+                    }
+                }
+                match min_rank_e {
+                    Some((j, _)) => j,
+                    None => return self.conflict(b, r, below),
+                }
+            } else {
+                let mut min_deg = usize::MAX;
+                best_pool.clear();
+                for (&j, &a) in &self.rows[r].coef {
+                    let up = below == (a > 0.0);
+                    let can_move = if up {
+                        self.val[j] < self.hi[j] - EPS
+                    } else {
+                        self.val[j] > self.lo[j] + EPS
+                    };
+                    if !can_move {
+                        continue;
+                    }
+                    let deg = self.col_of[j].len();
+                    if deg < min_deg {
+                        min_deg = deg;
+                        best_pool.clear();
+                        best_pool.push(j);
+                    } else if deg == min_deg {
+                        best_pool.push(j);
+                    }
+                }
+                if best_pool.is_empty() {
+                    return self.conflict(b, r, below);
+                }
+                if best_pool.len() == 1 {
+                    best_pool[0]
+                } else {
+                    best_pool[(splitmix64(&mut rng) as usize) % best_pool.len()]
+                }
+            };
+
+            let a = self.rows[r].coef[&e];
+            let degen = (delta_b / a).abs() <= EPS;
+            self.pivot(b, e, target);
+            self.pivots += 1;
+            self.fallback_pivots += 1;
+            if in_random_edge {
+                if degen {
+                    degen_streak += 1;
+                    if degen_streak >= degen_limit {
+                        phase_left = 0;
+                    }
+                } else {
+                    degen_streak = 0;
+                }
+            }
         }
         SimplexVerdict::Unknown
     }
@@ -881,6 +1106,8 @@ enum UndoEntry {
 pub struct ExactSimplex {
     pub integral: bool,
     pub pivots: usize,
+    pub bland_threshold: usize,
+    pub fallback_pivots: usize,
 
     index: HashMap<String, usize>,
     names: Vec<String>,
@@ -909,6 +1136,8 @@ impl ExactSimplex {
         Self {
             integral,
             pivots: 0,
+            bland_threshold: DEFAULT_BLAND_THRESHOLD,
+            fallback_pivots: 0,
             index: HashMap::new(),
             names: Vec::new(),
             is_slack: Vec::new(),
@@ -1267,13 +1496,16 @@ impl ExactSimplex {
         self.check(usize::MAX)
     }
 
-    /// Runs exact Bland's-rule dual Simplex up to `max_pivots`.
+    /// Runs exact dual Simplex up to `max_pivots`, switching from Bland's rule to deterministic-seeded
+    /// Random-Facet / Random-Edge sub-exponential pivoting past `bland_threshold`, with guaranteed
+    /// permuted-Bland finite termination if the randomized phase exceeds its epoch budget.
     pub fn check(&mut self, max_pivots: usize) -> SimplexVerdict {
         let s = self.settle();
         if !matches!(s, SimplexVerdict::Sat) {
             return s;
         }
-        for _ in 0..max_pivots {
+        let bland_cap = max_pivots.min(self.bland_threshold);
+        for _ in 0..bland_cap {
             let mut b: Option<(usize, bool)> = None;
             for row in &self.rows {
                 let j = row.basic;
@@ -1315,6 +1547,169 @@ impl ExactSimplex {
             };
             self.pivot(b, e, target);
             self.pivots += 1;
+        }
+        if bland_cap < max_pivots {
+            return self.check_subexp(max_pivots - bland_cap);
+        }
+        SimplexVerdict::Unknown
+    }
+
+    fn seed_from_tableau(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        h = mix64(h, self.rows.len() as u64);
+        h = mix64(h, self.val.len() as u64);
+        h = mix64(h, self.integral as u64);
+        for row in &self.rows {
+            let b = row.basic;
+            h = mix64(h, b as u64);
+            h = mix64(h, row.coef.len() as u64);
+            let below = self.lo[b].as_ref().is_some_and(|(l, _, _)| &self.val[b] < l);
+            let above = self.hi[b].as_ref().is_some_and(|(u, _, _)| &self.val[b] > u);
+            let flags = (self.lo[b].is_some() as u64)
+                | ((self.hi[b].is_some() as u64) << 1)
+                | ((below as u64) << 2)
+                | ((above as u64) << 3);
+            h = mix64(h, flags);
+            for (&j, a) in row.coef.iter().take(4) {
+                h = mix64(h, ((j as u64) << 1) | (a.is_positive() as u64));
+            }
+        }
+        if h == 0 { 0x6d2b_79f5_9e37_79b9 } else { h }
+    }
+
+    fn check_subexp(&mut self, remaining: usize) -> SimplexVerdict {
+        let n_vars = self.val.len();
+        let mut rng = self.seed_from_tableau();
+        let mut order: Vec<usize> = (0..n_vars).collect();
+        let mut rank: Vec<usize> = (0..n_vars).collect();
+        shuffle_prefix(&mut order, &mut rank, n_vars, &mut rng);
+
+        let burst_len = (self.rows.len() * 4).clamp(128, 512);
+        let degen_limit = (self.rows.len() / 2).max(12);
+        let subexp_cap = (self.rows.len().saturating_mul(64)).max(2048);
+        let mut bland_epoch_len = (self.rows.len() * 2).max(64);
+        let mut in_random_edge = true;
+        let mut phase_left = burst_len;
+        let mut degen_streak = 0usize;
+        let mut best_pool: Vec<usize> = Vec::new();
+
+        for step in 0..remaining {
+            if step >= subexp_cap {
+                // Permanently lock fixed random permutation (Permuted Bland) for guaranteed termination.
+                in_random_edge = false;
+                phase_left = usize::MAX;
+            } else if phase_left == 0 {
+                in_random_edge = !in_random_edge;
+                shuffle_prefix(&mut order, &mut rank, n_vars, &mut rng);
+                if in_random_edge {
+                    phase_left = burst_len;
+                    degen_streak = 0;
+                } else {
+                    phase_left = bland_epoch_len;
+                    bland_epoch_len = bland_epoch_len.saturating_mul(2).min(remaining);
+                }
+            }
+            phase_left = phase_left.saturating_sub(1);
+
+            let mut b: Option<(usize, usize, bool)> = None;
+            for row in &self.rows {
+                let j = row.basic;
+                let below = self.lo[j].as_ref().is_some_and(|(l, _, _)| &self.val[j] < l);
+                let above = !below
+                    && self.hi[j].as_ref().is_some_and(|(u, _, _)| &self.val[j] > u);
+                if below || above {
+                    let rj = rank[j];
+                    if b.is_none_or(|(_, br, _)| rj < br) {
+                        b = Some((j, rj, below));
+                    }
+                }
+            }
+            let Some((b, _, below)) = b else {
+                self.last_core = None;
+                return SimplexVerdict::Sat;
+            };
+            let r = self.row_of[b].unwrap();
+            let target = if below {
+                self.lo[b].as_ref().unwrap().0.clone()
+            } else {
+                self.hi[b].as_ref().unwrap().0.clone()
+            };
+            let delta_b = target.sub(&self.val[b]);
+
+            let e = if !in_random_edge {
+                let mut min_rank_e: Option<(usize, usize)> = None;
+                for (&j, a) in &self.rows[r].coef {
+                    let up = below == a.is_positive();
+                    let can_move = if up {
+                        self.hi[j].as_ref().is_none_or(|(u, _, _)| &self.val[j] < u)
+                    } else {
+                        self.lo[j].as_ref().is_none_or(|(l, _, _)| &self.val[j] > l)
+                    };
+                    if can_move {
+                        let rj = rank[j];
+                        if min_rank_e.is_none_or(|(_, mr)| rj < mr) {
+                            min_rank_e = Some((j, rj));
+                        }
+                    }
+                }
+                match min_rank_e {
+                    Some((j, _)) => j,
+                    None => {
+                        let core = self.build_farkas_core(b, r, below);
+                        let rows = core.rows.clone();
+                        self.last_core = Some(core);
+                        return SimplexVerdict::Conflict { rows };
+                    }
+                }
+            } else {
+                let mut min_deg = usize::MAX;
+                best_pool.clear();
+                for (&j, a) in &self.rows[r].coef {
+                    let up = below == a.is_positive();
+                    let can_move = if up {
+                        self.hi[j].as_ref().is_none_or(|(u, _, _)| &self.val[j] < u)
+                    } else {
+                        self.lo[j].as_ref().is_none_or(|(l, _, _)| &self.val[j] > l)
+                    };
+                    if !can_move {
+                        continue;
+                    }
+                    let deg = self.col_of[j].len();
+                    if deg < min_deg {
+                        min_deg = deg;
+                        best_pool.clear();
+                        best_pool.push(j);
+                    } else if deg == min_deg {
+                        best_pool.push(j);
+                    }
+                }
+                if best_pool.is_empty() {
+                    let core = self.build_farkas_core(b, r, below);
+                    let rows = core.rows.clone();
+                    self.last_core = Some(core);
+                    return SimplexVerdict::Conflict { rows };
+                }
+                if best_pool.len() == 1 {
+                    best_pool[0]
+                } else {
+                    best_pool[(splitmix64(&mut rng) as usize) % best_pool.len()]
+                }
+            };
+
+            let degen = delta_b.val.is_zero() && delta_b.eps.is_zero();
+            self.pivot(b, e, target);
+            self.pivots += 1;
+            self.fallback_pivots += 1;
+            if in_random_edge {
+                if degen {
+                    degen_streak += 1;
+                    if degen_streak >= degen_limit {
+                        phase_left = 0;
+                    }
+                } else {
+                    degen_streak = 0;
+                }
+            }
         }
         SimplexVerdict::Unknown
     }
@@ -1506,6 +1901,17 @@ impl Simplex {
 
     pub fn set_greedy(&mut self, greedy: usize) {
         self.float_sx.greedy = greedy;
+    }
+
+    pub fn set_bland_threshold(&mut self, threshold: usize) {
+        self.float_sx.bland_threshold = threshold;
+        if let Some(exact) = &mut self.exact_sx {
+            exact.bland_threshold = threshold;
+        }
+    }
+
+    pub fn fallback_pivots(&self) -> usize {
+        self.float_sx.fallback_pivots + self.exact_sx.as_ref().map_or(0, |e| e.fallback_pivots)
     }
 
     /// Pushes a backtracking scope checkpoint.
@@ -1716,6 +2122,7 @@ impl Simplex {
     fn ensure_exact_synced(&mut self) {
         if self.exact_sx.is_none() || self.exact_dirty {
             let mut exact = ExactSimplex::new(self.integral);
+            exact.bland_threshold = self.float_sx.bland_threshold;
             for (&id, (lin, strict)) in &self.active {
                 exact.assert_bound(id, lin, *strict);
             }

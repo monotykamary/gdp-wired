@@ -6,8 +6,10 @@ pub mod bv;
 pub mod cdcl;
 pub mod dag_split;
 pub mod epr;
+pub mod facial_lp;
 pub mod function_instances;
 pub mod grouped_sum;
+pub mod lll_branch;
 pub mod prove;
 pub mod qprove;
 pub mod reader;
@@ -26,6 +28,15 @@ pub use dag_split::{
 pub use epr::{
     Diagram, DiagramCell, EprDecision, EprOptions, Patterns, decide_epr, decide_epr_with_opts,
     patterns_of,
+};
+pub use facial_lp::{
+    BigFacialLpVerdict, ExactOptResult, FacialLpOptions, FacialLpStats, FacialLpVerdict,
+    farkas_core_to_big_steps, farkas_core_to_steps, optimize_linear_exact, solve_facial_lp,
+    solve_facial_lp_big,
+};
+pub use lll_branch::{
+    LllBranchOptions, LllBranchVerdict, LllSplitTree, LllStats, ThinDirection,
+    check_lll_split_tree, find_thin_direction, lll_reduce, solve_lll_branch,
 };
 pub use function_instances::{
     FunctionInstanceLimits, FunctionInstanceResult, FunctionInstanceSpec, FunctionInstanceStats,
@@ -53,8 +64,8 @@ pub use reader::{
     empty_reason, join_reason, key_lin, lit_var, names_of, times, unit_reason,
 };
 pub use simplex::{
-    ExactSimplex, FarkasCore, FloatSimplex, QDelta, Simplex, SimplexVerdict,
-    extract_infeasible_rows,
+    DEFAULT_BLAND_THRESHOLD, ExactSimplex, FarkasCore, FloatSimplex, QDelta, Simplex,
+    SimplexVerdict, extract_infeasible_rows,
 };
 pub use solver::{
     BigSolverVerdict, DEFAULT_MAX_ROWS, SolverVerdict, big_eq, big_le, big_lt, big_nat, big_negate,
@@ -1257,5 +1268,469 @@ mod tests {
             products: None,
         };
         assert!(!verify_q_tree(&goal, &tampered));
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 6. Track 4 — Three-Tier Untrusted Arithmetic Fallback (Tier 1, Tier 2, Tier 3)
+    // ---------------------------------------------------------------------------------------------
+
+    fn deformed_klee_minty_polytope(d: usize, seed0: u32) -> Vec<Constraint> {
+        let mut s = seed0;
+        let mut rnd = || -> u32 {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            s
+        };
+        let mut rows = Vec::new();
+        for i in 0..d {
+            let nm = format!("x{i:02}");
+            rows.push(Constraint::new(Lin::v(&nm).scale(-1), format!("{nm} >= 0")));
+            rows.push(Constraint::new(
+                Lin::v(&nm).add(&Lin::k(-1000)),
+                format!("{nm} <= 1000"),
+            ));
+        }
+        for i in 1..d {
+            let a = format!("x{:02}", i - 1);
+            let b = format!("x{i:02}");
+            rows.push(Constraint::new(
+                Lin::v(&a).add(&Lin::v(&b).scale(-4)).add(&Lin::k(10)),
+                format!("km_lo_{i}"),
+            ));
+            rows.push(Constraint::new(
+                Lin::v(&a).add(&Lin::v(&b).scale(4)).add(&Lin::k(-3990)),
+                format!("km_hi_{i}"),
+            ));
+        }
+        for r in 0..d * 2 {
+            let mut lin = Lin::zero();
+            let mut sum: i64 = 0;
+            let mut count = 0usize;
+            for i in 0..d {
+                let c = ((rnd() % 7) as i64) - 3;
+                if c != 0 {
+                    lin = lin.add(&Lin::v(format!("x{i:02}")).scale(c));
+                    sum += c * 500;
+                    count += 1;
+                }
+            }
+            if count < 2 {
+                continue;
+            }
+            lin = lin.add(&Lin::k(-sum));
+            rows.push(Constraint::new(lin, format!("facet_{r}")));
+        }
+        rows
+    }
+
+    fn high_pivot_coupled_polytope(
+        n: usize,
+        m: usize,
+        seed0: u32,
+        infeasible: bool,
+    ) -> Vec<Constraint> {
+        let mut s = seed0;
+        let mut rnd = || -> u32 {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            s
+        };
+        let mut rows = Vec::new();
+        for i in 0..n {
+            let nm = format!("x{i:02}");
+            rows.push(Constraint::new(Lin::v(&nm).scale(-1), format!("{nm} >= 0")));
+            rows.push(Constraint::new(
+                Lin::v(&nm).add(&Lin::k(-100)),
+                format!("{nm} <= 100"),
+            ));
+        }
+        let mut coupled: Vec<Lin> = Vec::new();
+        for r in 0..m {
+            let mut lin = Lin::zero();
+            let mut sum: i64 = 0;
+            let mut count = 0usize;
+            for i in 0..n {
+                let c = ((rnd() % 9) as i64) - 4;
+                if c != 0 {
+                    lin = lin.add(&Lin::v(format!("x{i:02}")).scale(c));
+                    sum += c * 50;
+                    count += 1;
+                }
+            }
+            if count < 2 {
+                continue;
+            }
+            lin = lin.add(&Lin::k(-sum));
+            coupled.push(lin.clone());
+            rows.push(Constraint::new(lin, format!("c_{r}")));
+        }
+        if infeasible && coupled.len() >= 2 {
+            let contra = coupled[0]
+                .scale(-1)
+                .add(&coupled[1].scale(-1))
+                .add(&Lin::k(1));
+            rows.push(Constraint::new(contra, "embedded_farkas"));
+        }
+        rows
+    }
+
+    #[test]
+    fn tier1_klee_minty_subexp_simplex_beats_bland_and_is_deterministic() {
+        let rows = deformed_klee_minty_polytope(55, 4);
+
+        // Pure Bland stalls past 4,000 pivots
+        let mut bland = FloatSimplex::new(false);
+        bland.bland_threshold = usize::MAX;
+        assert_eq!(bland.load(&rows), SimplexVerdict::Sat);
+        assert_eq!(bland.check(4_000), SimplexVerdict::Unknown);
+        assert_eq!(bland.pivots, 4_000);
+
+        // Tier-1 Random-Facet / Randomized-Edge fallback finishes well under budget and deterministically
+        let mut sx1 = FloatSimplex::new(false);
+        assert_eq!(sx1.load(&rows), SimplexVerdict::Sat);
+        let v1 = sx1.check(4_000);
+        assert_eq!(v1, SimplexVerdict::Sat);
+        assert!(sx1.fallback_pivots > 0);
+        assert!(sx1.pivots < 2_000);
+        for r in &rows {
+            let mut sum = r.lin.constant() as f64;
+            let mut mag = 1.0 + (r.lin.constant().abs() as f64);
+            for (nm, c) in r.lin.iter_js_order() {
+                if nm != "1" && c != 0 {
+                    let term = (c as f64) * sx1.value(sx1.index_of(nm).unwrap());
+                    sum += term;
+                    mag += term.abs();
+                }
+            }
+            let rel_tol = 1e-6 * mag;
+            assert!(sum <= rel_tol, "row {} residual {} > tol {}", r.label, sum, rel_tol);
+        }
+
+        let mut sx2 = FloatSimplex::new(false);
+        assert_eq!(sx2.load(&rows), SimplexVerdict::Sat);
+        let v2 = sx2.check(4_000);
+        assert_eq!(v2, v1);
+        assert_eq!(sx2.pivots, sx1.pivots);
+        assert_eq!(sx2.fallback_pivots, sx1.fallback_pivots);
+
+        // High-pivot infeasible coupled polytope (n=65, m=200): Bland stalls at 2,000, Tier-1 finds conflict fast!
+        let unsat_big = high_pivot_coupled_polytope(65, 200, 2, true);
+        let mut bland_u = FloatSimplex::new(false);
+        bland_u.bland_threshold = usize::MAX;
+        assert_eq!(bland_u.load(&unsat_big), SimplexVerdict::Sat);
+        assert_eq!(bland_u.check(2_000), SimplexVerdict::Unknown);
+
+        let mut sub_u = FloatSimplex::new(false);
+        assert_eq!(sub_u.load(&unsat_big), SimplexVerdict::Sat);
+        let uv = sub_u.check(2_000);
+        assert!(matches!(uv, SimplexVerdict::Conflict { .. }), "got {uv:?}");
+        assert!(sub_u.fallback_pivots > 0);
+        assert!(sub_u.pivots < 1_000);
+
+        // ExactSimplex Tier-1 fallback on an infeasible coupled polytope -> exact kernel-checked Farkas core!
+        let exact_unsat = high_pivot_coupled_polytope(12, 36, 5, true);
+        let mut esx = ExactSimplex::new(false);
+        esx.bland_threshold = 4;
+        assert_eq!(esx.load(&exact_unsat), SimplexVerdict::Sat);
+        let ev = esx.check(4_000);
+        assert!(matches!(ev, SimplexVerdict::Conflict { .. }), "got {ev:?}");
+        let core = esx.last_farkas_core().expect("exact Farkas core");
+        let steps = farkas_core_to_steps(&exact_unsat, core).expect("steps from core");
+        assert!(replay_refutation(&exact_unsat, &steps, false));
+        println!(
+            "[Rust Bench Tier-1] KM55-SAT: bland=unknown@4000 vs subexp=sat@{} (fb={}); Coupled65-UNSAT: bland=unknown@2000 vs subexp=conflict@{} (fb={}); ExactSimplex pivots={} (fb={})",
+            sx1.pivots, sx1.fallback_pivots, sub_u.pivots, sub_u.fallback_pivots, esx.pivots, esx.fallback_pivots
+        );
+    }
+
+    #[test]
+    fn tier2_facial_lp_decimal38_ill_conditioned_and_fm_blowup() {
+        let mut budget = WorkBudget::unlimited();
+
+        // 1. High-precision decimal(0..38) system (10^36 scale, 1-ulp gap invisible to f64)
+        let s: BigInt = "1000000000000000000000000000000000000".parse().unwrap();
+        let hundred = BigInt::from(100i64);
+        let s100 = &s * &hundred;
+        let s100_plus_1 = &s100 + &BigInt::one();
+        let neg_one = BigInt::from(-1i64);
+
+        let mut big_cs: Vec<gdp_wired_ir::BigConstraint> = Vec::new();
+        for i in 0..8 {
+            let p = format!("pos_{i}");
+            big_cs.push(gdp_wired_ir::BigConstraint::new(
+                BigLin::v(&p).scale(&neg_one),
+                format!("{p} >= 0"),
+            ));
+            big_cs.push(gdp_wired_ir::BigConstraint::new(
+                BigLin::v(&p).add(&BigLin::k(-&s)),
+                format!("{p} <= 10^36"),
+            ));
+        }
+        // Hidden 4-cycle implicit face: a0 <= a1 <= a2 <= a3 <= a0
+        big_cs.push(gdp_wired_ir::BigConstraint::new(
+            BigLin::v("a0").sub(&BigLin::v("a1")),
+            "a0<=a1",
+        ));
+        big_cs.push(gdp_wired_ir::BigConstraint::new(
+            BigLin::v("a1").sub(&BigLin::v("a2")),
+            "a1<=a2",
+        ));
+        big_cs.push(gdp_wired_ir::BigConstraint::new(
+            BigLin::v("a2").sub(&BigLin::v("a3")),
+            "a2<=a3",
+        ));
+        big_cs.push(gdp_wired_ir::BigConstraint::new(
+            BigLin::v("a3").sub(&BigLin::v("a0")),
+            "a3<=a0",
+        ));
+        big_cs.push(gdp_wired_ir::BigConstraint::new(
+            BigLin::v("a0")
+                .scale(&s)
+                .add(&BigLin::v("b").scale(&BigInt::from(3i64)))
+                .add(&BigLin::k(-&s100)),
+            "cap_hi",
+        ));
+        big_cs.push(gdp_wired_ir::BigConstraint::new(
+            BigLin::v("a3")
+                .scale(&(-&s))
+                .add(&BigLin::v("b").scale(&BigInt::from(-3i64)))
+                .add(&BigLin::k(s100_plus_1)),
+            "cap_lo",
+        ));
+
+        match solve_facial_lp_big(&big_cs, &FacialLpOptions::default(), &mut budget) {
+            BigFacialLpVerdict::Refuted { steps, core, stats } => {
+                assert!(stats.face_rounds > 0);
+                assert!(core.rows.len() <= 6);
+                assert!(replay_refutation_big(&big_cs, &steps, false));
+                println!(
+                    "[Rust Bench Tier-2 decimal38] face_rounds={} pivots={} support={} steps={}",
+                    stats.face_rounds,
+                    stats.pivots,
+                    stats.support_size,
+                    steps.len()
+                );
+            }
+            other => panic!("expected BigFacialLpVerdict::Refuted, got {other:?}"),
+        }
+
+        // Also verified through solve_big_with_max_rows(..., false) fallback!
+        match solve_big_with_max_rows(&big_cs, 10, false, &mut budget) {
+            BigSolverVerdict::Refuted { steps } => {
+                assert!(replay_refutation_big(&big_cs, &steps, false));
+            }
+            other => panic!("expected solve_big fallback Refuted, got {other:?}"),
+        }
+
+        // 2. FM max_rows blowup + strict hidden cyclic face, verified via solve_with_max_rows(..., false) AND qkernel!
+        let mut blowup_cs: Vec<Constraint> = Vec::new();
+        for i in 0..6 {
+            for j in 6..12 {
+                blowup_cs.push(Constraint::new(
+                    Lin::v(format!("u{i}"))
+                        .sub(&Lin::v(format!("u{j}")))
+                        .add(&Lin::k(-10)),
+                    "b1",
+                ));
+                blowup_cs.push(Constraint::new(
+                    Lin::v(format!("u{j}"))
+                        .add(&Lin::v(format!("u{i}")).scale(-2))
+                        .add(&Lin::k(-10)),
+                    "b2",
+                ));
+            }
+        }
+        blowup_cs.push(Constraint::new(Lin::v("p0").sub(&Lin::v("p1")), "p0<=p1"));
+        blowup_cs.push(Constraint::new(Lin::v("p1").sub(&Lin::v("p2")), "p1<=p2"));
+        blowup_cs.push(Constraint::new(Lin::v("p2").sub(&Lin::v("p3")), "p2<=p3"));
+        blowup_cs.push(Constraint::new(Lin::v("p3").sub(&Lin::v("p0")), "p3<=p0"));
+        blowup_cs.push(Constraint::strict(Lin::v("p0").sub(&Lin::v("p2")), "p0<p2"));
+
+        match solve_with_max_rows(&blowup_cs, 50, false, &mut budget) {
+            SolverVerdict::Refuted { steps } => {
+                assert!(replay_refutation(&blowup_cs, &steps, false));
+                assert!(steps.iter().all(|s| !matches!(s, Step::Cut { .. })));
+                let inputs = steps
+                    .iter()
+                    .filter(|s| matches!(s, Step::Input { .. }))
+                    .count();
+                assert!(inputs <= 4, "expected sparse Farkas support, got {inputs}");
+            }
+            other => panic!("expected Refuted via Tier-2 fallback, got {other:?}"),
+        }
+
+        // Verify a rational QGoal using strict cyclic face checks directly via unmodified gdp_wired_kernel::check_q_tree!
+        let q_goal = QGoal {
+            name: "strict_cyclic_face".to_string(),
+            hyps: vec![
+                qle(qv("p0"), qv("p1")),
+                qle(qv("p1"), qv("p2")),
+                qle(qv("p2"), qv("p3")),
+                qle(qv("p3"), qv("p0")),
+                qlt(qv("p0"), qv("p2")),
+            ],
+        };
+        let rows = gdp_wired_kernel::q_leaf_rows(&q_goal, &gdp_wired_kernel::Path::new());
+        match solve_facial_lp(&rows, &FacialLpOptions::default(), &mut budget) {
+            FacialLpVerdict::Refuted { steps, .. } => {
+                let tree = Tree::Leaf {
+                    leaf: steps,
+                    squares: None,
+                    products: None,
+                };
+                assert!(gdp_wired_kernel::check_q_tree(&q_goal, &tree));
+            }
+            other => panic!("expected FacialLpVerdict::Refuted for q_goal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tier3_lll_reduction_dark_shadow_sheared_slab_and_frobenius() {
+        let mut budget = WorkBudget::unlimited();
+
+        // 1. Exact LLL reduces sheared unimodular 2D basis
+        let b2 = vec![
+            vec![BigInt::from(1i64), BigInt::from(1000i64)],
+            vec![BigInt::from(1i64), BigInt::from(1001i64)],
+        ];
+        let (red2, _swaps) = lll_reduce(&b2, 500);
+        assert_eq!(red2.len(), 2);
+        for row in &red2 {
+            let n2 = &(&row[0] * &row[0]) + &(&row[1] * &row[1]);
+            assert_eq!(n2, BigInt::one());
+        }
+
+        // 2. Canonical dark shadow: 2x + 3y = 1 in [0, 1]^2 now REFUTED directly by solve()!
+        let mut cs_dark = eq(
+            &Lin::v("x").scale(2).add(&Lin::v("y").scale(3)),
+            &Lin::k(1),
+            Some("2x + 3y = 1"),
+        );
+        cs_dark.extend(nat(&["x", "y"]));
+        cs_dark.push(le(&Lin::v("x"), &Lin::k(1), None));
+        cs_dark.push(le(&Lin::v("y"), &Lin::k(1), None));
+        match solve(&cs_dark, true, &mut budget) {
+            SolverVerdict::Refuted { steps } => {
+                assert!(replay_refutation(&cs_dark, &steps, true));
+                assert!(steps.iter().any(|s| matches!(s, Step::Cut { .. })));
+            }
+            other => panic!("expected Refuted for 2x+3y=1 in [0,1]^2, got {other:?}"),
+        }
+
+        // 3. Dark-shadow SAT: 6x + 10y + 15z = 31, x,y,z >= 0
+        let mut cs_sat = eq(
+            &Lin::v("x")
+                .scale(6)
+                .add(&Lin::v("y").scale(10))
+                .add(&Lin::v("z").scale(15)),
+            &Lin::k(31),
+            Some("6x + 10y + 15z = 31"),
+        );
+        cs_sat.extend(nat(&["x", "y", "z"]));
+        match solve(&cs_sat, true, &mut budget) {
+            SolverVerdict::Sat { witness, .. } => {
+                assert!(replay_witness(&cs_sat, &witness));
+            }
+            other => panic!("expected Sat for 6x+10y+15z=31, got {other:?}"),
+        }
+
+        // 4. Twisted unimodularly-sheared thin slab U = [[5, 7], [2, 3]]: 1 <= 15x + 21y <= 2, 0 <= 2x + 3y <= 20
+        let slab_cs = vec![
+            Constraint::new(
+                Lin::v("x").scale(15).add(&Lin::v("y").scale(21)).add(&Lin::k(-2)),
+                "3(5x+7y)<=2",
+            ),
+            Constraint::new(
+                Lin::v("x").scale(-15).add(&Lin::v("y").scale(-21)).add(&Lin::k(1)),
+                "3(5x+7y)>=1",
+            ),
+            Constraint::new(
+                Lin::v("x").scale(2).add(&Lin::v("y").scale(3)).add(&Lin::k(-20)),
+                "2x+3y<=20",
+            ),
+            Constraint::new(
+                Lin::v("x").scale(-2).add(&Lin::v("y").scale(-3)),
+                "2x+3y>=0",
+            ),
+        ];
+        let (thin, _, swaps) = find_thin_direction(&slab_cs, None, 2_000, &mut budget);
+        let thin = thin.expect("thin direction on sheared slab");
+        assert_eq!(thin.int_slices, BigInt::zero());
+        assert_eq!(thin.direction.get("x").copied(), Some(5));
+        assert_eq!(thin.direction.get("y").copied(), Some(7));
+        match solve(&slab_cs, true, &mut budget) {
+            SolverVerdict::Refuted { steps } => {
+                assert!(replay_refutation(&slab_cs, &steps, true));
+                println!(
+                    "[Rust Bench Tier-3 Sheared Slab] lll_swaps={} steps={}",
+                    swaps,
+                    steps.len()
+                );
+            }
+            other => panic!("expected Refuted on sheared slab, got {other:?}"),
+        }
+
+        // 5. 3D Frobenius coin problem g(6, 10, 15) = 29
+        let mut frob3 = eq(
+            &Lin::v("x")
+                .scale(6)
+                .add(&Lin::v("y").scale(10))
+                .add(&Lin::v("z").scale(15)),
+            &Lin::k(29),
+            Some("6x+10y+15z=29"),
+        );
+        frob3.extend(nat(&["x", "y", "z"]));
+        match solve_lll_branch(&frob3, &LllBranchOptions::default(), &mut budget) {
+            LllBranchVerdict::Refuted { steps, stats } => {
+                assert!(replay_refutation(&frob3, &steps, true));
+                println!(
+                    "[Rust Bench Tier-3 Frobenius3] flat Refuted steps={} cuts={} nodes={}",
+                    steps.len(),
+                    stats.cuts_emitted,
+                    stats.branch_nodes
+                );
+            }
+            LllBranchVerdict::SplitRefuted { tree, stats } => {
+                assert!(check_lll_split_tree(&frob3, &tree));
+                println!(
+                    "[Rust Bench Tier-3 Frobenius3] SplitRefuted cuts={} nodes={}",
+                    stats.cuts_emitted, stats.branch_nodes
+                );
+            }
+            other => panic!("expected Frobenius3 refuted, got {other:?}"),
+        }
+
+        // 6. Sheared integer-empty diamond with capped cuts -> exercises LllSplitTree verification!
+        let diamond_cs = vec![
+            Constraint::new(
+                Lin::v("x").scale(25).add(&Lin::v("y").scale(40)).add(&Lin::k(-7)),
+                "d0",
+            ),
+            Constraint::new(
+                Lin::v("x").scale(-25).add(&Lin::v("y").scale(-40)).add(&Lin::k(3)),
+                "d1",
+            ),
+            Constraint::new(
+                Lin::v("x").scale(5).add(&Lin::v("y").scale(10)).add(&Lin::k(-2)),
+                "d2",
+            ),
+            Constraint::new(
+                Lin::v("x").scale(-5).add(&Lin::v("y").scale(-10)).add(&Lin::k(-2)),
+                "d3",
+            ),
+        ];
+        let cap_opts = LllBranchOptions {
+            max_cut_rounds: 1,
+            max_branch_nodes: 32,
+            max_depth: 8,
+            max_opt_pivots: 2_000,
+        };
+        match solve_lll_branch(&diamond_cs, &cap_opts, &mut budget) {
+            LllBranchVerdict::Refuted { steps, .. } => {
+                assert!(replay_refutation(&diamond_cs, &steps, true));
+            }
+            LllBranchVerdict::SplitRefuted { tree, .. } => {
+                assert!(check_lll_split_tree(&diamond_cs, &tree));
+            }
+            other => panic!("expected Refuted or SplitRefuted on sheared diamond, got {other:?}"),
+        }
     }
 }

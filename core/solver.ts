@@ -15,6 +15,8 @@ import {type Rat, Q0, Q1, bgcd, q, qadd, qcmp, qdiv, qneg, qnum, qrow, qsub} fro
 import type {E} from './machine.ts'
 import {startWork, workCounterView} from './work-admission.ts'
 import {completeWorkProfile} from './work-profile.ts'
+import {solveFacialLP, solveFacialLPBig} from './facial-lp.ts'
+import {lllFallbackSolve} from './lll-branch.ts'
 
 export type Lin = Record<string, number> // variable -> coefficient, '1' -> constant
 // The process's environment (the switches and traces the searches read), empty where there is none.
@@ -193,7 +195,7 @@ export function solve(constraints: Constraint[], maxRows = 20_000, integral = tr
       if (!choice || (c.isExact && !choice.isExact) || (c.isExact === choice.isExact && c.size < choice.size)) choice = c
     }
     if (!choice) break
-    if (choice.pos.length * choice.neg.length > 5 * maxRows) return {kind: 'unknown'}
+    if (choice.pos.length * choice.neg.length > 5 * maxRows) return !integral ? facialFallback(constraints, more) : {kind: 'unknown'}
     if (!more) {
       work.n += choice.pos.length * choice.neg.length
       if (!completeWorkProfile.enabled) costs.fm += choice.pos.length * choice.neg.length
@@ -219,12 +221,16 @@ export function solve(constraints: Constraint[], maxRows = 20_000, integral = tr
       if (seen === undefined || (lins[seen]!['1'] ?? 0) < (lin['1'] ?? 0) || (stricts[r]! && !stricts[seen] && (lins[seen]!['1'] ?? 0) === (lin['1'] ?? 0))) best.set(sig, r)
     }
     rows = [...best.values()]
-    if (rows.length > maxRows || inexact) return {kind: 'unknown'}
+    if (rows.length > maxRows || inexact) return !integral ? facialFallback(constraints, more) : {kind: 'unknown'}
   }
   if (more && !more()) return {kind: 'unknown'}
   const found = contradiction()
-  if (found !== undefined) return inexact ? {kind: 'unknown'} : {kind: 'refuted', steps: prune(steps, found)}
-  if (!integral) return inexact ? {kind: 'unknown'} : satOverQ(constraints, eliminated, lins, stricts)
+  if (found !== undefined) return inexact ? (!integral ? facialFallback(constraints, more) : {kind: 'unknown'}) : {kind: 'refuted', steps: prune(steps, found)}
+  if (!integral) {
+    if (inexact) return facialFallback(constraints, more)
+    const satQ = satOverQ(constraints, eliminated, lins, stricts)
+    return satQ.kind === 'unknown' ? facialFallback(constraints, more) : satQ
+  }
   // A rational solution the same way (cuts only remove non-integer points, so bounds never cross): where to split.
   const rational: Record<string, number> = {}
   for (const {x, rows: bounds} of [...eliminated].reverse()) {
@@ -251,9 +257,29 @@ export function solve(constraints: Constraint[], maxRows = 20_000, integral = tr
   }
   for (const c of constraints) for (const key of vars(c.lin)) point[key] ??= 0
   const holds = constraints.every(c => Object.entries(c.lin).reduce((sum, [key, a]) => sum + a * (key === '1' ? 1 : point[key]!), 0) <= 0)
-  // An exact elimination always back-substitutes to a witness; anything else is reported as unknown, never as sat.
+  // An exact elimination always back-substitutes to a witness; on an inexact integer shadow, try Tier-3 LLL cuts/branching.
   void exact
-  return holds ? {kind: 'sat', witness: point} : {kind: 'unknown', point: rational}
+  if (holds) return {kind: 'sat', witness: point}
+  const lll = lllFallbackSolve(constraints, more)
+  return lll ?? {kind: 'unknown', point: rational}
+}
+
+function facialFallback(constraints: Constraint[], more?: () => boolean): Verdict {
+  if (more && !more()) return {kind: 'unknown'}
+  const res = solveFacialLP(constraints, {more})
+  work.n += res.stats.pivots
+  if (res.kind === 'refuted') return {kind: 'refuted', steps: res.steps}
+  if (res.kind === 'sat') return {kind: 'sat', witness: res.witness, rational: res.rational}
+  return {kind: 'unknown'}
+}
+
+function facialBigFallback(constraints: BigConstraint[], more?: () => boolean): BigVerdict {
+  if (more && !more()) return {kind: 'unknown'}
+  const res = solveFacialLPBig(constraints, {more})
+  work.n += res.stats.pivots
+  if (res.kind === 'refuted') return {kind: 'refuted', steps: res.steps}
+  if (res.kind === 'sat') return {kind: 'sat', witness: res.witness}
+  return {kind: 'unknown'}
 }
 
 // Over the rationals elimination is exact: back-substitution, last eliminated first, gives each variable an exact value
@@ -516,7 +542,7 @@ export function solveBig(constraints: BigConstraint[], maxRows = 20_000, integra
       if (!choice || (c.isExact && !choice.isExact) || (c.isExact === choice.isExact && c.size < choice.size)) choice = c
     }
     if (!choice) break
-    if (choice.pos.length * choice.neg.length > 5 * maxRows) return {kind: 'unknown'}
+    if (choice.pos.length * choice.neg.length > 5 * maxRows) return !integral ? facialBigFallback(constraints, more) : {kind: 'unknown'}
     if (!more) {
       work.n += choice.pos.length * choice.neg.length
       if (!completeWorkProfile.enabled) costs.fm += choice.pos.length * choice.neg.length
@@ -539,7 +565,7 @@ export function solveBig(constraints: BigConstraint[], maxRows = 20_000, integra
       if (seen === undefined || (lins[seen]!['1'] ?? 0n) < (lin['1'] ?? 0n) || (stricts[r]! && !stricts[seen] && (lins[seen]!['1'] ?? 0n) === (lin['1'] ?? 0n))) best.set(sig, r)
     }
     rows = [...best.values()]
-    if (rows.length > maxRows) return {kind: 'unknown'}
+    if (rows.length > maxRows) return !integral ? facialBigFallback(constraints, more) : {kind: 'unknown'}
   }
   if (more && !more()) return {kind: 'unknown'}
   const found = contradiction()
@@ -579,7 +605,9 @@ export function solveBig(constraints: BigConstraint[], maxRows = 20_000, integra
     for (const nm in c.lin) sum += c.lin[nm]! * (nm === '1' ? 1n : point[nm]!)
     return sum <= 0n
   })
-  return holds ? {kind: 'sat', witness: point} : {kind: 'unknown', point: rational}
+  if (holds) return {kind: 'sat', witness: point}
+  if (!integral) return facialBigFallback(constraints, more)
+  return {kind: 'unknown', point: rational}
 }
 
 export function refuteFastBig(constraints: BigConstraint[], maxRows = 2_000, integral = true): BigVerdict | undefined {
