@@ -18,6 +18,7 @@ pub mod fast_domain;
 pub mod fast_primitives;
 pub mod inspect;
 pub mod keyed_live;
+pub mod ordered_book;
 pub mod proof_cache;
 pub mod prophecy;
 pub mod quorum;
@@ -64,6 +65,12 @@ pub use inspect::{
     AuditReport, BoundDirection, BoundsReport, ExtremalBound, ShadowedArm, audit_rule, bounds_of,
 };
 pub use keyed_live::{KeyedLivenessSpec, prove_leads_to_for_all};
+pub use ordered_book::{
+    DecodedOrderBookStep, Order, OrderBookCounterexample, OrderBookOp, OrderBookVariant,
+    OrderedBookModel, OrderedBookSpec, OrderedBookVerification, ViolationKind, ask_le, best_order,
+    bid_le, books_cross, export_ordered_book_lean, insert_ask, insert_bid, insert_sorted,
+    is_sorted, ordered_book, pop_best, remove_first,
+};
 pub use prophecy::{
     ProphecyBoolExpr, ProphecyBorrow, ProphecyCallArg, ProphecyContract, ProphecyFieldKind,
     ProphecyFnReport, ProphecyFnSpec, ProphecyFunction, ProphecyObligationKind,
