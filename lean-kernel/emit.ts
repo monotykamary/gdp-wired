@@ -30,6 +30,7 @@ import {chooseLevels, clock, goalNeedsBig, grow, growBig, machineNeedsBig, minim
 import {refinement, refinementSides} from '../core/compose.ts'
 import {exactNat, leanConnective, leanSurface, leanTerms} from './lean-terms.ts'
 import {type Cyclic, descentGoal, mainGoal, premiseGoal} from '../kernel/cyclic.ts'
+import {type DagCert, type DagLit, checkDagGoal} from '../kernel/dag-cert.ts'
 import {allowNode, certMs, closingInsts, reqTS, withWitness, foldNodes, certMode, quietly, uncoveredWhy, hasQuantified, kWhens, machineNodes, type NodeSpec, proveCyclic, routeOf, searchedStepNodes, skMachine, stepLawNodes, tBack, tSub} from '../core/cyclic.ts'
 import type {Fact} from '../kernel/cyclic.ts'
 import {leanLibrary} from './library.ts'
@@ -49,6 +50,7 @@ import type {AggregateKinds} from '../core/aggregate-kinds.ts'
 export {leanLibrary}
 
 export type Exported = {name: string, goal: Goal, tree: Tree}
+export type ExportedDag = {name: string, goal: Goal, dag: DagCert}
 // --- to Lean ------------------------------------------------------------------------------------------------------------
 
 const varsOf = (c: C): string[] => [...JSON.stringify(c).matchAll(/"op":"var","name":"([^"]+)"/g)].map(m => m[1]!)
@@ -306,6 +308,268 @@ example : checkGoal ${name}_goal ${name}_tree = false := by ${checkBy}`
 ${body}
 theorem ${name} : ∀ env maps, ¬ ∀ c ∈ ${name}_goal.hyps, evalC env maps c = true :=
   sound ${name}_goal ${name}_tree (by ${checkBy})`
+}
+
+// Build `lits` as a Path preserving Lean's list semantics (identical to kernel/dag-cert.ts's buildLeafPath).
+function dagLeafPath(lits: readonly DagLit[]): Path {
+  const out: Path = new Map()
+  let dup = 0
+  for (let i = 0; i < lits.length; i++) {
+    const lit = lits[i]!
+    const norm: Lin = Object.create(null)
+    for (const key of Object.keys(lit.lin)) {
+      const c = lit.lin[key]!
+      if (c !== 0) norm[key] = c
+    }
+    const id = canon(norm)
+    out.set(out.has(id) ? `@${dup++}` : id, {lin: norm, holds: lit.holds})
+  }
+  return out
+}
+
+// Encodes a goal and its `DagCert` into Lean `Kern.Goal` + `Kern.DagCert` targeting `DagCert.lean`'s
+// `Kern.checkDagGoal` / `Kern.dag_sound`. Handles both valid certificates and tampered twins cleanly
+// (scanning extra variables/columns mentioned only in nodes and encoding out-of-range steps/cuts safely).
+export function encodeDagCert(ex: ExportedDag, tamper = false, dropStep = true, globalVars?: string[], globalMaps?: string[], slim = false) {
+  const {goal, dag} = ex
+  const leafInfo = new Map<number, {path: Path, base: ReturnType<typeof leafConstraints>}>()
+  for (let i = 0; i < dag.nodes.length; i++) {
+    const node = dag.nodes[i]!
+    if (node.kind === 'leaf') {
+      const path = dagLeafPath(node.lits)
+      leafInfo.set(i, {path, base: leafConstraints(goal, path)})
+    }
+  }
+  const reads = new Set<number>(), hintTerms = new Set<string>()
+  let whole = !slim
+  if (slim) for (let i = 0; i < dag.nodes.length; i++) {
+    const node = dag.nodes[i]!
+    if (node.kind !== 'leaf') continue
+    const {base} = leafInfo.get(i)!
+    const n0 = base.length
+    for (const idx of [...node.leaf.flatMap(st => (st.kind === 'input' && Number.isInteger(st.index) && st.index >= 0 && st.index < n0 ? [st.index] : [])), ...(node.products ?? []).flat().filter(j => Number.isInteger(j) && j >= 0 && j < n0)]) {
+      const src = base[idx]!.src
+      if (!src) whole = true
+      else if ('fact' in src) reads.add(src.fact)
+      else if ('term' in src) hintTerms.add(src.term)
+    }
+  }
+  const readHyps = whole ? goal.hyps : goal.hyps.filter((_, i) => reads.has(i))
+  const readTerms = whole ? [] : [...hintTerms].map(name => columnTerm(name)!)
+  const extraVars = new Set<string>(), extraMaps = new Set<string>()
+  const cells = new Set<string>(), terms = new Set<string>(), monos = new Set<string>()
+  const seenTerms = new WeakSet<object>()
+  const choices = (t: E | C): void => {
+    if (seenTerms.has(t)) return
+    seenTerms.add(t)
+    if (t.op === 'var') extraVars.add(t.name)
+    if (t.op === 'get') extraMaps.add(t.map)
+    if (t.op === 'sub' || t.op === 'min' || t.op === 'max' || t.op === 'if') terms.add(termColumn(t))
+    for (const val of Object.values(t)) if (Array.isArray(val)) val.forEach(x => choices(x as E | C)); else if (typeof val === 'object' && val !== null) choices(val as E | C)
+  }
+  const addTerm = (name: string) => {
+    if (terms.has(name)) return
+    terms.add(name)
+    const ct = columnTerm(name)
+    if (ct) choices(ct)
+  }
+  const addMono = (name: string) => {
+    if (monos.has(name)) return
+    monos.add(name)
+    for (const f of factorsOf(name)) {
+      if (isCell(f)) addCell(f)
+      else if (f.startsWith('⟦')) addTerm(f)
+      else if (f !== '1') extraVars.add(f)
+    }
+  }
+  const addCell = (name: string) => {
+    if (cells.has(name)) return
+    cells.add(name)
+    extraMaps.add(cellMap(name))
+    for (const key of cellKeys(name).flatMap(l => Object.keys(l))) {
+      if (key === '1') continue
+      if (isMonomial(key)) addMono(key)
+      else if (key.includes('[')) addCell(key)
+      else if (key.startsWith('⟦')) addTerm(key)
+      else extraVars.add(key)
+    }
+  }
+  const addLinKeys = (lin: Lin) => {
+    for (const key of Object.keys(lin)) {
+      if (key === '1' || lin[key] === 0) continue
+      if (isMonomial(key)) addMono(key)
+      else if (key.includes('[')) addCell(key)
+      else if (key.startsWith('⟦')) addTerm(key)
+      else extraVars.add(key)
+    }
+  }
+  const subterms = (c: C): E[] => {
+    const out2: E[] = []
+    const we = (e: E): void => { out2.push(e); if (e.op === 'if') { wc(e.c); we(e.then); we(e.else) } else if (e.op === 'get') we(e.key); else if ('a' in e) { we(e.a); if ('b' in e) we(e.b) } }
+    const wc = (c2: C): void => (c2.op === 'flag' ? undefined : c2.op === 'all' ? wc(c2.c) : c2.op === 'not' ? wc(c2.x) : c2.op === 'and' || c2.op === 'or' ? c2.xs.forEach(wc) : (we(c2.a), we(c2.b)))
+    wc(c)
+    return out2
+  }
+  readHyps.forEach(choices); readTerms.forEach(choices)
+  const readSubterms = [...readHyps, ...readTerms.map((t): C => ({op: '<=', a: t, b: t}))].flatMap(subterms).filter(e => e.op === 'prod' || e.op === 'get')
+  for (let i = 0; i < dag.nodes.length; i++) {
+    const node = dag.nodes[i]!
+    if (node.kind === 'res') {
+      addLinKeys(node.pivot)
+      continue
+    }
+    for (const lit of node.lits) addLinKeys(lit.lin)
+    for (const sq of node.squares ?? []) addLinKeys(sq)
+    const {path, base} = leafInfo.get(i)!
+    const n0 = base.length
+    const prods = node.products ?? [], squares = node.squares ?? []
+    const safeProds = prods.filter(([a, b], pIdx) => Number.isInteger(a) && Number.isInteger(b) && a >= 0 && b >= 0 && a < n0 + squares.length + pIdx && b < n0 + squares.length + pIdx)
+    const used = whole ? undefined : new Set([...node.leaf.flatMap(st => (st.kind === 'input' && Number.isInteger(st.index) && st.index >= 0 && st.index < n0 ? [st.index] : [])), ...safeProds.flat().filter(j => j < n0)])
+    const rowsHere = whole ? withProducts(base, safeProds, squares)
+      : [...base.filter((_, j) => used!.has(j)), ...withProducts(base, safeProds, squares).slice(n0), ...[...path.values()].map(a => ({lin: a.lin}))]
+    for (const r of rowsHere) addLinKeys(r.lin)
+    for (const e of readSubterms) {
+      if (e.op === 'prod') for (const key of Object.keys(linear(e, path) ?? {})) if (isMonomial(key)) addMono(key)
+      if (e.op === 'get') for (const key of Object.keys(linear(e, path) ?? {})) if (isCell(key)) addCell(key)
+    }
+  }
+  const vars = globalVars ?? [...new Set([...goal.hyps.flatMap(varsOf), ...extraVars])]
+  const depth = (name: string) => name.split('[').length
+  const degree = (a: string, b: string) => factorsOf(a).length - factorsOf(b).length
+  const plainMonos = [...monos].filter(m => factorsOf(m).every(f => !isCell(f))).sort(degree)
+  const cellMonos = [...monos].filter(m => factorsOf(m).some(isCell)).sort(degree)
+  const late: string[] = [], placed = new Set<string>()
+  const place = (name: string): void => {
+    if (placed.has(name)) return
+    placed.add(name)
+    for (const d of isMonomial(name) ? factorsOf(name) : cellKeys(name).flatMap(l => Object.keys(l))) if (cells.has(d) || cellMonos.includes(d)) place(d)
+    late.push(name)
+  }
+  for (const cell of [...cells].sort((a, b) => depth(a) - depth(b))) place(cell)
+  for (const mono of cellMonos) place(mono)
+  const cols = [...vars, ...plainMonos, ...[...terms].sort((a, b) => Number(a.slice(1, -1)) - Number(b.slice(1, -1))), ...late]
+  const col = new Map(cols.map((name, j) => [name, j]))
+  const maps = globalMaps ?? [...new Set([...[...cells].map(cellMap), ...goal.hyps.flatMap(h => [...JSON.stringify(h).matchAll(/"op":"get","map":"([^"]+)"/g)].map(m => m[1]!)), ...extraMaps])]
+  const dense = (lin: Lin) => {
+    const coefs = new Array(cols.length).fill(0)
+    for (const [key, c] of Object.entries(lin)) if (key !== '1' && c !== 0) { const j = col.get(key); if (j === undefined) throw new Error(`${ex.name}: no column for ${key}`); coefs[j] = c }
+    while (coefs.length && coefs.at(-1) === 0) coefs.pop()
+    return coefs as number[]
+  }
+  const sparse = (coefs: number[]) => list(coefs.flatMap((x, j) => (x === 0 ? [] : [`(${j}, ${int(x)})`])))
+  const row = (lin: Lin) => `(sp ${sparse(dense(lin))} ${int(lin['1'] ?? 0)})`
+  const {e, c} = leanTerms(vars, maps, ex.name)
+  const tab = cols.map(name => (isMonomial(name) ? `.mono ${list(factorsOf(name).map(f => { const j = col.get(f); if (j === undefined) throw new Error(`${ex.name}: factor ${f}`); return j }).sort((a, b) => a - b).map(String))}`
+    : name.includes('[') ? (cellParts(name).keys ? `.cellT ${maps.indexOf(cellMap(name))} ${list(cellKeys(name).map(row))}` : `.cell ${maps.indexOf(cellMap(name))} ${row(cellKeys(name)[0]!)}`)
+    : name.startsWith('⟦') ? `.term (${e(columnTerm(name)!)})`
+    : `.var ${vars.indexOf(name)}`))
+
+  let leafNo = 0
+  const encodedNodes = dag.nodes.map((node, nodeIdx) => {
+    if (node.kind === 'res') {
+      const safeNat = (v: number) => (Number.isInteger(v) && v >= 0 ? v : dag.nodes.length + 99)
+      return `.res ${safeNat(node.yes)} ${safeNat(node.no)} ${row(node.pivot)}`
+    }
+    const {path, base} = leafInfo.get(nodeIdx)!
+    const prods = node.products ?? [], squares = node.squares ?? []
+    const n0 = base.length
+    const safeProds = prods.filter(([a, b], pIdx) => Number.isInteger(a) && Number.isInteger(b) && a >= 0 && b >= 0 && a < n0 + squares.length + pIdx && b < n0 + squares.length + pIdx)
+    const rows = withProducts(base, safeProds, squares).map(r => r.lin)
+    const used = [...new Set([
+      ...node.leaf.flatMap(s => (s.kind === 'input' && Number.isInteger(s.index) && s.index >= 0 && s.index < n0 ? [s.index] : [])),
+      ...prods.flat().filter(i => Number.isInteger(i) && i >= 0 && i < n0),
+    ])].sort((a, b) => a - b)
+    const at = new Map(used.map((old, j) => [old, j]))
+    const oobIdx = used.length + squares.length + prods.length + 10
+    const idx = (i: number) => (!Number.isInteger(i) || i < 0 || i >= rows.length ? oobIdx : i < n0 ? at.get(i)! : used.length + i - n0)
+    const replay: Lin[] = []
+    let steps = node.leaf.map((s, stepIdx) => {
+      if (s.kind === 'input') {
+        const r = Number.isInteger(s.index) && s.index >= 0 && s.index < rows.length ? rows[s.index]! : {}
+        replay.push(r)
+        return `.input ${idx(s.index)}`
+      }
+      if (s.kind === 'combine') {
+        const aOk = Number.isInteger(s.a) && s.a >= 0 && s.a < stepIdx
+        const bOk = Number.isInteger(s.b) && s.b >= 0 && s.b < stepIdx
+        replay.push(aOk && bOk ? add(scale(replay[s.a]!, s.ma), scale(replay[s.b]!, s.mb)) : {})
+        const aLean = Number.isInteger(s.a) && s.a >= 0 ? s.a : stepIdx + 10
+        const bLean = Number.isInteger(s.b) && s.b >= 0 ? s.b : stepIdx + 10
+        return `.combine ${aLean} ${bLean} ${int(s.ma)} ${int(s.mb)}`
+      }
+      const ofOk = Number.isInteger(s.of) && s.of >= 0 && s.of < stepIdx
+      const ofLean = Number.isInteger(s.of) && s.of >= 0 ? s.of : stepIdx + 10
+      if (!ofOk || !Number.isSafeInteger(s.g) || s.g <= 0) {
+        replay.push({})
+        return `.cut ${ofLean} ${int(s.g)} [] 0`
+      }
+      const from = replay[s.of]!
+      let divisible = true
+      const qEntries: [string, number][] = []
+      for (const [key, v] of Object.entries(from)) {
+        if (key === '1') continue
+        if (!Number.isInteger(v / s.g)) { divisible = false; break }
+        qEntries.push([key, v / s.g])
+      }
+      if (!divisible) {
+        replay.push({})
+        return `.cut ${ofLean} ${int(s.g)} [] 0`
+      }
+      const q: Lin = Object.fromEntries(qEntries)
+      const cc = Math.ceil((from['1'] ?? 0) / s.g)
+      replay.push({...q, 1: cc})
+      return `.cut ${ofLean} ${int(s.g)} ${sparse(dense(q))} ${int(cc)}`
+    })
+    if (tamper && dropStep && leafNo++ === 0) steps = steps.slice(0, -1)
+    const eqs: string[] = [], pairs: string[] = []
+    const cellCols = cols.map((name, j) => ({name, j, ...cellParts(name)})).filter(c2 => isCell(c2.name))
+    const zero = (a: Lin, b: Lin) => { const d = sub(a, b); return decide(d, path) === true && decide(scale(d, -1), path) === true }
+    for (const [a, p] of cellCols.entries()) for (const q of cellCols.slice(a + 1)) {
+      if (p.map !== q.map) continue
+      const same = p.key && q.key ? zero(p.key, q.key) : !!p.keys && !!q.keys && p.keys.length === q.keys.length && p.keys.every((x, j) => zero(x, q.keys![j]!))
+      if (same) { eqs.push(`(${p.j}, ${q.j})`); pairs.push([p.name, q.name].sort().join('\n')) }
+    }
+    const pairAt = (src?: RowSrc) => (src && 'pair' in src ? pairs.indexOf([...src.pair].sort().join('\n')) : -1)
+    const keepEqs = slim && !whole ? [...new Set(used.map(u => pairAt(base[u]!.src)).filter(j => j >= 0))] : eqs.map((_, j) => j)
+    const eqAt = new Map(keepEqs.map((j, i) => [j, i]))
+    // DagCert.lean's replayDag passes `[] ++ lits` in list order, so atom `k` is directly at index `k`.
+    const hint = (src?: RowSrc): string => {
+      if (!src) return '.any'
+      if ('atom' in src) return `.atom ${src.atom}`
+      if ('fact' in src) return `.fact ${src.fact}`
+      const j = 'pair' in src ? pairs.indexOf([...src.pair].sort().join('\n')) : col.get('nat' in src ? src.nat : src.term) ?? -1
+      return j < 0 ? '.any' : 'pair' in src ? `.eq ${eqAt.get(j)}` : 'nat' in src ? `.nat ${j}` : `.term ${j}`
+    }
+    const litsStr = list(node.lits.map(l => `(${row(l.lin)}, ${l.holds})`))
+    const at2 = list(used.map(u => `(${row(rows[u]!)}, ${hint(base[u]!.src)})`))
+    const rest = `${list(steps)} ${list(keepEqs.map(j => eqs[j]!))} ${list(prods.map(([a, b]) => `(${idx(a)}, ${idx(b)})`))}`
+    return squares.length ? `.leafSq ${litsStr} ${at2} ${list(squares.map(row))} ${rest}` : `.leafAt ${litsStr} ${at2} ${rest}`
+  })
+  return {tab: list(tab), tabCols: tab, hyps: list(goal.hyps.map(c)), dag: encodedNodes.length ? `⟨[\n  ${encodedNodes.join(',\n  ')}\n]⟩` : '⟨[]⟩', cols, c, e, row}
+}
+
+export function dagGoalToLean(id: string, goal: Goal, dag: DagCert, tampered: {what: string, dag: DagCert}[] = []): string {
+  const enc = encodeDagCert({name: id, goal, dag})
+  const lines = [
+    `-- ${id}  (${enc.cols.length} columns, ${dag.nodes.length} DAG nodes)`,
+    `def ${id}_goal : Goal := ⟨${enc.tab},\n  ${enc.hyps}⟩`,
+    `def ${id}_dag : DagCert := ${enc.dag}`,
+    `theorem ${id} : ∀ env maps, ¬ ∀ c ∈ ${id}_goal.hyps, evalC env maps c = true :=`,
+    `  dag_sound ${id}_goal ${id}_dag (by ${checkBy})`,
+  ]
+  for (const [i, t] of tampered.entries()) {
+    const tEnc = encodeDagCert({name: `${id}_tampered${i}`, goal, dag: t.dag})
+    lines.push(`-- TAMPERED: ${t.what}. Lean computes checkDagGoal to false.`)
+    if (tEnc.tab === enc.tab) {
+      lines.push(`def ${id}_tampered${i} : DagCert := ${tEnc.dag}`)
+      lines.push(`example : checkDagGoal ${id}_goal ${id}_tampered${i} = false := by ${checkBy}`)
+    } else {
+      lines.push(`def ${id}_tampered${i}_goal : Goal := ⟨${tEnc.tab},\n  ${tEnc.hyps}⟩`)
+      lines.push(`def ${id}_tampered${i} : DagCert := ${tEnc.dag}`)
+      lines.push(`example : checkDagGoal ${id}_tampered${i}_goal ${id}_tampered${i} = false := by ${checkBy}`)
+    }
+  }
+  return lines.join('\n')
 }
 
 export function leavesBig(t: BigTree, path: BigPath, visit: (t: BigTree & {leaf: BigStep[], products?: [number, number][], squares?: BigLin[]}, path: BigPath) => void) {
@@ -2446,6 +2710,7 @@ export type LeanItem =
   | {id: string, aggregate: {source: Machine, law: Law, certificate: FiniteSumCertificate | GhostWriteCertificate | GroupedSumCertificate, kinds?: AggregateKinds}}
   | {id: string, countedGoal: CountedGoal, certificate: {insts: CountInst[], tree: Tree, lemmas?: LemmaCut[]}}
   | {id: string, countedMachine: Machine, laws: Law[], proof: {instances: Record<string, Instances>, certs: Record<string, CountCert>}}
+  | {id: string, dagGoal: Goal, dag: DagCert, tampered?: {what: string, dag: DagCert}[]}
   | {id: string, goal: Goal}
   // A cyclic proof (kernel/cyclic.ts) through Cyclic.lean's cyclic_sound; each tampered one computed to false.
   // `bridge`: the machine and laws the proof was made from (core/cyclic.ts's machineNodes), so that Bridge.lean's
@@ -2636,6 +2901,10 @@ function toLeanWith(items: LeanItem[], opts: ToLeanOptions): string {
       if (!checkCountedLaws(item.countedMachine, item.laws, item.proof)) throw new Error(`${item.id}: counted machine certificate does not check`)
       parts.push(cmachineToLean(id, item.countedMachine, item.laws, item.proof))
       theorems.push(`${id}_laws`)
+    } else if ('dagGoal' in item) {
+      if (!checkDagGoal(item.dagGoal, item.dag)) throw new Error(`${item.id}: dag certificate does not check`)
+      parts.push(dagGoalToLean(id, item.dagGoal, item.dag, item.tampered ?? []))
+      theorems.push(id)
     } else if ('machine' in item) {
       // Laws with "there exists" go in as the kernel proved them (core/exists.ts): the machine with the ghosts their
       // witnesses are, each law with its witness terms in place or over its ghosts, each stated again as ∃ (readable).
@@ -2755,8 +3024,13 @@ function toLeanWith(items: LeanItem[], opts: ToLeanOptions): string {
   const finiteImport = items.some(item => 'aggregate' in item && item.aggregate.certificate.kind === 'finite-sum') ? 'import FiniteSumComposition\n' : ''
   const ghostImport = items.some(item => 'aggregate' in item && item.aggregate.certificate.kind === 'ghost-write') ? 'import Sums\nimport GhostWriteTransport\nimport GhostSourceViews\n' : ''
   const groupedImport = items.some(item => 'aggregate' in item && item.aggregate.certificate.kind === 'grouped-sum') ? 'import GroupedSums\n' : ''
-  return `${cacheImport}${externalImports}import History
-${finiteImport}${ghostImport}${groupedImport}${wordReads(items).length ? 'import WordFacts\nimport WordSMachine\n' : ''}${items.some(item => 'countedGoal' in item || 'countedMachine' in item) ? 'import QAlpha\n' : ''}${items.some(item => 'machine' in item && item.machine.sums && Object.keys(item.machine.sums).length) ? 'import Sums\n' : ''}${items.some(item => 'neverEnds' in item) ? 'import NonTerm\n' : ''}${items.some(item => 'kInduction' in item) ? 'import KInd\n' : ''}${cycTexts ? 'import BridgeRules\n' : ''}${items.some(item => 'cyclic' in item) ? (items.some(item => 'cyclic' in item && (item.bridge || item.recur || item.fold)) ? 'import Bridge\n' : 'import Cyclic\n') : ''}${items.some(item => 'cyclic' in item && item.data) ? 'import Data\n' : ''}import ${items.some(item => 'refinement' in item) ? 'Refine' : items.some(item => 'machine' in item && (item.ghosts?.length || item.laws.some(l => l.some?.length))) ? 'Ghost' : items.some(item => ('machine' in item && item.liveness?.length) || 'loop' in item) ? 'Live' : items.some(item => 'machine' in item) ? 'Sets' : 'Steps'}
+  const pureDag = items.length > 0 && items.every(item => 'dagGoal' in item)
+  const dagImport = items.some(item => 'dagGoal' in item) ? 'import DagCert\n' : ''
+  const coreImports = pureDag
+    ? 'import DagCert'
+    : `import History
+${finiteImport}${ghostImport}${groupedImport}${dagImport}${wordReads(items).length ? 'import WordFacts\nimport WordSMachine\n' : ''}${items.some(item => 'countedGoal' in item || 'countedMachine' in item) ? 'import QAlpha\n' : ''}${items.some(item => 'machine' in item && item.machine.sums && Object.keys(item.machine.sums).length) ? 'import Sums\n' : ''}${items.some(item => 'neverEnds' in item) ? 'import NonTerm\n' : ''}${items.some(item => 'kInduction' in item) ? 'import KInd\n' : ''}${cycTexts ? 'import BridgeRules\n' : ''}${items.some(item => 'cyclic' in item) ? (items.some(item => 'cyclic' in item && (item.bridge || item.recur || item.fold)) ? 'import Bridge\n' : 'import Cyclic\n') : ''}${items.some(item => 'cyclic' in item && item.data) ? 'import Data\n' : ''}import ${items.some(item => 'refinement' in item) ? 'Refine' : items.some(item => 'machine' in item && (item.ghosts?.length || item.laws.some(l => l.some?.length))) ? 'Ghost' : items.some(item => ('machine' in item && item.liveness?.length) || 'loop' in item) ? 'Live' : items.some(item => 'machine' in item) ? 'Sets' : 'Steps'}`
+  return `${cacheImport}${externalImports}${coreImports}
 open Kern Cert
 set_option maxRecDepth 100000
 set_option maxHeartbeats 0

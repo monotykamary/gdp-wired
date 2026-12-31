@@ -9,7 +9,7 @@
 import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
 
-const lib = 'Cert Kernel Progress StepLaw Steps Sets Live KInd NonTerm Rationals Cyclic Data'
+const lib = 'Cert Kernel DagCert Progress StepLaw Steps Sets Live KInd NonTerm Rationals Cyclic Data'
 const job = (name: string, produce: string[], files: string[]) => ({
   name: `ix-lean-${name}`, cwd: '.', cpu: 4.0, memory: 8192, timeout: 3600,
   cmd: [
@@ -22,7 +22,7 @@ const job = (name: string, produce: string[], files: string[]) => ({
     `cd lean-kernel; s=0; for f in ${files.join(' ')}; do cp $W/lean/$f.lean .; ( time lean $f.lean ) > $f.out 2>&1; e=$?; [ $e -eq 0 ] || s=1; echo "$f: lean exit $e, $(grep -c -e '^example' -e '^theorem' -e '^namespace' $f.lean) claims, $(wc -c < $f.lean) bytes"; grep -A6 'error' $f.out | head -30; tail -4 $f.out; done; echo lean-exit $s; exit $s`,
   ].join('\n'),
 })
-const none = '--nonterm 0 --kind 0 --rationals 0 --goals 0 --cyclic 0 --rings 0'
+const none = '--nonterm 0 --kind 0 --rationals 0 --goals 0 --dag 0 --cyclic 0 --rings 0'
 const only = (o: Record<string, number>) => none.replace(/--(\w+) 0/g, (m, k: string) => (k in o ? `--${k} ${o[k]}` : m))
 const write = (o: Record<string, number>) => [`bun interchange/lean.ts write $W/docs ${only(o)} || exit 1`]
 
@@ -38,11 +38,11 @@ const captured = (names: string[], per: number) => [
   'bun interchange/verify.ts $C --tamper --keep $K > /tmp/ixl-verify.log 2>&1; grep -E "^(kind|TOTAL|tampered|disagreements|capture)" /tmp/ixl-verify.log',
   `bun interchange/lean.ts pick $W/docs $C $K/tampered --per ${per} || exit 1`,
 ]
-const files = ['IxGoals', 'IxRat', 'IxNonTerm', 'IxCyclic', 'IxCyclicByValue', 'IxKind']
+const files = ['IxGoals', 'IxDag', 'IxRat', 'IxNonTerm', 'IxCyclic', 'IxCyclicByValue', 'IxKind']
 console.log(JSON.stringify([
   job('nonterm-rat-rings', write({nonterm: 40, rationals: 150, rings: 24}), ['IxNonTerm', 'IxRat', 'IxRings']),
   job('kind', write({kind: 24}), ['IxKind']),
-  job('goals-cyclic', write({goals: 40, cyclic: 40}), ['IxGoals', 'IxCyclic', 'IxCyclicByValue']),
+  job('goals-cyclic', write({goals: 40, dag: 12, cyclic: 40}), ['IxGoals', 'IxDag', 'IxCyclic', 'IxCyclicByValue']),
   job('suite-examples', captured(['readme', 'examples-finance', 'examples-access'], 30), files),
   job('suite-kernel', captured(['tamper-refusals', 'steplaw', 'conformance-1'], 40), files),
   job('suite-rat-nonterm-kind', captured(['rationals', 'nonterm', 'kinduction', 'cyclic'], 40), files),

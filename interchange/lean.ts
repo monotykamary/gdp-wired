@@ -2,8 +2,8 @@
 // certificate each, its tampered twins documents of their own), then read back in another process, checked by the
 // standalone checker (checkDocument) and written as Lean through lean-kernel's emitters, each claim computed to the
 // checker's answer, for Lean to compute again:
-//   bun interchange/lean.ts write <dir> [nonterm kind rationals goals cyclic rings counts, e.g. --nonterm 40]
-//   bun interchange/lean.ts emit <dir> <lean dir>        (IxNonTerm.lean, IxKind.lean, IxRat.lean, IxGoals.lean, IxCyclic.lean, IxRings.lean)
+//   bun interchange/lean.ts write <dir> [nonterm kind rationals goals dag cyclic rings counts, e.g. --nonterm 40]
+//   bun interchange/lean.ts emit <dir> <lean dir>        (IxNonTerm.lean, IxKind.lean, IxRat.lean, IxGoals.lean, IxDag.lean, IxCyclic.lean, IxRings.lean)
 //   bun interchange/lean.ts pick <dir> <capture dir> <tampered dir> [--per N]
 // pick: the suites' certificates to Lean the same way: from a capture (interchange/capture.ts) and the twins
 // interchange/verify.ts --keep tampered from it, up to N documents of each kind Lean has a check for here (spread over
@@ -18,6 +18,7 @@
 //   qgoals     Rationals.lean's Q.checkGoal (randomQCase's goals, growQ's trees, qtampered's twins)
 //   goals      Kernel.lean's checkGoal, each goal of a machine's laws (examples' rules, usual trees; twins tampered in the JSON),
 //              and each goal of a `goals` document (the suites' trees checked alone, from pick)
+//   dagGoals   DagCert.lean's checkDagGoal, each goal of a v1.2 `dagGoals` document (diamond, pebbling, and CDCL DAGs; twins tampered in the JSON)
 //   cyclic     Cyclic.lean's checkCyclic (the examples' rules' cyclic certificates; twins with a node changed in the JSON)
 //   termination Data.lean's termination_by under the measures the document holds (ringCase; the functions' Lean from
 //              the case, which the format doesn't carry), each obligation's cyclic proof the checker's
@@ -28,11 +29,11 @@ import {type Certificate, type Document, type Json, fromInterchange, toInterchan
 
 const [mode, dir, leanDir] = process.argv.slice(2)
 const num = (f: string, d: number) => { const i = process.argv.indexOf(`--${f}`); return i >= 0 ? Number(process.argv[i + 1]) : d }
-if (!dir || !['write', 'emit', 'pick'].includes(mode ?? '') || (mode !== 'write' && !leanDir) || (mode === 'pick' && !process.argv[5])) { console.error('usage: lean.ts write <dir> [--nonterm N --kind N --rationals N --goals N --cyclic N --rings N] | emit <dir> <lean dir> | pick <dir> <capture dir> <tampered dir> [--per N]'); process.exit(2) }
+if (!dir || !['write', 'emit', 'pick'].includes(mode ?? '') || (mode !== 'write' && !leanDir) || (mode === 'pick' && !process.argv[5])) { console.error('usage: lean.ts write <dir> [--nonterm N --kind N --rationals N --goals N --dag N --cyclic N --rings N] | emit <dir> <lean dir> | pick <dir> <capture dir> <tampered dir> [--per N]'); process.exit(2) }
 mkdirSync(dir, {recursive: true})
 
 if (mode === 'pick') {
-  const per = num('per', 40), kinds = ['goals', 'laws', 'qgoals', 'recur', 'cyclic', 'kInduction'], counts: Record<string, number> = {}
+  const per = num('per', 40), kinds = ['goals', 'dagGoals', 'laws', 'qgoals', 'recur', 'cyclic', 'kInduction'], counts: Record<string, number> = {}
   const ls = (d: string) => { try { return readdirSync(d).filter(f => f.endsWith('.json')).sort() } catch { return [] } }
   const twins = new Map<string, Document[]>()
   for (const f of ls(process.argv[5]!)) {
@@ -160,12 +161,83 @@ if (mode === 'write') {
       {what: 'taken', kernel: obligations.every(o => cyc.refuseCyclic(o.cyclic) === undefined), family: r.family, name: r.name, params: r.fns.map(f => f.fn.params.map(q => q.name)), lean: r.lean('\u0001F', '\u0001G')})
     count('termination')
   }
+  // dagGoals (v1.2): diamond, pebbling, and CDCL DAG certificates + tampered twins
+  const dagCount = num('dag', 8)
+  if (dagCount > 0) {
+    const {growCdclDag} = await import('../kernel/cdcl.ts')
+    const {clock} = await import('../kernel/prove.ts')
+    const {seeded} = await import('../core/machine.ts')
+    const V = (name: string): import('../core/machine.ts').E => ({op: 'var', name}), K = (value: number): import('../core/machine.ts').E => ({op: 'const', value})
+    const le = (a: import('../core/machine.ts').E, b: import('../core/machine.ts').E): import('../core/machine.ts').C => ({op: '<=', a, b})
+    const or = (...xs: import('../core/machine.ts').C[]): import('../core/machine.ts').C => ({op: 'or', xs})
+    const diamondG = (stages: number): import('../kernel/kernel.ts').Goal => {
+      const hyps: import('../core/machine.ts').C[] = [or(le(V('a0'), K(0)), le(V('b0'), K(0)))]
+      for (let s = 0; s < stages; s++) {
+        hyps.push(or(le(K(1), V(`a${s}`)), le(V(`a${s + 1}`), K(0)), le(V(`b${s + 1}`), K(0))))
+        hyps.push(or(le(K(1), V(`b${s}`)), le(V(`a${s + 1}`), K(0)), le(V(`b${s + 1}`), K(0))))
+      }
+      hyps.push(le(K(1), V(`a${stages}`)), le(K(1), V(`b${stages}`)))
+      return {name: `diamond-${stages}`, hyps}
+    }
+    const pebblingG = (stages: number): import('../kernel/kernel.ts').Goal => {
+      const hyps: import('../core/machine.ts').C[] = [or(le(V('la0'), K(0)), le(V('lb0'), K(0))), or(le(V('ra0'), K(0)), le(V('rb0'), K(0)))]
+      for (let s = 0; s < stages; s++) for (const p of [V(`la${s}`), V(`lb${s}`)]) for (const q0 of [V(`ra${s}`), V(`rb${s}`)]) {
+        hyps.push(or(le(K(1), p), le(K(1), q0), le(V(`la${s + 1}`), K(0)), le(V(`lb${s + 1}`), K(0))))
+        hyps.push(or(le(K(1), p), le(K(1), q0), le(V(`ra${s + 1}`), K(0)), le(V(`rb${s + 1}`), K(0))))
+      }
+      hyps.push(le(K(1), V(`la${stages}`)), le(K(1), V(`lb${stages}`)))
+      return {name: `pebbling-${stages}`, hyps}
+    }
+    const dagGoalsList: import('../kernel/kernel.ts').Goal[] = [diamondG(3), pebblingG(6), pebblingG(18)]
+    const rand = seeded(Number(process.env.FUZZ_SEED ?? 4242))
+    const rvars = ['x', 'y', 'z', 'w'] as const
+    const rterm = (d: number): import('../core/machine.ts').E => {
+      const r = rand(d <= 0 ? 2 : 7)
+      if (r === 0) return V(rvars[rand(4)]!)
+      if (r === 1) return K(rand(4))
+      if (r === 2) return {op: 'add', a: rterm(d - 1), b: rterm(d - 1)}
+      if (r === 3) return {op: 'sub', a: rterm(d - 1), b: rterm(d - 1)}
+      if (r === 4) return {op: 'min', a: rterm(d - 1), b: rterm(d - 1)}
+      if (r === 5) return {op: 'max', a: rterm(d - 1), b: rterm(d - 1)}
+      return {op: 'get', map: 'M', key: rterm(d - 1)}
+    }
+    const rcmp = (d: number): import('../core/machine.ts').C => {
+      const r = rand(6)
+      if (r === 3) return {op: 'not', x: rcmp(d)}
+      if (r >= 4 && d > 0) return {op: rand(2) ? 'and' : 'or', xs: [rcmp(d - 1), rcmp(d - 1)]}
+      return {op: (['<', '<=', '='] as const)[rand(3)]!, a: rterm(d), b: rterm(d)}
+    }
+    for (let i = 0; i < dagCount * 8 && dagGoalsList.length < dagCount; i++) {
+      dagGoalsList.push({name: `dag-rand-${i}`, hyps: Array.from({length: 4 + rand(3)}, () => rcmp(rand(2)))})
+    }
+    const dagTampers: [string, (x: Record<string, Json>) => boolean][] = [
+      ['a leaf\'s last step dropped', x => (x.kind === 'leaf' && Array.isArray(x.leaf) && x.leaf.length >= 2 ? (x.leaf.pop(), true) : false)],
+      ['a combination\'s multiplier raised', x => { const s = x.kind === 'leaf' && Array.isArray(x.leaf) ? x.leaf.find(y => Array.isArray(y) && y[0] === 'combine') as number[] | undefined : undefined; return s ? ((s[3] = s[3]! + 1), true) : false }],
+      ['a dag pivot\'s constant moved', x => (x.kind === 'res' && Array.isArray(x.pivot) ? ((x.pivot[0] = ((x.pivot[0] as number | null) ?? 0) + 1), true) : false)],
+      ['a dag resolution\'s parents swapped', x => (x.kind === 'res' && typeof x.yes === 'number' && typeof x.no === 'number' ? (([x.yes, x.no] = [x.no, x.yes]), true) : false)],
+    ]
+    let written = 0
+    for (const g of dagGoalsList) {
+      if (written >= dagCount) break
+      const res = growCdclDag(g, new Map(), {nodes: 0, until: clock() + 30_000}, {dagCert: 'always'})
+      if (!('dagCert' in res)) continue
+      const doc = toInterchange({kind: 'dagGoals', goals: [{goal: g, dag: res.dagCert}]}, {what: 'proven'})
+      const of = `dag-${String(written).padStart(3, '0')}.json`
+      doc.meta = {what: 'proven', kernel: kernelOn(doc)}
+      writeFileSync(join(dir, of), JSON.stringify(doc)); count('dagGoals proven')
+      dagTampers.forEach(([what, f], j) => {
+        const twin = tamperJson(doc, f)
+        if (twin) { twin.meta = {what, of, kernel: kernelOn(twin)}; writeFileSync(join(dir, `dag-${String(written).padStart(3, '0')}-t${j}.json`), JSON.stringify(twin)); count('dagGoals twin') }
+      })
+      written++
+    }
+  }
   console.log(JSON.stringify(counts))
   process.exit(0)
 }
 
 // --- emit: each document read back, checked, and written as Lean --------------------------------------------------------
-const emitter = await import('../lean-kernel/emit.ts'), qlean = await import('../lean-kernel/qlean.ts'), kernel = await import('../kernel/kernel.ts')
+const emitter = await import('../lean-kernel/emit.ts'), qlean = await import('../lean-kernel/qlean.ts'), kernel = await import('../kernel/kernel.ts'), dagKernel = await import('../kernel/dag-cert.ts')
 mkdirSync(leanDir!, {recursive: true})
 const files = readdirSync(dir).filter(f => f.endsWith('.json')).sort()
 const docs = new Map(files.map(f => [f, JSON.parse(readFileSync(join(dir, f), 'utf8')) as Document]))
@@ -204,7 +276,7 @@ function byValue(p: import('../kernel/cyclic.ts').Cyclic, q: import('../kernel/c
   })
 }
 const counted = (kind: string, ok: boolean) => { const row = t(kind); row.examples++; if (ok) row.accepted++; else row.refused++ }
-const out: Record<string, string[]> = {nonterm: [], kind: [], rat: [], goals: [], cyclic: [], byValue: [], rings: []}
+const out: Record<string, string[]> = {nonterm: [], kind: [], rat: [], goals: [], dag: [], cyclic: [], byValue: [], rings: []}
 
 for (const [f, d] of docs) {
   const m = metaOf(d)
@@ -274,6 +346,23 @@ for (const [f, d] of docs) {
         if (all !== ok) throw new Error(`${f}: the goals' answers (${all}) aren't the checker's (${ok})`)
         break
       }
+      case 'dagGoals': {
+        const c = fromInterchange(d) as Extract<Certificate, {kind: 'dagGoals'}>, ok = answer(f)
+        let all = true
+        for (const [gi, {goal: g, dag}] of c.goals.entries()) {
+          let per: boolean
+          try { per = dagKernel.checkDagGoal(g, dag) } catch { per = false }
+          all &&= per
+          try {
+            const x = emitter.encodeDagCert({name: g.name, goal: g, dag})
+            const id = `ix_${f.replace(/\W/g, '_')}_${gi}`
+            out.dag!.push(`-- ${f}: ${g.name}${m.what ? ` (${m.what})` : ''}\ndef ${id}_goal : Goal := ⟨${x.tab},\n  ${x.hyps}⟩\ndef ${id}_dag : DagCert := ${x.dag}\nexample : checkDagGoal ${id}_goal ${id}_dag = ${per} := by decide +kernel`)
+            counted('dagGoals', per)
+          } catch (e) { t('dagGoals').notWritten++; if (per) throw e }
+        }
+        if (all !== ok) throw new Error(`${f}: the dagGoals' answers (${all}) aren't the checker's (${ok})`)
+        break
+      }
       case 'cyclic': {
         if (m.of) break
         const c = fromInterchange(d) as Extract<Certificate, {kind: 'cyclic'}>, ok = answer(f)
@@ -322,7 +411,7 @@ for (const [f, d] of docs) {
 }
 const files2: [string, string, string][] = [
   ['IxNonTerm.lean', 'import NonTerm\nopen Kern Cert', 'nonterm'], ['IxKind.lean', 'import KInd\nopen Kern Cert', 'kind'], ['IxRat.lean', 'import Rationals\nopen Cert Kern', 'rat'],
-  ['IxGoals.lean', 'import Kernel\nopen Kern Cert', 'goals'], ['IxCyclic.lean', 'import Cyclic\nopen Kern Cert', 'cyclic'], ['IxCyclicByValue.lean', 'import Cyclic\nopen Kern Cert', 'byValue'], ['IxRings.lean', 'import Data\nopen Kern\nset_option linter.unusedSimpArgs false', 'rings'],
+  ['IxGoals.lean', 'import Kernel\nopen Kern Cert', 'goals'], ['IxDag.lean', 'import DagCert\nopen Kern Cert\nset_option maxRecDepth 100000\nset_option maxHeartbeats 0', 'dag'], ['IxCyclic.lean', 'import Cyclic\nopen Kern Cert', 'cyclic'], ['IxCyclicByValue.lean', 'import Cyclic\nopen Kern Cert', 'byValue'], ['IxRings.lean', 'import Data\nopen Kern\nset_option linter.unusedSimpArgs false', 'rings'],
 ]
 for (const [file, head, key] of files2) writeFileSync(join(leanDir!, file), `${head}\n\n/-! Interchange documents read back, checked by gdp-wired-check and computed again by Lean: each example holds exactly\nwhen Lean's check gives the checker's answer. -/\n\n${out[key]!.join('\n\n')}\n`)
 console.log(JSON.stringify(tally))

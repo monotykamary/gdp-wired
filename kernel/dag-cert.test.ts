@@ -19,6 +19,9 @@ import {
 } from './dag-cert.ts'
 import {cdclStats, emitDagCert, growCdcl, growCdclDag} from './cdcl.ts'
 import {clock, grow} from './prove.ts'
+import {toInterchange, fromInterchange} from '../interchange/format.ts'
+import {checkDocument} from '../interchange/check.ts'
+import {dagGoalToLean, encodeDagCert, toLean} from '../lean-kernel/emit.ts'
 
 const V = (name: string): E => ({op: 'var', name})
 const K = (value: number): E => ({op: 'const', value})
@@ -426,4 +429,43 @@ test('CDCL DagCert supports non-empty root paths and matches growCdcl on random 
   expect(cdclStats.dagProven).toBeGreaterThan(beforeDagProven)
   // Verify emitDagCert refuses out-of-range top index cleanly
   expect(emitDagCert(gRoot, {nodes: [], top: 0}, root)).toBeUndefined()
+}, 60_000)
+
+test('Lean emission (encodeDagCert / dagGoalToLean / toLean) and interchange v1.2 parity', () => {
+  const g = diamondGoal(3)
+  const out = growCdclDag(g, new Map(), {nodes: 0, until: clock() + 10_000}, {dagCert: 'always'})
+  expect('dagCert' in out).toBe(true)
+  if (!('dagCert' in out)) return
+
+  // Interchange v1.2 round-trip + checkDocument
+  const doc = toInterchange({kind: 'dagGoals', goals: [{goal: g, dag: out.dagCert}]})
+  expect(doc.version).toBe('1.2')
+  expect(doc.kind).toBe('dagGoals')
+  expect(fromInterchange(JSON.parse(JSON.stringify(doc)))).toEqual({kind: 'dagGoals', goals: [{goal: g, dag: out.dagCert}]})
+  expect(checkDocument(JSON.parse(JSON.stringify(doc))).accepted).toBe(true)
+
+  // Lean emission via encodeDagCert + dagGoalToLean + toLean
+  const enc = encodeDagCert({name: 'diamond3', goal: g, dag: out.dagCert})
+  expect(enc.dag).toContain('.leafAt')
+  expect(enc.dag).toContain('.res')
+
+  const tampered = structuredClone(out.dagCert)
+  const lastRes = tampered.nodes.findLastIndex(n => n.kind === 'res')
+  const r = tampered.nodes[lastRes] as Extract<DagCertNode, {kind: 'res'}>
+  tampered.nodes[lastRes] = {...r, yes: r.no, no: r.yes}
+  expect(checkDagGoal(g, tampered)).toBe(false)
+
+  const single = dagGoalToLean('diamond3', g, out.dagCert, [{what: 'swapped parents', dag: tampered}])
+  expect(single).toContain('theorem diamond3')
+  expect(single).toContain('dag_sound diamond3_goal diamond3_dag')
+  expect(single).toContain('checkDagGoal diamond3_goal diamond3_tampered0 = false')
+
+  const leanFile = toLean([{id: 'diamond3', dagGoal: g, dag: out.dagCert, tampered: [{what: 'swapped parents', dag: tampered}]}], {native: false})
+  expect(leanFile).toContain('import DagCert')
+  expect(leanFile).toContain('dag_sound diamond3_goal diamond3_dag (by decide +kernel)')
+  expect(leanFile).toContain('#print axioms diamond3')
+  expect(leanFile).toContain('example : checkDagGoal diamond3_goal diamond3_tampered0 = false := by decide +kernel')
+
+  // toLean MUST refuse an invalid DagCert as the main theorem
+  expect(() => toLean([{id: 'bad_dag', dagGoal: g, dag: tampered}], {native: false})).toThrow(/dag certificate does not check/)
 }, 60_000)

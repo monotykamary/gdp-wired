@@ -11,16 +11,24 @@
 // With --rationals, the rational cases (core/conformance.ts's randomQCase): values, proven goals' trees, their tampered
 // twins and models, each with kernel.ts's answer, for Rationals.lean to compute:
 //   bun conformance.ts --rationals [cases] > RatConformance.lean && lean RatConformance.lean
+// With --dag, the DAG / lemma-indexed refutation certificates (diamond, pebbling, column/cell/nonlinear, random CDCL,
+// plus tampered twins), each as `dag_sound` / `checkDagGoal ... = b := by decide +kernel`, for DagCert.lean to compute:
+//   bun conformance.ts --dag [cases] > DagConformance.lean && lean DagConformance.lean
 import {CELLS, INIT, VARS, fairAnswer, fairCases, sumAnswer, sumCases, qgoals, qreference, qtampered, randomCase, randomQCase, recurCases, recurCasesCases, reference, reseed, ringCase, kindAnswer, kindCases} from '../core/conformance.ts'
+import type {C, E} from '../core/machine.ts'
+import {seeded} from '../core/machine.ts'
 import type {Measure, Termination} from '../core/data.ts'
 import {kInductionStart, kInductionSteps, livenessParts, sumMachine} from '../kernel/kernel.ts'
-import type {Loop, QGoal, Recur} from '../kernel/kernel.ts'
+import type {Goal, Loop, QGoal, Recur} from '../kernel/kernel.ts'
 import {canon, checkQTree, checkRecur} from '../kernel/kernel.ts'
+import {type DagCert, type DagCertNode, checkDagGoal, treeToDagCert} from '../kernel/dag-cert.ts'
+import {growCdclDag} from '../kernel/cdcl.ts'
+import {clock, grow} from '../kernel/prove.ts'
 import {growQ} from '../kernel/qprove.ts'
 import {type Rat, q} from '../core/q.ts'
 import {type Lin, k} from '../core/solver.ts'
 import {type LeafTamper, qCondLean, qTermLean, qTreeLean, ratLean} from './qlean.ts'
-import {cmachineToLean, countedToLean, encodeCounted, toLean, recurCasesLean, recurLean, seedStepProof, smachineToLean} from './emit.ts'
+import {cmachineToLean, countedToLean, dagGoalToLean, encodeCounted, encodeDagCert, toLean, recurCasesLean, recurLean, seedStepProof, smachineToLean} from './emit.ts'
 import {lemmaCutFixture} from './lemma-cases.ts'
 import {checkCounted, checkCountedLaws, lemmaPath, type LemmaCut} from '../kernel/kernel.ts'
 import {countedProof, toyCounted} from './count-examples.ts'
@@ -80,6 +88,140 @@ if (process.argv.includes('--lemma-cuts')) {
 }
 
 reseed(Number(process.env.FUZZ_SEED ?? 4242))
+if (process.argv.includes('--dag')) {
+  const count0 = Number(process.argv.filter(a => !a.startsWith('--'))[2] ?? 12)
+  const V = (name: string): E => ({op: 'var', name}), K = (value: number): E => ({op: 'const', value})
+  const le = (a: E, b: E): C => ({op: '<=', a, b}), or = (...xs: C[]): C => ({op: 'or', xs})
+  const diamond = (stages: number): Goal => {
+    const hyps: C[] = [or(le(V('a0'), K(0)), le(V('b0'), K(0)))]
+    for (let i = 0; i < stages; i++) {
+      hyps.push(or(le(K(1), V(`a${i}`)), le(V(`a${i + 1}`), K(0)), le(V(`b${i + 1}`), K(0))))
+      hyps.push(or(le(K(1), V(`b${i}`)), le(V(`a${i + 1}`), K(0)), le(V(`b${i + 1}`), K(0))))
+    }
+    hyps.push(le(K(1), V(`a${stages}`)), le(K(1), V(`b${stages}`)))
+    return {name: `diamond_${stages}`, hyps}
+  }
+  const pebbling = (stages: number): Goal => {
+    const hyps: C[] = [or(le(V('la0'), K(0)), le(V('lb0'), K(0))), or(le(V('ra0'), K(0)), le(V('rb0'), K(0)))]
+    for (let i = 0; i < stages; i++) {
+      for (const p of [V(`la${i}`), V(`lb${i}`)]) for (const q0 of [V(`ra${i}`), V(`rb${i}`)]) {
+        hyps.push(or(le(K(1), p), le(K(1), q0), le(V(`la${i + 1}`), K(0)), le(V(`lb${i + 1}`), K(0))))
+        hyps.push(or(le(K(1), p), le(K(1), q0), le(V(`ra${i + 1}`), K(0)), le(V(`rb${i + 1}`), K(0))))
+      }
+    }
+    hyps.push(le(K(1), V(`la${stages}`)), le(K(1), V(`lb${stages}`)))
+    return {name: `pebbling_${stages}`, hyps}
+  }
+  const dagTampers = (dag: DagCert): {what: string, dag: DagCert}[] => {
+    const out: {what: string, dag: DagCert}[] = []
+    const lastResIdx = dag.nodes.findLastIndex(n => n.kind === 'res')
+    if (lastResIdx >= 0) {
+      const r = dag.nodes[lastResIdx] as Extract<DagCertNode, {kind: 'res'}>
+      const oob = structuredClone(dag); oob.nodes[lastResIdx] = {...r, yes: dag.nodes.length + 5}; out.push({what: 'out-of-bounds parent', dag: oob})
+      const cyc = structuredClone(dag); cyc.nodes[lastResIdx] = {...r, yes: lastResIdx}; out.push({what: 'self-reference cycle', dag: cyc})
+      const swap = structuredClone(dag); swap.nodes[lastResIdx] = {...r, yes: r.no, no: r.yes}; out.push({what: 'swapped yes/no parents', dag: swap})
+      const constPiv = structuredClone(dag); constPiv.nodes[lastResIdx] = {...r, pivot: {1: 0}}; out.push({what: 'constant pivot', dag: constPiv})
+      const shiftPiv = structuredClone(dag); shiftPiv.nodes[lastResIdx] = {...r, pivot: {...r.pivot, 1: (r.pivot['1'] ?? 0) + 1}}; out.push({what: 'shifted pivot constant', dag: shiftPiv})
+    }
+    const leaf2Idx = dag.nodes.findIndex(n => n.kind === 'leaf' && n.leaf.length >= 2)
+    if (leaf2Idx >= 0) {
+      const d = structuredClone(dag)
+      ;(d.nodes[leaf2Idx] as Extract<DagCertNode, {kind: 'leaf'}>).leaf.pop()
+      out.push({what: 'leaf last step dropped', dag: d})
+    }
+    if (dag.nodes.length > 1) out.push({what: 'truncated before empty clause', dag: {nodes: dag.nodes.slice(0, -1)}})
+    out.push({what: 'empty node list', dag: {nodes: []}})
+    return out
+  }
+  const cases: {id: string, goal: Goal, dag: DagCert}[] = []
+  for (const g of [diamond(3), pebbling(6), pebbling(18)]) {
+    const res = growCdclDag(g, new Map(), {nodes: 0, until: clock() + 30_000}, {dagCert: 'always'})
+    if (!('dagCert' in res) || !checkDagGoal(g, res.dagCert)) throw new Error(`${g.name}: failed to prove with DagCert`)
+    cases.push({id: g.name, goal: g, dag: res.dagCert})
+  }
+  // Choice / cell / nonlinear cases via treeToDagCert
+  const P = (a: E, b: E): E => ({op: 'prod', a, b}), S = (a: E, b: E): E => ({op: 'add', a, b})
+  const extraGoals: Goal[] = [
+    {name: 'dag_min_choice', hyps: [le({op: 'min', a: V('x'), b: V('y')}, V('z')), {op: 'not', x: le({op: 'min', a: V('x'), b: V('y')}, S(V('z'), K(1)))}]},
+    {name: 'dag_cell_eq', hyps: [{op: '=', a: V('i'), b: V('j')}, {op: 'not', x: le({op: 'get', map: 'M', key: V('i')}, {op: 'get', map: 'M', key: V('j')})}]},
+    {name: 'dag_cubes', hyps: [le(P(P(V('a'), V('a')), V('a')), P(P(V('b'), V('b')), V('b'))), {op: 'not', x: le(V('a'), V('b'))}]},
+  ]
+  for (const g of extraGoals) {
+    const r = grow(g)
+    if (!('tree' in r)) throw new Error(`${g.name}: stuck`)
+    const dag = treeToDagCert(r.tree)
+    if (!checkDagGoal(g, dag)) throw new Error(`${g.name}: treeToDagCert failed`)
+    cases.push({id: g.name, goal: g, dag})
+  }
+  // Random CDCL DagCert cases
+  const rand = seeded(Number(process.env.FUZZ_SEED ?? 4242))
+  const rvars = ['x', 'y', 'z', 'w'] as const
+  const rterm = (d: number): E => {
+    const r = rand(d <= 0 ? 2 : 7)
+    if (r === 0) return V(rvars[rand(4)]!)
+    if (r === 1) return K(rand(4))
+    if (r === 2) return {op: 'add', a: rterm(d - 1), b: rterm(d - 1)}
+    if (r === 3) return {op: 'sub', a: rterm(d - 1), b: rterm(d - 1)}
+    if (r === 4) return {op: 'min', a: rterm(d - 1), b: rterm(d - 1)}
+    if (r === 5) return {op: 'max', a: rterm(d - 1), b: rterm(d - 1)}
+    return {op: 'get', map: 'M', key: rterm(d - 1)}
+  }
+  const rcmp = (d: number): C => {
+    const r = rand(6)
+    if (r === 3) return {op: 'not', x: rcmp(d)}
+    if (r >= 4 && d > 0) return {op: rand(2) ? 'and' : 'or', xs: [rcmp(d - 1), rcmp(d - 1)]}
+    return {op: (['<', '<=', '='] as const)[rand(3)]!, a: rterm(d), b: rterm(d)}
+  }
+  let added = 0
+  for (let i = 0; i < count0 * 8 && added < count0; i++) {
+    const g: Goal = {name: `dag_rand_${added}`, hyps: Array.from({length: 4 + rand(3)}, () => rcmp(rand(2)))}
+    const res = growCdclDag(g, new Map(), {nodes: 0, until: clock() + 3_000}, {dagCert: 'always'})
+    if ('dagCert' in res && checkDagGoal(g, res.dagCert)) {
+      cases.push({id: g.name, goal: g, dag: res.dagCert})
+      added++
+    }
+  }
+  const out: string[] = [], theorems: string[] = [], tally: Record<string, number> = {}
+  for (const c of cases) {
+    const tampers = dagTampers(c.dag).filter(t => !checkDagGoal(c.goal, t.dag))
+    tally['proven: true'] = (tally['proven: true'] ?? 0) + 1
+    for (const t of tampers) tally[`${t.what}: false`] = (tally[`${t.what}: false`] ?? 0) + 1
+    out.push(dagGoalToLean(c.id, c.goal, c.dag, tampers))
+    theorems.push(c.id)
+  }
+  // Tautological resolvent on a satisfiable goal MUST compute to false.
+  const satGoal: Goal = {name: 'dag_taut_sat', hyps: [le(V('x'), K(5))]}
+  const tautDag: DagCert = {
+    nodes: [
+      {kind: 'leaf', lits: [{lin: {x: 1}, holds: true}, {lin: {y: 1}, holds: true}, {lin: {y: 1}, holds: false}], leaf: [{kind: 'input', index: 1}, {kind: 'input', index: 2}, {kind: 'combine', a: 0, b: 1, ma: 1, mb: 1}]},
+      {kind: 'leaf', lits: [{lin: {x: 1}, holds: false}, {lin: {y: 1}, holds: false}, {lin: {y: 1}, holds: true}], leaf: [{kind: 'input', index: 1}, {kind: 'input', index: 2}, {kind: 'combine', a: 0, b: 1, ma: 1, mb: 1}]},
+      {kind: 'res', yes: 0, no: 1, pivot: {x: 1}},
+    ],
+  }
+  if (checkDagGoal(satGoal, tautDag)) throw new Error('tautology wrongly accepted')
+  const tautEnc = encodeDagCert({name: 'dag_taut_sat', goal: satGoal, dag: tautDag})
+  out.push(`-- TAMPERED: tautological resolvent on satisfiable goal\ndef dag_taut_sat_goal : Goal := ⟨${tautEnc.tab},\n  ${tautEnc.hyps}⟩\ndef dag_taut_sat_dag : DagCert := ${tautEnc.dag}\nexample : checkDagGoal dag_taut_sat_goal dag_taut_sat_dag = false := by decide +kernel`)
+  tally['tautological resolvent: false'] = 1
+  // Constant literal smuggled into leaf lits MUST compute to false.
+  const constLitGoal: Goal = {name: 'dag_const_lit', hyps: [le(V('x'), K(0)), le(K(1), V('x'))]}
+  const constLitDag: DagCert = {nodes: [{kind: 'leaf', lits: [{lin: {1: 1}, holds: true}], leaf: [{kind: 'input', index: 0}]}]}
+  if (checkDagGoal(constLitGoal, constLitDag)) throw new Error('constant literal wrongly accepted')
+  const constEnc = encodeDagCert({name: 'dag_const_lit', goal: constLitGoal, dag: constLitDag})
+  out.push(`-- TAMPERED: constant literal smuggled into leaf lits\ndef dag_const_lit_goal : Goal := ⟨${constEnc.tab},\n  ${constEnc.hyps}⟩\ndef dag_const_lit_dag : DagCert := ${constEnc.dag}\nexample : checkDagGoal dag_const_lit_goal dag_const_lit_dag = false := by decide +kernel`)
+  tally['constant literal: false'] = 1
+  console.log(`import DagCert
+open Kern Cert
+set_option maxRecDepth 100000
+set_option maxHeartbeats 0
+
+/-! ${cases.length} DagCert conformance cases (${Object.entries(tally).map(([w, n]) => `${w} ${n}`).join('; ')}):
+each theorem uses DagCert.lean's dag_sound via decide +kernel, and every tampered twin computes to false. -/
+
+${out.join('\n\n')}
+
+${theorems.map(t => `#print axioms ${t}`).join('\n')}`)
+  process.exit(0)
+}
 const nonterm = process.argv.includes('--nonterm'), rationals = process.argv.includes('--rationals'), kind = process.argv.includes('--kind')
 // With --sums, the sums certificates (core/conformance.ts's sumCases: found, and their tampered twins), each twin as
 // `checkSums twin covers && checkSMachine twin.plain proof = b`, b kernel.ts's answer; with --fair, the strong fairness
