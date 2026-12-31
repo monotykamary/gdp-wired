@@ -56,6 +56,7 @@ import {eprMeter, withEprCap} from '../kernel/epr.ts'
 import {type EverystateHook, falsifyMachineWithEverystate, sampleStatesWithEverystate} from './tla.ts'
 import {type CubeLiteralSpec, analyzeMachineSymmetry, canonicalStateKey, canonicalizeCube} from './symmetry-canon.ts'
 import {enumerateFactoredCubes, planFactoredSubViews} from './treewidth-views.ts'
+import {classifyInferCandidate, getActiveProofReflexTable, scoreCandidateFeatures, scoreCubeCandidate} from './proof-reflex.ts'
 
 type AnyRule = Parameters<typeof proveRule>[0]
 type Env = Record<string, number>
@@ -91,6 +92,8 @@ export type InferOptions = {
   everystate?: EverystateHook // optional untrusted everystate checker for replay-verified falsification and deep/symmetry-reduced state sampling
   refuteLaws?: Law[] // caller laws checked during small-instance BFS for replay-verified early refutation
   refute?: (cand: {law: Law, params: Record<string, number>, state: State, before?: State, trace: Request[]}) => Verdict | undefined
+  /** Optional untrusted observer receiving surviving helper laws vs. wasted candidate laws after a proven inference. */
+  reflexObserver?: (ev: {surviving: Law[], wasted: Law[]}) => void
 }
 // What was found: each law as a Law (pass it with the rule's laws), how it reads, and for a rule, the builder call
 // that states it (`r.law(...)`), to paste.
@@ -1518,11 +1521,43 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
   }
 
   // --- Houdini on the runs' neighbors ----------------------------------------------------------------------------------
+  const reflexTable = getActiveProofReflexTable()
+  const reflexCandOn = reflexTable.enabled && reflexTable.candidateScale > 0 && reflexTable.candidateCap > 0
+  const reflexBonusMemo = new WeakMap<Form, number>()
+  const reflexBonus = (f: Form): number => {
+    if (!reflexCandOn) return 0
+    const hit = reflexBonusMemo.get(f)
+    if (hit !== undefined) return hit
+    const guardIsKeyNot = !!(f.guard && 'keyNot' in f.guard)
+    const guardIsWritten = !!(f.guard && !('keyNot' in f.guard) && f.guard.hi === Infinity && f.guard.value === 1)
+    const feat = classifyInferCandidate({
+      coef: f.coef,
+      d: f.d,
+      cells: f.cells,
+      ...(f.view !== undefined ? {viewArity: views[f.view]?.vars.length} : {}),
+      hasGuard: !!f.guard,
+      guardIsKeyNot,
+      guardIsWritten,
+      hasWhen: !!f.when,
+      hasAlso: !!f.also?.length,
+      hasNever: !!f.never?.length,
+      hasNevers: !!f.nevers?.length,
+      hasUnreachable: !!f.unreachable,
+      ...(f.cube ? {cubeLen: f.cube.length} : {}),
+      ...(f.mod ? {modDivisor: f.mod.k} : {}),
+      ...(f.cong ? {congMod: f.cong.mod} : {}),
+      isParamAt: idx => atoms[idx]?.param === true,
+      isCellAt: idx => atoms[idx]?.cell === true,
+    })
+    const score = scoreCandidateFeatures(feat, reflexTable)
+    reflexBonusMemo.set(f, score)
+    return score
+  }
   // (a map keyed by tuples is read at its tuples only: a form about every key reads it at one key, which no law can)
   const tupleMaps = new Set(Object.entries(m.relations ?? {}).filter(([, srt]) => srt.length > 1).map(([mp]) => mp))
   walk([m.step, m.assume ?? null, ...laws.map(l => l.holds)], o => { if (o.op === 'get' && (o.key as E | undefined)?.op === 'tup') tupleMaps.add(String(o.map)) })
   const plainKeyed = (f: Form) => f.view !== undefined || !atomsIn(f).some(i => atoms[i]!.cell && tupleMaps.has(atoms[i]!.parts[0]![0]))
-  let alive = forms.filter(plainKeyed).sort((p, q) => p.size - q.size).slice(0, maxCandidates)
+  let alive = forms.filter(plainKeyed).sort((p, q) => (p.size - reflexBonus(p)) - (q.size - reflexBonus(q))).slice(0, maxCandidates)
   aliveCount = () => alive.length
   const ctis: Point[] = []
   // (a law about keys is evaluated at every tuple of the state's keys, as watch does: counted as that many evaluations)
@@ -1603,7 +1638,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
     let pickF: Form | undefined, score = -Infinity
     for (const f of pool) {
       if (chosen.includes(f) || !!(f.cong || f.mod) !== congs || !falseAt(f, p)) continue
-      const s = ctis.reduce((k, c) => k + (falseAt(f, c) ? 1 : 0), 0) * 1000 - f.size
+      const s = ctis.reduce((k, c) => k + (falseAt(f, c) ? 1 : 0), 0) * 1000 - f.size + reflexBonus(f)
       if (s > score) (pickF = f, score = s)
     }
     return pickF
@@ -3531,10 +3566,11 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
       const seenCtis: Pre[] = []
       // (every cube ranked in the top eight at some counterexample: the pool a fixpoint's Houdini runs over)
       const pool = new Set<Form>()
+      const cubeReflex = (g: Form) => reflexCandOn ? scoreCubeCandidate(g.cube!.length, width2(g), mapsOfCube(g).length > 0, near(g) === 0, reflexTable) : 0
       const blockers = (pre: Pre): Form[] => {
         const pt = ptOf(pre), pts = (seenCtis.push(pre), seenCtis.slice(-16).map(ptOf)), bs: Form[] = []
         const scored = made.filter(g => !dead.has(textOf(g)) && !pending.has(g)).map(g => ({g, f: !holdsAt(g, pt) ? 2 : mayFail(g, pt) ? 1 : 0})).filter(q => q.f).map(({g, f}) => ({g, k: f * 1024 + pts.filter(p2 => !holdsAt(g, p2)).length}))
-        const ranked = scored.sort((a, b) => b.k - a.k || a.g.cube!.length - b.g.cube!.length || width2(b.g) - width2(a.g))
+        const ranked = scored.sort((a, b) => b.k - a.k || a.g.cube!.length - b.g.cube!.length || width2(b.g) - width2(a.g) || cubeReflex(b.g) - cubeReflex(a.g))
         for (const {g} of ranked.slice(0, 8)) pool.add(g)
         for (const {g} of ranked) { if (bs.length >= 4) break; if (!bs.some(h => textOf(h) === textOf(g)) && !atStart(g)) bs.push(g) }
         return bs.length ? bs : withFnsOf(pre.w, () => diagrams(pre)).filter(g => !dead.has(textOf(g)) && !atStart(g))
@@ -3546,8 +3582,8 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         if (room <= 0 || !pres.length && !subs.length) return []
         const have = new Set([...kept.map(textOf), ...dead, ...[...pending].map(textOf)]), pts = pres.map(ptOf), sts = subs.slice(-32).map(ptOf)
         const scored = made.filter(g => !have.has(textOf(g)) && !names.has(textOf(g))).map(g => ({g, k: pts.filter(pt => !holdsAt(g, pt)).length * 4096 + pts.filter(pt => mayFail(g, pt)).length * 64 + sts.filter(pt => !holdsAt(g, pt)).length})).filter(q => q.k > 0)
-        // (ties: the fewer literals, then the fewer keys, the more particular law)
-        scored.sort((a, b) => b.k - a.k || a.g.cube!.length - b.g.cube!.length || width2(a.g) - width2(b.g))
+        // (ties: the fewer literals, then reflex priority, then the fewer keys, the more particular law)
+        scored.sort((a, b) => b.k - a.k || a.g.cube!.length - b.g.cube!.length || width2(a.g) - width2(b.g) || cubeReflex(b.g) - cubeReflex(a.g))
         const out3: Form[] = []
         for (const {g} of scored) { if (out3.length >= room || stop()) break; if (!implied(g) && !atStart(g)) out3.push(g) }
         return out3
@@ -3935,7 +3971,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
       // counterexample the whole set allows is one to learn from.
       const todoForm = callers.has(todo) ? undefined : byText.get(todo)!
       const inCone = new Set(order)
-      const rank = (f: Form) => (inCone.has(textOf(f)) ? 0 : stood.has(textOf(f)) ? 1 : 2) * 1000 + f.coef.length * 10 + (f.never || f.nevers || f.also ? 1 : 0)
+      const rank = (f: Form) => (inCone.has(textOf(f)) ? 0 : stood.has(textOf(f)) ? 1 : 2) * 1000 + f.coef.length * 10 + (f.never || f.nevers || f.also ? 1 : 0) - Math.round(reflexBonus(f) / 10)
       const whole = set.filter(f => f !== todoForm)
       let ctx: Form[] = [], witness: Record<string, number> | undefined, lastStuck = '', qms = 0, settled = false
       // (before the whole set, the forms proven so far beside the context: a proof there is a proof with the whole set,
@@ -3996,7 +4032,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         if (alone && cube()) continue
         // (the control refined first, where a level leaves the state out: the samples then say what holds there)
         if (!outside && refine(pre)) { opts.progress?.('join', {round: rounds, refined: spaces.map(sp => sp.control()).join('; ')}); continue }
-        const pick = (fs: Form[]) => { let bestF: Form | undefined, score = -Infinity; for (const f of fs) { if (f.cells || f.cong || extras.includes(f) || blocked.has(textOf(f)) || holdsAt(f, pre) || !reached.every(p2 => holdsAt(f, p2))) continue; const sc = negs.reduce((k2, c) => k2 + (holdsAt(f, c) ? 0 : 1), 0) * 1000 - f.size; if (sc > score) (bestF = f, score = sc) } return bestF }
+        const pick = (fs: Form[]) => { let bestF: Form | undefined, score = -Infinity; for (const f of fs) { if (f.cells || f.cong || extras.includes(f) || blocked.has(textOf(f)) || holdsAt(f, pre) || !reached.every(p2 => holdsAt(f, p2))) continue; const sc = negs.reduce((k2, c) => k2 + (holdsAt(f, c) ? 0 : 1), 0) * 1000 - f.size + reflexBonus(f); if (sc > score) (bestF = f, score = sc) } return bestF }
         const room = extras.length < joinExtras && tried < joinTries
         let next = room ? pick(pool) : undefined
         if (!next && room) { const made = fromCti(pre); pool.push(...made); next = pick(made) }
@@ -4138,6 +4174,18 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
   }
   const kept = chosen.flatMap(f => (f.mod ? [f.mod.k] : []))
   if (kept.length) rule?.dividesBy(...kept)
+  if (opts.reflexObserver) {
+    const chosenSet = new Set(chosen)
+    const surviving = chosen.map(lawFor)
+    // Stratified uniform sample across all non-chosen candidates in `alive` to avoid size-order bias.
+    const nonChosen = alive.filter(f => !chosenSet.has(f))
+    const stride = Math.max(1, Math.floor(nonChosen.length / 256))
+    const wasted: Law[] = []
+    for (let i = 0; i < nonChosen.length && wasted.length < 256; i += stride) {
+      wasted.push(lawFor(nonChosen[i]!))
+    }
+    opts.reflexObserver({surviving, wasted})
+  }
   const completed = captureCompleted()
   trace('end', {proven: true, stopped: stop(), found: chosen.map(f => textOf(f)).join('; ')})
   return retainFrom({...completed, stats: stats(samples.length, forms.length, alive.length)}, [completed])

@@ -25,6 +25,7 @@ import {completeWorkProfile} from '../core/work-profile.ts'
 import {startWork} from '../core/work-admission.ts'
 import {type Goal, type Path, type Tree, atomOf, canon, canonFlip, isMonomial, leafConstraints} from './kernel.ts'
 import {type DagCert, type DagCertNode, type DagLit, checkDagCert} from './dag-cert.ts'
+import {getActiveProofReflexTable, scoreSplitAtom} from '../core/proof-reflex.ts'
 import {atPoint, cellPair, tupleCellPairs, growWide, late, leafRowsOf, logged, nearOf, openAt, pairedKeys, queryHook, rowsAt, unitAtoms, wideFor, wideScope, type Outcome} from './prove.ts'
 import {Clausal, Reader, type Row, namesOf} from './reader.ts'
 import {Simplex} from './simplex.ts'
@@ -60,7 +61,7 @@ type DagNode = {inputs: Lin[], steps: Step[], src?: number[], lits?: [Lin, boole
 export type Dag = {nodes: DagNode[], top: number, clausal?: boolean}
 // (the clausal mode's: `id` its index, a pair (x, v) coded 2·id + v; `hp` its place in the heap; `cond` whether a
 // decision may take it)
-type Var = {name: string, lin: Lin, terms: [string, number][], col: boolean, quiet?: boolean, id: number, hp?: number, cond?: boolean, val?: boolean | undefined, level: number, reason?: number | undefined, at: number, act: number, phase: boolean,
+type Var = {name: string, lin: Lin, terms: [string, number][], col: boolean, quiet?: boolean, id: number, hp?: number, cond?: boolean, val?: boolean | undefined, level: number, reason?: number | undefined, at: number, act: number, reflex: number, phase: boolean,
   bj?: number[], bjAt?: number, bsig?: number, bver?: number, sj?: (number | undefined)[], sx?: Simplex, pair?: boolean, pdirty?: boolean, fs?: number, aq?: number, an?: number}
 type Clause = {lits: Map<string, boolean>, node: number, input?: boolean, vs?: Var[], ps?: boolean[]}
 // Optional observer/verifier for candidate-stream equivalence tests (unset in production).
@@ -158,12 +159,15 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
     return reader.hypsOf(rs)
   }
   let inc = 1
+  const reflexTable = getActiveProofReflexTable(), reflexSplitOn = reflexTable.enabled && reflexTable.splitMaxInitAct > 0
   // An atom as a variable: the stored form is the one whose canonical text is the variable's name (the smaller).
   const ensure = (lin: Lin): string => {
     const key = keyOf(lin)
     if (!vars.has(key)) {
       const flip = key !== canon(lin), stored = flip ? atomOf(lin, false).lin : lin, terms = Object.entries(stored).filter(([x0]) => x0 !== '1')
-      const x: Var = {name: key, lin: stored, terms, col: terms.some(([x0]) => x0.startsWith('⟦')), quiet: undefined, id: byId.length, hp: undefined, cond: undefined, val: undefined, level: -1, reason: undefined, at: -1, act: 0, phase: !flip,
+      const col = terms.some(([x0]) => x0.startsWith('⟦'))
+      const initReflex = reflexSplitOn ? scoreSplitAtom(stored, terms, col, false, reflexTable) : 0
+      const x: Var = {name: key, lin: stored, terms, col, quiet: undefined, id: byId.length, hp: undefined, cond: undefined, val: undefined, level: -1, reason: undefined, at: -1, act: 0, reflex: initReflex, phase: !flip,
         bj: undefined, bjAt: undefined, bsig: undefined, bver: undefined, sj: undefined, sx: undefined, pair: undefined, pdirty: undefined, fs: undefined, aq: undefined, an: undefined}
       byId.push(x); vals.push(0); rel.push(-1)
       if (opts.model && terms.length === 1 && (opts.quiet?.(terms[0]![0]) || (clausal && terms[0]![0].startsWith('τ')))) x.quiet = true
@@ -226,8 +230,20 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
   }
   const readPair = (r: PairRec) => {
     const rd = recOf(r.d), rn = recOf(r.neg)
-    if (rd.x) rd.x.pair = true
-    if (rn.x) rn.x.pair = true
+    if (rd.x) {
+      rd.x.pair = true
+      if (reflexSplitOn) {
+        const pairReflex = scoreSplitAtom(rd.x.lin, rd.x.terms, rd.x.col, true, reflexTable)
+        if (pairReflex > rd.x.reflex) rd.x.reflex = pairReflex
+      }
+    }
+    if (rn.x) {
+      rn.x.pair = true
+      if (reflexSplitOn) {
+        const pairReflex = scoreSplitAtom(rn.x.lin, rn.x.terms, rn.x.col, true, reflexTable)
+        if (pairReflex > rn.x.reflex) rn.x.reflex = pairReflex
+      }
+    }
     r.rd = rd; r.rn = rn
     r.xd = rd.x; r.sd = r.xd?.name === canon(r.d)
     r.xn = rn.x; r.sn = r.xn?.name === canon(r.neg)
@@ -979,8 +995,9 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
         const at = (i: number) => (i < plain().length ? idx![i]! : full.length + i - plain().length)
         // The candidates, in growPlain's order: the units, the conclusion's open atoms, the hypotheses' near it, the
         // rest, pairs of cells.
+        let firstTierEnd = 0
         const cands = t(() => {
-          if (clausal) { const x = pickOpen(); return x ? [x] : [] }
+          if (clausal) { const x = pickOpen(); firstTierEnd = x ? 1 : 0; return x ? [x] : [] }
           // (each list's forms' variables kept with the list, the same array while it stands)
           const g = ++candGen, keep: Var[] = []
           const takeLins = (lins: Lin[]) => {
@@ -1022,10 +1039,14 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
             }
           }
           takeLins(unitAtoms(goal))
+          if (keep.length > 0) firstTierEnd = keep.length
           if (hypOrderLast !== last) syncHypOrder()
           for (let hi = 0; hi < hypOrder.length; hi++) {
             const lins = reader.openList(hypOrder[hi]!)
-            if (lins.length) takeLins(lins)
+            if (lins.length) {
+              takeLins(lins)
+              if (firstTierEnd === 0 && keep.length > 0) firstTierEnd = keep.length
+            }
           }
           if (reader.cellsChanged !== cellsSynced || dirtyPairVars.length > 0 || skipAt !== pairedKeys.skip) syncOpenCells()
           let openCellsCount = 0
@@ -1063,6 +1084,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
               }
             }
           }
+          if (firstTierEnd === 0) firstTierEnd = keep.length
           if (verify || cdclCandHook.verify) verifyOpenCells()
           if (cdclCandHook.on) cdclCandHook.on(keep.map(x => x.name), openCellsCount)
           return keep
@@ -1175,9 +1197,21 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
         if (judged && verdict?.kind === 'sat') return stuck('sat', 'a model', {witness: verdict.witness})
         if (steps) conflict = leafAt(rowsR, steps)
         else {
-          // A decision: the open atom of highest activity (the first candidate among equals).
+          // A decision: highest VSIDS activity first; when all open atoms have zero conflict activity,
+          // apply Proof-Reflex split preference strictly WITHIN the first active semantic tier, and ONLY
+          // promote an atom over the outside-in first candidate when its reflex advantage exceeds a
+          // threshold (so outer `if` selectors like `op <= k` are never preempted by inner zero-checks,
+          // while expensive term-column / scaled / monomial splits yield to clean unary/binary splits).
           let pick: string | undefined, best = -1, px: Var | undefined
           for (const x of cands) if (x.val === undefined && x.act > best) { best = x.act; pick = x.name; px = x }
+          if (reflexSplitOn && best === 0 && firstTierEnd > 1 && px) {
+            const margin = reflexTable.splitMaxInitAct * 0.25
+            let bestReflex = px.reflex + margin
+            for (let ci = 1; ci < firstTierEnd; ci++) {
+              const x = cands[ci]!
+              if (x.val === undefined && x.reflex > bestReflex) { bestReflex = x.reflex; pick = x.name; px = x }
+            }
+          }
           if ((opts.model || atPoint.on) && lpSat && sx && open && px) phaseAtPoint(px, sx)
           if (!pick && verdict?.kind === 'unknown') {
             for (const [x0, value] of Object.entries(verdict.point ?? {})) {

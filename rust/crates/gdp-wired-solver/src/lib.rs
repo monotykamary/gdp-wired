@@ -10,6 +10,7 @@ pub mod facial_lp;
 pub mod function_instances;
 pub mod grouped_sum;
 pub mod lll_branch;
+pub mod proof_reflex;
 pub mod prove;
 pub mod qprove;
 pub mod reader;
@@ -37,6 +38,11 @@ pub use facial_lp::{
 pub use lll_branch::{
     LllBranchOptions, LllBranchVerdict, LllSplitTree, LllStats, ThinDirection,
     check_lll_split_tree, find_thin_direction, lll_reduce, solve_lll_branch,
+};
+pub use proof_reflex::{
+    ALL_SPLIT_ATOM_KINDS, SplitAtomFeatures, SplitAtomKind, SplitKindWeights, SplitReflexConfig,
+    SplitTuning, active_split_reflex, classify_split_atom, score_split_atom_with,
+    set_active_split_reflex,
 };
 pub use function_instances::{
     FunctionInstanceLimits, FunctionInstanceResult, FunctionInstanceSpec, FunctionInstanceStats,

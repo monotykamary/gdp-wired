@@ -22,6 +22,7 @@ pub mod kind;
 pub mod live;
 pub mod minimize;
 pub mod nonterm;
+pub mod proof_reflex;
 pub mod relational;
 pub mod system;
 pub(crate) mod util;
@@ -52,6 +53,16 @@ pub use interp::{extract_interpolant, imc_prove};
 pub use kind::{prove_k_induction, prove_k_induction_with_k};
 pub use minimize::minimize_run;
 pub use nonterm::find_never_ends;
+pub use proof_reflex::{
+    ALL_COMPARISON_SHAPES, ALL_GUARD_TEMPLATES, ALL_KEY_ARITY_BUCKETS, CandidateFeatures,
+    CandidateTuning, ComparisonShape, DistillOptions, GuardTemplate, GuardWeights, KeyArityBucket,
+    KeyArityWeights, PROOF_REFLEX_SCHEMA, ProofReflexProvenance, ProofReflexTable,
+    ProofTraceSummary, ShapeWeights, TreeTraceFeatures, active_proof_reflex_table,
+    canonical_table_json, distill_proof_reflex_table, extract_dag_cert_features,
+    extract_law_candidate_features, extract_tree_features, key_arity_bucket_of,
+    parse_proof_reflex_table, proof_reflex_table_hash, score_candidate_features,
+    score_law_candidate, set_active_proof_reflex_table, sha256_hex,
+};
 pub use relational::{TwoRunSpec, agreement, isolation, noninterference, prove_two_runs};
 pub use system::{EnvSpec, IsolationLevel, in_env};
 

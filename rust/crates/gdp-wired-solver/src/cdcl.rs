@@ -227,6 +227,7 @@ struct Var {
     reason: Option<usize>,
     at: usize,
     act: f64,
+    reflex: f64,
     phase: bool,
 }
 
@@ -372,6 +373,8 @@ fn grow_cdcl_core(
     let mut levels: Vec<usize> = Vec::new();
     let mut root_names: HashSet<String> = HashSet::new();
     let mut cols_on: usize = 0;
+    let split_reflex = crate::proof_reflex::active_split_reflex();
+    let reflex_split_on = split_reflex.enabled && split_reflex.split_max_init_act > 0.0;
 
     let ensure = |lin: &Lin,
                   vars: &mut Vec<Var>,
@@ -393,6 +396,17 @@ fn grow_cdcl_core(
             .map(|(k, c)| (k.to_string(), c))
             .collect();
         let col = terms.iter().any(|(k, _)| k.starts_with('⟦'));
+        let init_reflex = if reflex_split_on {
+            crate::proof_reflex::score_split_atom_with(
+                &stored,
+                Some(&terms),
+                Some(col),
+                false,
+                &split_reflex,
+            )
+        } else {
+            0.0
+        };
         let id = vars.len();
         vars.push(Var {
             name: key.clone(),
@@ -404,6 +418,7 @@ fn grow_cdcl_core(
             reason: None,
             at: 0,
             act: 0.0,
+            reflex: init_reflex,
             phase: !flip,
         });
         var_by_name.insert(key, id);
@@ -797,9 +812,11 @@ fn grow_cdcl_core(
             // 3. Collect candidate open atoms (units, conclusion, near, far, open cell pairs)
             let mut cands: Vec<usize> = Vec::new();
             let mut seen_cands: HashSet<usize> = HashSet::new();
-            let mut take_lins = |lins: &[Lin],
-                                 vars: &mut Vec<Var>,
-                                 var_by_name: &mut HashMap<String, usize>| {
+            let push_lins = |lins: &[Lin],
+                             cands: &mut Vec<usize>,
+                             seen_cands: &mut HashSet<usize>,
+                             vars: &mut Vec<Var>,
+                             var_by_name: &mut HashMap<String, usize>| {
                 for lin in lins {
                     if names_of(lin).is_empty() {
                         continue;
@@ -810,10 +827,17 @@ fn grow_cdcl_core(
                     }
                 }
             };
-            take_lins(&cached_units, &mut vars, &mut var_by_name);
+            let mut first_tier_end = 0usize;
+            push_lins(&cached_units, &mut cands, &mut seen_cands, &mut vars, &mut var_by_name);
+            if !cands.is_empty() {
+                first_tier_end = cands.len();
+            }
             for &hi in &hyp_order {
                 let lins = reader.open_list(hi, &trail);
-                take_lins(&lins, &mut vars, &mut var_by_name);
+                push_lins(&lins, &mut cands, &mut seen_cands, &mut vars, &mut var_by_name);
+                if first_tier_end == 0 && !cands.is_empty() {
+                    first_tier_end = cands.len();
+                }
             }
             // Open cell pairs
             if reader.has_cells() {
@@ -861,7 +885,7 @@ fn grow_cdcl_core(
                         }
                     }
                 }
-                take_lins(&cell_lins, &mut vars, &mut var_by_name);
+                push_lins(&cell_lins, &mut cands, &mut seen_cands, &mut vars, &mut var_by_name);
             }
 
             let open = !cands.is_empty();
@@ -1144,13 +1168,32 @@ fn grow_cdcl_core(
                     &mut leaf_hyps,
                 )
             } else {
-                // 6. Decide next open atom (highest VSIDS activity, first candidate on ties)
+                // 6. Decide next open atom: highest VSIDS activity first; when all open atoms
+                // have zero conflict activity, apply Proof-Reflex split preference strictly WITHIN
+                // the first non-empty semantic tier (units > conclusion > near hypotheses > cell pairs).
                 let mut pick: Option<usize> = None;
                 let mut best_act = -1.0f64;
                 for &vid in &cands {
                     if vars[vid].val.is_none() && vars[vid].act > best_act {
                         best_act = vars[vid].act;
                         pick = Some(vid);
+                    }
+                }
+                let tier_end = if first_tier_end > 0 {
+                    first_tier_end
+                } else {
+                    cands.len()
+                };
+                if reflex_split_on && best_act == 0.0 && tier_end > 1 {
+                    if let Some(p0) = pick {
+                        let margin = split_reflex.split_max_init_act * 0.25;
+                        let mut best_reflex = vars[p0].reflex + margin;
+                        for &vid in &cands[1..tier_end] {
+                            if vars[vid].val.is_none() && vars[vid].reflex > best_reflex {
+                                best_reflex = vars[vid].reflex;
+                                pick = Some(vid);
+                            }
+                        }
                     }
                 }
                 // Phase hinting from simplex point

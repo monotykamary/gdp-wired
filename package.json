@@ -261,6 +261,10 @@
       "types": "./dist/core/proof-cache.d.ts",
       "default": "./dist/core/proof-cache.js"
     },
+    "./proof-reflex": {
+      "types": "./dist/core/proof-reflex.d.ts",
+      "default": "./dist/core/proof-reflex.js"
+    },
     "./browser": {
       "types": "./dist/core/browser.d.ts",
       "default": "./dist/browser/gdp-wired.js"

@@ -3,6 +3,7 @@
 //! Nothing here is trusted: every inferred invariant set returned with `proven == true && checked == true`
 //! is verified by `gdp_wired_kernel::check_laws` (or `check_laws_big` for BigInt machines).
 
+use crate::proof_reflex::{active_proof_reflex_table, score_law_candidate};
 use crate::util::{
     declared_names, fresh_name, inline_flag_map, is_plain_c, machine_constants, mentions_any_c,
     pretty_c, sample_machine_states,
@@ -575,6 +576,20 @@ pub fn generate_candidates(
                 }
             }
         }
+    }
+
+    // Order candidates by static Proof-Reflex priority (untrusted, deterministic) before applying
+    // `max_candidates` truncation and Houdini fixpoint.
+    let reflex_table = active_proof_reflex_table();
+    if reflex_table.enabled && reflex_table.candidate_scale > 0.0 && reflex_table.candidate_cap > 0.0
+    {
+        let mut scored: Vec<(i64, InferredLaw)> = raw
+            .into_iter()
+            .map(|c| (score_law_candidate(&c.law, Some(m), &reflex_table), c))
+            .collect();
+        // Stable sort descending by reflex score so higher-survival templates enter Houdini first.
+        scored.sort_by(|a, b| b.0.cmp(&a.0));
+        raw = scored.into_iter().map(|(_, c)| c).collect();
     }
 
     // Fast concrete filtering against all sampled reachable states + kernel scope check
