@@ -1,0 +1,858 @@
+/*
+ * gdp_wired.h — Pure ISO C23 Zero-Solver-Trust Kernel, Interchange v1.2 Checker,
+ *               Runtime Policy Shield, and Rule Builder SDK.
+ *
+ * Source-first design: zero external link-time dependencies.
+ * Compiles cleanly under:
+ *   - FTLC (`ftlc -O3`, `-Wall -Wextra -Werror`, `-fsanitize=undefined`, `-fhardened`)
+ *   - Clang (`clang -std=c23 -Wall -Wextra -Werror`)
+ *   - GCC (`gcc -std=c23 -Wall -Wextra -Werror`)
+ *   - C++23 / C++26 (`extern "C"`, used directly by `c/ftlc-plugin/gdp_plugin.cpp`)
+ */
+#ifndef GDP_WIRED_H
+#define GDP_WIRED_H
+
+#include <limits.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define GDP_SDK_VERSION "0.76.0"
+#define GDP_INTERCHANGE_FORMAT "gdp-wired-interchange"
+#define GDP_SAFE_MAX ((int64_t)9007199254740991LL)
+#define GDP_SAFE_MIN (-GDP_SAFE_MAX)
+#define GDP_DEFAULT_ARENA_LIMIT ((size_t)(128u * 1024u * 1024u))
+#define GDP_MAX_JSON_DEPTH 128u
+#define GDP_MAX_RUP_VARS 16000000u
+
+/* =========================================================================
+ * Bounded Arena Allocator (fixed buffer OR heap-backed chunks)
+ * ========================================================================= */
+
+typedef struct gdp_arena_chunk gdp_arena_chunk_t;
+
+typedef struct gdp_arena {
+    gdp_arena_chunk_t *head;
+    uint8_t *fixed_buf;
+    size_t fixed_cap;
+    size_t fixed_used;
+    size_t total_allocated;
+    size_t max_bytes;
+    bool oom;
+    bool is_fixed;
+} gdp_arena_t;
+
+void gdp_arena_init_heap(gdp_arena_t *arena, size_t max_bytes);
+void gdp_arena_init_fixed(gdp_arena_t *arena, void *buf, size_t cap);
+void gdp_arena_reset(gdp_arena_t *arena);
+void gdp_arena_destroy(gdp_arena_t *arena);
+void *gdp_arena_alloc(gdp_arena_t *arena, size_t size, size_t align);
+void *gdp_arena_calloc(gdp_arena_t *arena, size_t count, size_t size);
+char *gdp_arena_strdup(gdp_arena_t *arena, const char *s);
+char *gdp_arena_strndup(gdp_arena_t *arena, const char *s, size_t n);
+
+/* =========================================================================
+ * Portable Overflow-Checked 64-bit & 128-bit Arithmetic
+ * ========================================================================= */
+
+#if defined(__SIZEOF_INT128__)
+__extension__ typedef __int128 gdp_i128_t;
+__extension__ typedef unsigned __int128 gdp_u128_t;
+#endif
+
+static inline bool gdp_is_safe_int(int64_t v) {
+    return v >= GDP_SAFE_MIN && v <= GDP_SAFE_MAX;
+}
+
+static inline bool gdp_safe_add(int64_t a, int64_t b, int64_t *out) {
+    if (!gdp_is_safe_int(a) || !gdp_is_safe_int(b)) return false;
+#if defined(__SIZEOF_INT128__)
+    gdp_i128_t sum = (gdp_i128_t)a + (gdp_i128_t)b;
+    if (sum < (gdp_i128_t)GDP_SAFE_MIN || sum > (gdp_i128_t)GDP_SAFE_MAX) {
+        return false;
+    }
+    if (out) *out = (int64_t)sum;
+    return true;
+#else
+    if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) return false;
+    int64_t sum = a + b;
+    if (!gdp_is_safe_int(sum)) return false;
+    if (out) *out = sum;
+    return true;
+#endif
+}
+
+static inline bool gdp_safe_sub(int64_t a, int64_t b, int64_t *out) {
+    if (!gdp_is_safe_int(a) || !gdp_is_safe_int(b)) return false;
+    return gdp_safe_add(a, -b, out);
+}
+
+static inline bool gdp_safe_mul(int64_t a, int64_t b, int64_t *out) {
+    if (!gdp_is_safe_int(a) || !gdp_is_safe_int(b)) return false;
+#if defined(__SIZEOF_INT128__)
+    gdp_i128_t prod = (gdp_i128_t)a * (gdp_i128_t)b;
+    if (prod < (gdp_i128_t)GDP_SAFE_MIN || prod > (gdp_i128_t)GDP_SAFE_MAX) {
+        return false;
+    }
+    if (out) *out = (int64_t)prod;
+    return true;
+#else
+    if (a == 0 || b == 0) {
+        if (out) *out = 0;
+        return true;
+    }
+    uint64_t ua = a < 0 ? (uint64_t)(-(a + 1)) + 1ULL : (uint64_t)a;
+    uint64_t ub = b < 0 ? (uint64_t)(-(b + 1)) + 1ULL : (uint64_t)b;
+    if (ua > (uint64_t)GDP_SAFE_MAX / ub) return false;
+    uint64_t up = ua * ub;
+    int64_t signed_p = ((a < 0) ^ (b < 0)) ? -(int64_t)up : (int64_t)up;
+    if (!gdp_is_safe_int(signed_p)) return false;
+    if (out) *out = signed_p;
+    return true;
+#endif
+}
+
+static inline bool gdp_safe_u64_add(uint64_t a, uint64_t b, uint64_t *out) {
+    if (a > (uint64_t)GDP_SAFE_MAX || b > (uint64_t)GDP_SAFE_MAX) return false;
+    if (a > (uint64_t)GDP_SAFE_MAX - b) return false;
+    if (out) *out = a + b;
+    return true;
+}
+
+static inline uint64_t gdp_sat_u64_sub(uint64_t a, uint64_t b) {
+    return a >= b ? (a - b) : 0ULL;
+}
+
+static inline bool gdp_safe_u64_mul(uint64_t a, uint64_t b, uint64_t *out) {
+    if (a > (uint64_t)GDP_SAFE_MAX || b > (uint64_t)GDP_SAFE_MAX) return false;
+    if (a == 0 || b == 0) {
+        if (out) *out = 0;
+        return true;
+    }
+    if (a > (uint64_t)GDP_SAFE_MAX / b) return false;
+    if (out) *out = a * b;
+    return true;
+}
+
+static inline bool gdp_ceil_div_i64(int64_t a, int64_t g, int64_t *out) {
+    if (g <= 0 || !gdp_is_safe_int(a) || !gdp_is_safe_int(g)) return false;
+    int64_t q = a / g;
+    int64_t r = a % g;
+    if (r > 0) {
+        if (!gdp_safe_add(q, 1, &q)) return false;
+    }
+    if (!gdp_is_safe_int(q)) return false;
+    if (out) *out = q;
+    return true;
+}
+
+/* Checked 32-bit/64-bit wrappers for C23 _Generic dispatch */
+static inline bool gdp_checked_add_i32(int32_t a, int32_t b, int32_t *out) {
+    int64_t s = (int64_t)a + (int64_t)b;
+    if (s < INT32_MIN || s > INT32_MAX) return false;
+    if (out) *out = (int32_t)s;
+    return true;
+}
+static inline bool gdp_checked_add_u32(uint32_t a, uint32_t b, uint32_t *out) {
+    if (b > UINT32_MAX - a) return false;
+    if (out) *out = a + b;
+    return true;
+}
+static inline bool gdp_checked_sub_i32(int32_t a, int32_t b, int32_t *out) {
+    int64_t d = (int64_t)a - (int64_t)b;
+    if (d < INT32_MIN || d > INT32_MAX) return false;
+    if (out) *out = (int32_t)d;
+    return true;
+}
+static inline bool gdp_checked_sub_u32(uint32_t a, uint32_t b, uint32_t *out) {
+    if (a < b) return false;
+    if (out) *out = a - b;
+    return true;
+}
+static inline bool gdp_checked_mul_i32(int32_t a, int32_t b, int32_t *out) {
+    int64_t p = (int64_t)a * (int64_t)b;
+    if (p < INT32_MIN || p > INT32_MAX) return false;
+    if (out) *out = (int32_t)p;
+    return true;
+}
+static inline bool gdp_checked_mul_u32(uint32_t a, uint32_t b, uint32_t *out) {
+    uint64_t p = (uint64_t)a * (uint64_t)b;
+    if (p > UINT32_MAX) return false;
+    if (out) *out = (uint32_t)p;
+    return true;
+}
+static inline bool gdp_checked_sub_u64(uint64_t a, uint64_t b, uint64_t *out) {
+    if (a < b) return false;
+    if (out) *out = a - b;
+    return true;
+}
+
+#ifndef __cplusplus
+#define gdp_checked_add(a, b, out) \
+    _Generic((a),                  \
+        int32_t: gdp_checked_add_i32, \
+        uint32_t: gdp_checked_add_u32, \
+        int64_t: gdp_safe_add,     \
+        uint64_t: gdp_safe_u64_add \
+    )((a), (b), (out))
+
+#define gdp_checked_sub(a, b, out) \
+    _Generic((a),                  \
+        int32_t: gdp_checked_sub_i32, \
+        uint32_t: gdp_checked_sub_u32, \
+        int64_t: gdp_safe_sub,     \
+        uint64_t: gdp_checked_sub_u64 \
+    )((a), (b), (out))
+
+#define gdp_checked_mul(a, b, out) \
+    _Generic((a),                  \
+        int32_t: gdp_checked_mul_i32, \
+        uint32_t: gdp_checked_mul_u32, \
+        int64_t: gdp_safe_mul,     \
+        uint64_t: gdp_safe_u64_mul \
+    )((a), (b), (out))
+#endif
+
+/* =========================================================================
+ * Exact Arbitrary-Precision Signed Integer (for SosLeaf & Rational QGoal)
+ * ========================================================================= */
+
+typedef struct gdp_bigint {
+    int8_t sign;      /* -1, 0, +1 */
+    size_t len;       /* number of 32-bit limbs (little-endian) */
+    uint32_t *limbs;  /* arena-owned */
+} gdp_bigint_t;
+
+gdp_bigint_t gdp_bi_zero(void);
+gdp_bigint_t gdp_bi_from_i64(gdp_arena_t *a, int64_t v);
+bool gdp_bi_parse_dec(gdp_arena_t *a, const char *s, size_t len, gdp_bigint_t *out);
+bool gdp_bi_to_i64(const gdp_bigint_t *x, int64_t *out);
+bool gdp_bi_is_zero(const gdp_bigint_t *x);
+bool gdp_bi_is_pos(const gdp_bigint_t *x);
+bool gdp_bi_is_neg(const gdp_bigint_t *x);
+int gdp_bi_cmp(const gdp_bigint_t *x, const gdp_bigint_t *y);
+gdp_bigint_t gdp_bi_neg(gdp_arena_t *a, const gdp_bigint_t *x);
+gdp_bigint_t gdp_bi_add(gdp_arena_t *a, const gdp_bigint_t *x, const gdp_bigint_t *y);
+gdp_bigint_t gdp_bi_sub(gdp_arena_t *a, const gdp_bigint_t *x, const gdp_bigint_t *y);
+gdp_bigint_t gdp_bi_mul(gdp_arena_t *a, const gdp_bigint_t *x, const gdp_bigint_t *y);
+
+/* =========================================================================
+ * Pure-C23 FIPS 180-4 SHA-256
+ * ========================================================================= */
+
+void gdp_sha256(const uint8_t *data, size_t len, uint8_t out_digest[32]);
+void gdp_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]);
+
+/* =========================================================================
+ * Strict RFC 8259 JSON DOM & Canonical Comparison
+ * ========================================================================= */
+
+typedef enum gdp_json_kind {
+    GDP_JSON_NULL = 0,
+    GDP_JSON_BOOL,
+    GDP_JSON_INT,
+    GDP_JSON_DOUBLE,
+    GDP_JSON_STRING,
+    GDP_JSON_ARRAY,
+    GDP_JSON_OBJECT
+} gdp_json_kind_t;
+
+typedef struct gdp_json gdp_json_t;
+
+typedef struct gdp_json_kv {
+    char *key;
+    size_t key_len;
+    gdp_json_t *val;
+} gdp_json_kv_t;
+
+struct gdp_json {
+    gdp_json_kind_t kind;
+    union {
+        bool b;
+        int64_t i;
+        double d;
+        struct {
+            char *ptr;
+            size_t len;
+        } s;
+        struct {
+            gdp_json_t **items;
+            size_t len;
+        } arr;
+        struct {
+            gdp_json_kv_t *entries;
+            size_t len;
+        } obj;
+    } u;
+};
+
+bool gdp_json_parse(const char *src, size_t len, gdp_arena_t *arena, gdp_json_t **out,
+                    char *err_buf, size_t err_cap);
+bool gdp_same_json(const gdp_json_t *a, const gdp_json_t *b);
+const gdp_json_t *gdp_json_obj_get(const gdp_json_t *obj, const char *key);
+
+/* =========================================================================
+ * Trusted Kernel IR: Linear Forms, Derivations, Expressions, Conditions
+ * ========================================================================= */
+
+typedef struct gdp_lin_term {
+    const char *key;
+    int64_t coef;
+} gdp_lin_term_t;
+
+typedef struct gdp_lin {
+    gdp_lin_term_t *terms;
+    size_t len;
+} gdp_lin_t;
+
+typedef struct gdp_constraint {
+    gdp_lin_t lin;
+    bool strict;
+} gdp_constraint_t;
+
+typedef enum gdp_step_kind {
+    GDP_STEP_INPUT = 0,
+    GDP_STEP_COMBINE,
+    GDP_STEP_CUT
+} gdp_step_kind_t;
+
+typedef struct gdp_step {
+    gdp_step_kind_t kind;
+    size_t index;   /* input: index; combine: a; cut: of */
+    size_t b;       /* combine: b */
+    int64_t ma;     /* combine: ma; cut: g */
+    int64_t mb;     /* combine: mb */
+} gdp_step_t;
+
+typedef enum gdp_e_op {
+    GDP_E_VAR = 0,
+    GDP_E_CONST,
+    GDP_E_ADD,
+    GDP_E_SUB,
+    GDP_E_MUL,
+    GDP_E_PROD,
+    GDP_E_MIN,
+    GDP_E_MAX,
+    GDP_E_IF,
+    GDP_E_GET
+} gdp_e_op_t;
+
+typedef enum gdp_c_op {
+    GDP_C_LT = 0,
+    GDP_C_LE,
+    GDP_C_EQ,
+    GDP_C_AND,
+    GDP_C_OR,
+    GDP_C_NOT,
+    GDP_C_FLAG,
+    GDP_C_ALL
+} gdp_c_op_t;
+
+typedef struct gdp_e gdp_e_t;
+typedef struct gdp_c gdp_c_t;
+
+struct gdp_e {
+    gdp_e_op_t op;
+    const char *name; /* var name or map name */
+    uint64_t val;     /* const value or mul k */
+    const gdp_e_t *a;
+    const gdp_e_t *b;
+    const gdp_c_t *cond;
+};
+
+struct gdp_c {
+    gdp_c_op_t op;
+    const char *name;      /* flag name or all key */
+    const char **keys;     /* all extra keys */
+    size_t n_keys;
+    const gdp_e_t *a;
+    const gdp_e_t *b;
+    const gdp_c_t *x;      /* not child or all body */
+    const gdp_c_t *const *xs; /* and/or children */
+    size_t n_xs;
+    const gdp_e_t *witness;
+};
+
+typedef struct gdp_goal {
+    const char *name;
+    const gdp_c_t *const *hyps;
+    size_t n_hyps;
+} gdp_goal_t;
+
+typedef struct gdp_prod_pair {
+    size_t a;
+    size_t b;
+} gdp_prod_pair_t;
+
+typedef struct gdp_tree gdp_tree_t;
+struct gdp_tree {
+    bool is_split;
+    /* Split node */
+    gdp_lin_t split;
+    const gdp_tree_t *yes;
+    const gdp_tree_t *no;
+    /* Leaf node */
+    const gdp_step_t *leaf;
+    size_t n_leaf;
+    const gdp_prod_pair_t *products;
+    size_t n_products;
+    const gdp_lin_t *squares;
+    size_t n_squares;
+};
+
+/* =========================================================================
+ * Interchange v1.2 DagCert IR
+ * ========================================================================= */
+
+typedef struct gdp_dag_lit {
+    gdp_lin_t lin;
+    bool holds;
+} gdp_dag_lit_t;
+
+typedef enum gdp_dag_node_kind {
+    GDP_DAG_LEAF = 0,
+    GDP_DAG_RES
+} gdp_dag_node_kind_t;
+
+typedef struct gdp_dag_node {
+    gdp_dag_node_kind_t kind;
+    /* Leaf */
+    const gdp_dag_lit_t *lits;
+    size_t n_lits;
+    const gdp_step_t *leaf;
+    size_t n_leaf;
+    const gdp_prod_pair_t *products;
+    size_t n_products;
+    const gdp_lin_t *squares;
+    size_t n_squares;
+    /* Res */
+    size_t yes;
+    size_t no;
+    gdp_lin_t pivot;
+} gdp_dag_node_t;
+
+typedef struct gdp_dag_cert {
+    const gdp_dag_node_t *nodes;
+    size_t n_nodes;
+} gdp_dag_cert_t;
+
+/* =========================================================================
+ * Rational QGoal IR
+ * ========================================================================= */
+
+typedef struct gdp_rat {
+    gdp_bigint_t num;
+    gdp_bigint_t den;
+} gdp_rat_t;
+
+typedef enum gdp_qe_op {
+    GDP_QE_VAR = 0,
+    GDP_QE_CONST,
+    GDP_QE_ADD,
+    GDP_QE_SUB,
+    GDP_QE_MUL,
+    GDP_QE_MIN,
+    GDP_QE_MAX,
+    GDP_QE_IF
+} gdp_qe_op_t;
+
+typedef enum gdp_qc_op {
+    GDP_QC_LT = 0,
+    GDP_QC_LE,
+    GDP_QC_EQ,
+    GDP_QC_AND,
+    GDP_QC_OR,
+    GDP_QC_NOT
+} gdp_qc_op_t;
+
+typedef struct gdp_qe gdp_qe_t;
+typedef struct gdp_qc gdp_qc_t;
+
+struct gdp_qe {
+    gdp_qe_op_t op;
+    const char *name;
+    gdp_rat_t q;
+    const gdp_qe_t *a;
+    const gdp_qe_t *b;
+    const gdp_qc_t *cond;
+};
+
+struct gdp_qc {
+    gdp_qc_op_t op;
+    const gdp_qe_t *a;
+    const gdp_qe_t *b;
+    const gdp_qc_t *ca;
+    const gdp_qc_t *cb;
+};
+
+typedef struct gdp_qgoal {
+    const char *name;
+    const gdp_qc_t *const *hyps;
+    size_t n_hyps;
+} gdp_qgoal_t;
+
+/* =========================================================================
+ * SosLeaf Quadratic SOS / S-Procedure IR
+ * ========================================================================= */
+
+typedef struct gdp_affine_term {
+    size_t var_idx;
+    gdp_bigint_t coef;
+} gdp_affine_term_t;
+
+typedef struct gdp_affine_form {
+    const gdp_affine_term_t *coefs;
+    size_t n_coefs;
+    gdp_bigint_t constant;
+} gdp_affine_form_t;
+
+typedef struct gdp_quad_term {
+    size_t i;
+    size_t j;
+    gdp_bigint_t coef;
+} gdp_quad_term_t;
+
+typedef struct gdp_quad_poly {
+    const gdp_quad_term_t *quad;
+    size_t n_quad;
+    const gdp_affine_term_t *lin;
+    size_t n_lin;
+    gdp_bigint_t constant;
+} gdp_quad_poly_t;
+
+typedef struct gdp_sos_term {
+    gdp_bigint_t weight;
+    gdp_affine_form_t form;
+} gdp_sos_term_t;
+
+typedef struct gdp_sos_cert {
+    gdp_bigint_t scale;
+    const gdp_sos_term_t *terms;
+    size_t n_terms;
+} gdp_sos_cert_t;
+
+typedef struct gdp_quad_implies_cert {
+    gdp_bigint_t scale;
+    const gdp_bigint_t *mults;
+    size_t n_mults;
+    const gdp_sos_term_t *sos;
+    size_t n_sos;
+} gdp_quad_implies_cert_t;
+
+typedef struct gdp_sos_leaf_data {
+    bool has_rows;
+    const size_t *rows;
+    size_t n_rows;
+    const gdp_prod_pair_t *row_prods;
+    size_t n_row_prods;
+    const char *const *var_order;
+    size_t n_vars;
+    gdp_quad_implies_cert_t cert;
+} gdp_sos_leaf_data_t;
+
+typedef enum gdp_sos_tree_kind {
+    GDP_SOS_TREE_LEAF = 0,
+    GDP_SOS_TREE_LEAF_SOS,
+    GDP_SOS_TREE_SPLIT
+} gdp_sos_tree_kind_t;
+
+typedef struct gdp_sos_tree gdp_sos_tree_t;
+struct gdp_sos_tree {
+    gdp_sos_tree_kind_t kind;
+    /* Split */
+    gdp_lin_t split;
+    const gdp_sos_tree_t *yes;
+    const gdp_sos_tree_t *no;
+    /* Standard Leaf */
+    const gdp_step_t *leaf;
+    size_t n_leaf;
+    const gdp_prod_pair_t *products;
+    size_t n_products;
+    const gdp_lin_t *squares;
+    size_t n_squares;
+    /* SOS Leaf */
+    gdp_sos_leaf_data_t leaf_sos;
+};
+
+/* =========================================================================
+ * Propositional RUP / DRAT + SAT Model Checker IR
+ * ========================================================================= */
+
+typedef struct gdp_rup_clause {
+    const int32_t *lits;
+    size_t len;
+} gdp_rup_clause_t;
+
+typedef enum gdp_rup_step_kind {
+    GDP_RUP_ADD = 0,
+    GDP_RUP_DELETE
+} gdp_rup_step_kind_t;
+
+typedef struct gdp_rup_step {
+    gdp_rup_step_kind_t kind;
+    gdp_rup_clause_t clause;
+} gdp_rup_step_t;
+
+typedef struct gdp_rup_proof {
+    const gdp_rup_step_t *steps;
+    size_t n_steps;
+} gdp_rup_proof_t;
+
+/* =========================================================================
+ * Trusted Kernel Checker Entry Points (Zero Solver Trust)
+ * ========================================================================= */
+
+/* Compare two UTF-8 strings by UTF-16 code units (matches JS / Lean / Rust). */
+int gdp_cmp_utf16(const char *a, const char *b);
+
+/* Linear & cutting-plane derivation and witness checkers */
+bool gdp_check_refutation(const gdp_constraint_t *constraints, size_t n_constraints,
+                          const gdp_step_t *steps, size_t n_steps, bool integral);
+bool gdp_check_witness(const gdp_constraint_t *constraints, size_t n_constraints,
+                       const char *const *var_names, const int64_t *var_vals, size_t n_vars);
+
+/* Split-tree, DAG v1.2, and Rational QGoal checkers */
+bool gdp_check_goal(const gdp_goal_t *goal, const gdp_tree_t *tree);
+bool gdp_check_dag_goal(const gdp_goal_t *goal, const gdp_dag_cert_t *cert);
+bool gdp_check_q_goal(const gdp_qgoal_t *goal, const gdp_tree_t *tree);
+
+/* SOS / S-procedure quadratic checkers */
+bool gdp_check_sos(const gdp_quad_poly_t *p, const gdp_sos_cert_t *cert);
+bool gdp_check_quad_implies(const gdp_quad_poly_t *hyps, size_t n_hyps,
+                            const gdp_quad_poly_t *goal, const gdp_quad_implies_cert_t *cert);
+bool gdp_check_sos_refute(const gdp_quad_poly_t *hyps, size_t n_hyps,
+                          const gdp_quad_implies_cert_t *cert);
+bool gdp_check_sos_tree(const gdp_goal_t *goal, const gdp_sos_tree_t *tree);
+
+/* RUP / DRAT & SAT model checkers */
+bool gdp_check_rup(const gdp_rup_clause_t *cnf, size_t n_cnf, const gdp_rup_proof_t *proof);
+bool gdp_check_sat_model(const gdp_rup_clause_t *cnf, size_t n_cnf,
+                         const bool *model, size_t model_len);
+
+/* =========================================================================
+ * Interchange v1.0 / v1.1 / v1.2 Document Checker (with same_json guard)
+ * ========================================================================= */
+
+typedef struct gdp_claim {
+    const char *name;
+    bool accepted;
+    const char *why; /* NULL when accepted */
+} gdp_claim_t;
+
+typedef struct gdp_report {
+    const char *kind;      /* NULL when malformed */
+    const char *version;   /* NULL when malformed */
+    gdp_claim_t *claims;
+    size_t n_claims;
+    const char *malformed; /* NULL when well-formed */
+    bool accepted;
+    char sha256[65];       /* SHA-256 of input document bytes */
+} gdp_report_t;
+
+const char *gdp_decided_by(const char *kind);
+bool gdp_check_interchange_json(const char *json_bytes, size_t json_len,
+                                gdp_arena_t *arena, gdp_report_t *out_report);
+
+/* =========================================================================
+ * Zero-Cost C23 Runtime Primitives: Sealed Proof Tokens & Policy Shield
+ * ========================================================================= */
+
+#define GDP_PROOF_MAGIC ((uint64_t)0x47445050524F4F46ULL) /* "GDPPROOF" */
+
+typedef struct gdp_proof {
+    uint64_t _seal; /* Internal kernel-verified seal tag; forged zero/arbitrary tokens fail closed */
+    uint32_t goal_count;
+    bool proven;
+    bool checked;
+    char kind[32];
+    char sha256[65];
+} gdp_proof_t;
+
+bool gdp_proof_is_valid(const gdp_proof_t *proof);
+bool gdp_seal_interchange_proof(const char *json_bytes, size_t json_len, gdp_proof_t *out_proof);
+bool gdp_seal_goal_proof(const gdp_goal_t *goal, const gdp_tree_t *tree, gdp_proof_t *out_proof);
+bool gdp_seal_dag_proof(const gdp_goal_t *goal, const gdp_dag_cert_t *cert, gdp_proof_t *out_proof);
+bool gdp_seal_sos_proof(const gdp_quad_poly_t *p, const gdp_sos_cert_t *cert, gdp_proof_t *out_proof);
+bool gdp_seal_rup_proof(const gdp_rup_clause_t *cnf, size_t n_cnf,
+                        const gdp_rup_proof_t *rup, gdp_proof_t *out_proof);
+
+typedef enum gdp_shield_status {
+    GDP_SHIELD_OK = 0,
+    GDP_SHIELD_ERR_UNPROVEN,
+    GDP_SHIELD_ERR_DENIED,
+    GDP_SHIELD_ERR_ASSUME_FAILED,
+    GDP_SHIELD_ERR_ACTION_FAILED,
+    GDP_SHIELD_ERR_INVALID_ARG
+} gdp_shield_status_t;
+
+typedef bool (*gdp_shield_allow_fn)(const void *params, const void *state, const void *input);
+typedef bool (*gdp_shield_flag_fn)(const void *params, const void *state, const void *input,
+                                   uint32_t flag_id);
+typedef bool (*gdp_shield_step_fn)(const void *params, void *state, const void *input);
+typedef int (*gdp_shield_action_fn)(void *ctx);
+typedef void (*gdp_shield_audit_fn)(uint64_t step, uint32_t flag_id, bool granted,
+                                    const void *state, void *audit_ctx);
+
+typedef struct gdp_policy_shield {
+    gdp_proof_t proof;
+    const void *params;
+    void *state;
+    gdp_shield_allow_fn allow_fn;
+    gdp_shield_flag_fn flag_fn;
+    gdp_shield_step_fn step_fn;
+    gdp_shield_audit_fn audit_fn;
+    void *audit_ctx;
+    uint64_t step_count;
+    bool initialized;
+} gdp_policy_shield_t;
+
+gdp_shield_status_t gdp_shield_init(gdp_policy_shield_t *shield,
+                                    const gdp_proof_t *proof,
+                                    const void *params,
+                                    void *state,
+                                    gdp_shield_allow_fn allow_fn,
+                                    gdp_shield_flag_fn flag_fn,
+                                    gdp_shield_step_fn step_fn);
+void gdp_shield_set_audit(gdp_policy_shield_t *shield, gdp_shield_audit_fn fn, void *ctx);
+bool gdp_shield_check(const gdp_policy_shield_t *shield, uint32_t flag_id, const void *input);
+gdp_shield_status_t gdp_shield_enforce(gdp_policy_shield_t *shield,
+                                       uint32_t flag_id,
+                                       const void *input,
+                                       gdp_shield_action_fn action,
+                                       void *action_ctx,
+                                       int *out_action_rc);
+uint64_t gdp_shield_step_count(const gdp_policy_shield_t *shield);
+
+#ifndef __cplusplus
+/* C23 _Generic guard/gate helpers */
+static inline bool gdp_gate_proof(const gdp_proof_t *p) { return gdp_proof_is_valid(p); }
+static inline bool gdp_gate_shield(const gdp_policy_shield_t *s) {
+    return s && s->initialized && gdp_proof_is_valid(&s->proof);
+}
+static inline bool gdp_gate_report(const gdp_report_t *r) { return r && r->accepted && !r->malformed; }
+
+#define gdp_gate_ready(obj)              \
+    _Generic((obj),                      \
+        gdp_proof_t *: gdp_gate_proof,   \
+        const gdp_proof_t *: gdp_gate_proof, \
+        gdp_policy_shield_t *: gdp_gate_shield, \
+        const gdp_policy_shield_t *: gdp_gate_shield, \
+        gdp_report_t *: gdp_gate_report, \
+        const gdp_report_t *: gdp_gate_report \
+    )(obj)
+#endif
+
+/* =========================================================================
+ * Clean C23 Rule Builder API (Arena-Backed)
+ * ========================================================================= */
+
+typedef struct gdp_rb_kv_e {
+    const char *name;
+    const gdp_e_t *expr;
+} gdp_rb_kv_e_t;
+
+typedef struct gdp_rb_kv_c {
+    const char *name;
+    const gdp_c_t *cond;
+} gdp_rb_kv_c_t;
+
+typedef struct gdp_rule_builder {
+    gdp_arena_t *arena;
+    const char *name;
+    const char **params;
+    size_t n_params, cap_params;
+    const char **inputs;
+    size_t n_inputs, cap_inputs;
+    gdp_rb_kv_e_t *init_state;
+    size_t n_init_state, cap_init_state;
+    gdp_rb_kv_c_t *flags;
+    size_t n_flags, cap_flags;
+    gdp_rb_kv_e_t *step_state;
+    size_t n_step_state, cap_step_state;
+    const gdp_c_t *pre;
+    const gdp_c_t *assume;
+    gdp_rb_kv_c_t *laws;
+    size_t n_laws, cap_laws;
+} gdp_rule_builder_t;
+
+void gdp_rb_init(gdp_rule_builder_t *rb, gdp_arena_t *arena, const char *name);
+bool gdp_rb_add_param(gdp_rule_builder_t *rb, const char *name);
+bool gdp_rb_add_input(gdp_rule_builder_t *rb, const char *name);
+bool gdp_rb_add_state(gdp_rule_builder_t *rb, const char *name, const gdp_e_t *init_expr,
+                      const gdp_e_t *step_expr);
+bool gdp_rb_add_flag(gdp_rule_builder_t *rb, const char *name, const gdp_c_t *cond);
+void gdp_rb_set_pre(gdp_rule_builder_t *rb, const gdp_c_t *pre);
+void gdp_rb_set_assume(gdp_rule_builder_t *rb, const gdp_c_t *assume);
+bool gdp_rb_add_law(gdp_rule_builder_t *rb, const char *name, const gdp_c_t *holds);
+
+/* Expression & condition constructors */
+const gdp_e_t *gdp_e_var(gdp_arena_t *a, const char *name);
+const gdp_e_t *gdp_e_const(gdp_arena_t *a, uint64_t val);
+const gdp_e_t *gdp_e_add(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
+const gdp_e_t *gdp_e_sub(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
+const gdp_e_t *gdp_e_mul(gdp_arena_t *a, uint64_t k, const gdp_e_t *expr);
+const gdp_e_t *gdp_e_prod(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
+const gdp_e_t *gdp_e_min(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
+const gdp_e_t *gdp_e_max(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
+const gdp_e_t *gdp_e_if(gdp_arena_t *a, const gdp_c_t *cond, const gdp_e_t *then_e,
+                        const gdp_e_t *else_e);
+const gdp_e_t *gdp_e_get(gdp_arena_t *a, const char *map, const gdp_e_t *key);
+
+const gdp_c_t *gdp_c_lt(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
+const gdp_c_t *gdp_c_le(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
+const gdp_c_t *gdp_c_eq(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
+const gdp_c_t *gdp_c_not(gdp_arena_t *a, const gdp_c_t *x);
+const gdp_c_t *gdp_c_flag(gdp_arena_t *a, const char *name);
+const gdp_c_t *gdp_c_and(gdp_arena_t *a, const gdp_c_t *const *xs, size_t n);
+const gdp_c_t *gdp_c_or(gdp_arena_t *a, const gdp_c_t *const *xs, size_t n);
+
+/* Serialize rule builder to a JSON prove_laws RPC request payload (arena-allocated). */
+char *gdp_rb_to_prove_laws_json(const gdp_rule_builder_t *rb, size_t *out_len);
+
+/* =========================================================================
+ * Optional Zero-Transport-Trust FFI Bridge (c/src/gdp_wired_ffi_bridge.c)
+ * ========================================================================= */
+
+typedef enum gdp_bridge_mode {
+    GDP_BRIDGE_MODE_STATIC_CLI = 0, /* Pure static production mode: spawns CLI prover, no dlopen */
+    GDP_BRIDGE_MODE_DLOPEN = 1      /* Optional dev/test mode: dlopen(libgdp_wired_ffi.{so,dylib}) */
+} gdp_bridge_mode_t;
+
+typedef struct gdp_bridge gdp_bridge_t;
+
+gdp_bridge_t *gdp_bridge_open_dlopen(const char *lib_path, char *err_buf, size_t err_cap);
+gdp_bridge_t *gdp_bridge_open_cli(const char *cli_path, char *err_buf, size_t err_cap);
+void gdp_bridge_close(gdp_bridge_t *bridge);
+gdp_bridge_mode_t gdp_bridge_mode(const gdp_bridge_t *bridge);
+
+/*
+ * Raw untrusted RPC call (caller frees returned buffer via free()).
+ * WARNING: Output from the FFI bridge is UNTRUSTED until verified by gdp_wired_kernel.c!
+ */
+char *gdp_bridge_raw_call(gdp_bridge_t *bridge, const char *req_json, size_t req_len,
+                          size_t *out_len, char *err_buf, size_t err_cap);
+
+/*
+ * Zero-transport-trust prove & verify: sends `prove_laws` over FFI/CLI, extracts the returned
+ * Interchange certificate, and ALWAYS re-verifies it inside the pure-C23 trusted kernel before
+ * sealing `out_proof`. Refuses any unverified or tampered response!
+ */
+bool gdp_bridge_prove_and_verify_rule(gdp_bridge_t *bridge, const gdp_rule_builder_t *rb,
+                                      gdp_proof_t *out_proof, char *err_buf, size_t err_cap);
+
+/*
+ * Zero-transport-trust document verification: asks bridge for `goals_of` if needed, then ALWAYS
+ * checks the certificate locally through `gdp_check_interchange_json` before sealing `out_proof`.
+ */
+bool gdp_bridge_verify_document(gdp_bridge_t *bridge, const char *doc_json, size_t doc_len,
+                                gdp_proof_t *out_proof, char *err_buf, size_t err_cap);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GDP_WIRED_H */
