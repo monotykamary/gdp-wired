@@ -1,0 +1,41 @@
+{
+  "machine": {
+    "name": "budget_raw",
+    "params": ["cap"],
+    "inputs": ["amt"],
+    "state": [["used", { "op": "const", "value": 0 }]],
+    "step": {
+      "flags": [
+        [
+          "ok",
+          {
+            "op": "<=",
+            "a": { "op": "add", "a": { "op": "var", "name": "used" }, "b": { "op": "var", "name": "amt" } },
+            "b": { "op": "var", "name": "cap" }
+          }
+        ]
+      ],
+      "state": [
+        [
+          "used",
+          {
+            "op": "if",
+            "c": { "op": "flag", "name": "ok" },
+            "then": { "op": "add", "a": { "op": "var", "name": "used" }, "b": { "op": "var", "name": "amt" } },
+            "else": { "op": "var", "name": "used" }
+          }
+        ]
+      ]
+    }
+  },
+  "laws": [
+    {
+      "name": "under_cap",
+      "holds": {
+        "op": "<=",
+        "a": { "op": "var", "name": "used" },
+        "b": { "op": "var", "name": "cap" }
+      }
+    }
+  ]
+}

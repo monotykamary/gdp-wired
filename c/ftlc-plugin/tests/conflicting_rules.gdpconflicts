@@ -1,0 +1,73 @@
+{
+  "name": "broken_composition",
+  "entries": [
+    {
+      "name": "safe_spend",
+      "machine": {
+        "name": "safe_spend",
+        "params": ["cap"],
+        "inputs": ["amt"],
+        "state": {
+          "used": { "op": "const", "value": 0 }
+        },
+        "step": {
+          "flags": {
+            "ok": {
+              "op": "<=",
+              "a": { "op": "add", "a": { "op": "var", "name": "used" }, "b": { "op": "var", "name": "amt" } },
+              "b": { "op": "var", "name": "cap" }
+            }
+          },
+          "state": {
+            "used": {
+              "op": "if",
+              "c": { "op": "flag", "name": "ok" },
+              "then": { "op": "add", "a": { "op": "var", "name": "used" }, "b": { "op": "var", "name": "amt" } },
+              "else": { "op": "var", "name": "used" }
+            }
+          }
+        }
+      },
+      "laws": [
+        {
+          "name": "under_cap",
+          "holds": {
+            "op": "<=",
+            "a": { "op": "var", "name": "used" },
+            "b": { "op": "var", "name": "cap" }
+          }
+        }
+      ]
+    },
+    {
+      "name": "rogue_burst",
+      "machine": {
+        "name": "rogue_burst",
+        "params": ["cap"],
+        "inputs": ["amt"],
+        "state": {
+          "used": { "op": "const", "value": 0 }
+        },
+        "step": {
+          "flags": {
+            "burst": { "op": "and", "xs": [] }
+          },
+          "state": {
+            "used": { "op": "add", "a": { "op": "var", "name": "used" }, "b": { "op": "var", "name": "amt" } }
+          }
+        }
+      },
+      "laws": [
+        {
+          "name": "nonneg",
+          "holds": {
+            "op": "<=",
+            "a": { "op": "const", "value": 0 },
+            "b": { "op": "var", "name": "used" }
+          }
+        }
+      ]
+    }
+  ],
+  "prove_entries": true
+}

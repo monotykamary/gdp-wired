@@ -38,7 +38,7 @@ static bool verify_budget_state(const budget_state_t *st) {
 
 [[gdp::shield("ok")]]
 static int charge_account(budget_state_t *st, uint64_t amt) {
-    if (!st || !cert_json.proven || !cert_json.checked) return -1;
+    if (!verify_budget_state(st) || !cert_json.proven || !cert_json.checked) return -1;
     if (amt > st->cap - st->used) return -1;
     st->used += amt;
     st->steps++;

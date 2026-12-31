@@ -1,0 +1,82 @@
+{
+  "name": "wallet_policy",
+  "entries": [
+    {
+      "name": "spend_rule",
+      "machine": {
+        "name": "spend_rule",
+        "params": ["cap"],
+        "inputs": ["amt"],
+        "state": {
+          "used": { "op": "const", "value": 0 }
+        },
+        "step": {
+          "flags": {
+            "ok": {
+              "op": "<=",
+              "a": { "op": "add", "a": { "op": "var", "name": "used" }, "b": { "op": "var", "name": "amt" } },
+              "b": { "op": "var", "name": "cap" }
+            }
+          },
+          "state": {
+            "used": {
+              "op": "if",
+              "c": { "op": "flag", "name": "ok" },
+              "then": { "op": "add", "a": { "op": "var", "name": "used" }, "b": { "op": "var", "name": "amt" } },
+              "else": { "op": "var", "name": "used" }
+            }
+          }
+        }
+      },
+      "laws": [
+        {
+          "name": "under_cap",
+          "holds": {
+            "op": "<=",
+            "a": { "op": "var", "name": "used" },
+            "b": { "op": "var", "name": "cap" }
+          }
+        }
+      ]
+    },
+    {
+      "name": "refund_rule",
+      "machine": {
+        "name": "refund_rule",
+        "params": ["cap"],
+        "inputs": ["amt"],
+        "state": {
+          "used": { "op": "const", "value": 0 }
+        },
+        "step": {
+          "flags": {
+            "can_refund": {
+              "op": "<=",
+              "a": { "op": "var", "name": "amt" },
+              "b": { "op": "var", "name": "used" }
+            }
+          },
+          "state": {
+            "used": {
+              "op": "if",
+              "c": { "op": "flag", "name": "can_refund" },
+              "then": { "op": "sub", "a": { "op": "var", "name": "used" }, "b": { "op": "var", "name": "amt" } },
+              "else": { "op": "var", "name": "used" }
+            }
+          }
+        }
+      },
+      "laws": [
+        {
+          "name": "under_cap",
+          "holds": {
+            "op": "<=",
+            "a": { "op": "var", "name": "used" },
+            "b": { "op": "var", "name": "cap" }
+          }
+        }
+      ]
+    }
+  ],
+  "prove_entries": true
+}

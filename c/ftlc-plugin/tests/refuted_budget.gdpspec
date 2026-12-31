@@ -1,0 +1,34 @@
+{
+  "machine": {
+    "name": "broken_budget",
+    "params": ["cap"],
+    "inputs": ["amt"],
+    "state": {
+      "used": { "op": "const", "value": 0 }
+    },
+    "step": {
+      "flags": {
+        "ok": { "op": "and", "xs": [] }
+      },
+      "state": {
+        "used": {
+          "op": "if",
+          "c": { "op": "flag", "name": "ok" },
+          "then": { "op": "add", "a": { "op": "var", "name": "used" }, "b": { "op": "var", "name": "amt" } },
+          "else": { "op": "var", "name": "used" }
+        }
+      }
+    }
+  },
+  "laws": [
+    {
+      "name": "never_over",
+      "holds": {
+        "op": "<=",
+        "a": { "op": "var", "name": "used" },
+        "b": { "op": "var", "name": "cap" }
+      }
+    }
+  ],
+  "suggest_guard": true
+}

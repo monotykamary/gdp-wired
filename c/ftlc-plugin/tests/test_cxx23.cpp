@@ -18,7 +18,7 @@ static_assert(cert.sha256.size() == 64);
 __import("budget.gdp");
 static_assert(budget_CERT.proven && budget_CERT.checked && budget_CERT.goal_count == 1);
 
-[[gdp::verified]]
+[[gdp::verified("sha256:84f0145b52f44e908936254e7e18b6eea7beea07121ca05cbde6e27c7e6d2c79")]]
 static bool check_state(const budget_params_t& p, const budget_state_t& s) noexcept {
     return budget_check_laws(&p, &s);
 }
