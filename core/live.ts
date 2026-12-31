@@ -24,6 +24,7 @@ import {isSourceBound} from './source-check.ts'
 import {withStageDeadline} from './dsl-deadline.ts'
 import {BudgetExpired, WallExpired} from './wall.ts'
 import {WatchdogExpired} from './search-watchdog.ts'
+import {findAdversaryRingWithGames, synthesizeLivenessWithGames} from './game-synth.ts'
 
 type Env = Record<string, number>
 // `rule`: the rule the machine is, for inferLaws (which draws its runs and states by the rule's kinds).
@@ -253,16 +254,26 @@ export function leadsByTerms(m: Machine, laws: Law[], l: Liveness, draws: Draws,
     }
     if (!learnt) break
   }
-  if (!best) return {proven: false, checked: false, why: `no rank of the rule's terms that the ${steps.length} steps sampled allow`}
+  if (!best) {
+    if (until - clock() > 250) {
+      const gs = synthesizeLivenessWithGames(m, laws, l, draws, {ms: until - clock(), refute: refutedBy})
+      if (gs.proven && gs.checked) return gs
+    }
+    return {proven: false, checked: false, why: `no rank of the rule's terms that the ${steps.length} steps sampled allow`}
+  }
   // the first rank with the invariants its goals need
   const rank = best, lv: Liveness = goalOf(rank), ms = until - clock()
   if (ms > 300) {
-    const {stay, cover, helps} = livenessParts(m, lv), inf = inferLaws(draws.rule ?? m, laws, [stay, cover, ...helps], {ms, ...(opts.everystate ? {everystate: opts.everystate} : {})})
+    const {stay, cover, helps} = livenessParts(m, lv), inf = inferLaws(draws.rule ?? m, laws, [stay, cover, ...helps], {ms: ms * 0.65, ...(opts.everystate ? {everystate: opts.everystate} : {})})
     const kept = inf.found.filter(f => !f.law.some?.length), more = kept.map(f => f.law)
     if (inf.proven && more.length) {
       const again = withStageDeadline(until, () => proveLiveness(m, [...laws, ...more], lv), () => undefined)
       if (again?.proven && again.checked) return {proven: true, checked: true, rank, levels: lv.levels, laws: more, evidence: {machine: m, laws: [...laws, ...more], liveness: lv, report: again}, found: {rank: text(rank), laws: kept.map(f => f.text)}}
     }
+  }
+  if (until - clock() > 250) {
+    const gs = synthesizeLivenessWithGames(m, laws, l, draws, {ms: until - clock(), refute: refutedBy})
+    if (gs.proven && gs.checked) return gs
   }
   const failed = last?.failed ? {goal: last.failed.goal, stuck: last.failed.stuck, ...(last.failed.witness ? {witness: last.failed.witness} : {})} : {}
   return {proven: false, checked: false, rank, found: {rank: text(rank), laws: []}, ...failed, why: `rank ${text(rank)} of the rule's terms, from ${steps.length} steps sampled; the kernel's goals not proven with it`}
@@ -570,6 +581,10 @@ export function findRing(m: Machine, laws: Law[], l: Liveness, draws: Draws, opt
         st = run.step(ps, st, req); stem.push(req)
       } catch { /* refused: another */ }
     }
+  }
+  if (!first?.verdict.refuted && until - clock() > 250) {
+    const adv = findAdversaryRingWithGames(m, laws, l, draws, refutedBy, {ms: until - clock()})
+    if (adv?.verdict.refuted) return adv
   }
   return first
 }

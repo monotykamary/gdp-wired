@@ -38,6 +38,7 @@ import {withStageDeadline} from './dsl-deadline.ts'
 import {bgcd} from './q.ts'
 import {type Generators, type Relation, generators, houdini, relationOf, tightBounds} from './relation.ts'
 import type {StepLaw} from '../kernel/kernel.ts'
+import {synthesizeLivenessWithGames, synthesizeLoopRankWithGames} from './game-synth.ts'
 
 export type Claim = {name: string, hyps?: C[], concl: C}
 export type CycleOptions = {ms?: number, depth?: number, values?: Record<string, (...xs: number[]) => number>,
@@ -1341,6 +1342,11 @@ export function findRank(l: Loop, laws: Law[] = [], opts: {ms?: number} = {}): R
   tried = quadratic(rest, Math.min(until, clock() + (opts.ms ?? 10_000) / 4))
   const late = tried.find(t => 'trees' in t.verdict)
   if (late && 'trees' in late.verdict) return done(late.rank, late.verdict.trees)
+  // Game-theoretic parity / mean-payoff amortized potential fallback (verified strictly by loopObligations + check).
+  if (until - clock() > 250) {
+    const gs = synthesizeLoopRankWithGames(l, laws, {ms: until - clock()})
+    if (gs.proven && gs.checked) return gs
+  }
   if (!base || 'trees' in base.verdict) return {proven: false, checked: false, why: `no rank, linear or of degree 2, in order, drops on every turn of ${edges.size} sampled; the relation: ${relWhy}`}
   const text = `(${base.rank.map(showE).join(', ')})`, first = base.verdict
   return {proven: false, checked: false, rank: base.rank, found: {rank: text, laws: []}, goal: first.goal, stuck: first.stuck, ...(first.witness ? {witness: first.witness} : {}), why: `rank ${text} from the runs; no invariant found that it needs; the relation: ${relWhy}`}
@@ -1431,7 +1437,13 @@ export function findLeadsTo(m: Machine, laws: Law[], l: Liveness, sample: Sample
   const fitted = comps.length && !left ? comps.map(c => compE(c, 0, node, shared)) : undefined
   // Past the fit, the invariants a rank needs: the fitted one's, or else rank 0's where the runs allow it.
   const rank = fitted ?? (strong.size ? undefined : [zero])
-  if (!rank) return {proven: false, checked: false, why: noRank}
+  if (!rank) {
+    if (until - clock() > 300) {
+      const gs = synthesizeLivenessWithGames(m, laws, l, sample, {ms: Math.min(until - clock(), Math.max(500, (until - clock()) / 3))})
+      if (gs.proven && gs.checked) return gs
+    }
+    return {proven: false, checked: false, why: noRank}
+  }
   const text = rankText(rank), lv: Liveness = {...l, rank}
   const first = tried.get(id(rank)) ?? withStageDeadline(until, () => proveLiveness(m, laws, lv), () => undefined)
   if (first?.proven && first.checked) return {proven: true, checked: true, rank, levels: first.levels, laws: [], evidence: {machine: m, laws, liveness: {...lv, ...(first.levels ? {levels: first.levels} : {})}, report: first}, found: {rank: text, laws: []}}
@@ -1444,6 +1456,10 @@ export function findLeadsTo(m: Machine, laws: Law[], l: Liveness, sample: Sample
       const again = withStageDeadline(until, () => proveLiveness(m, [...laws, ...more], lv), () => undefined)
       if (again?.proven && again.checked) return {proven: true, checked: true, rank, levels: again.levels, laws: more, evidence: {machine: m, laws: [...laws, ...more], liveness: {...lv, ...(again.levels ? {levels: again.levels} : {})}, report: again}, found: {rank: text, laws: kept.map(f => f.text)}}
     }
+  }
+  if (until - clock() > 300) {
+    const gs = synthesizeLivenessWithGames(m, laws, l, sample, {ms: Math.min(until - clock(), Math.max(500, (until - clock()) / 3))})
+    if (gs.proven && gs.checked) return gs
   }
   const failed = first?.failed ? {goal: first.failed.goal, stuck: first.failed.stuck, ...(first.failed.witness ? {witness: first.failed.witness} : {})} : {}
   if (!fitted) return {proven: false, checked: false, ...failed, why: `${noRank}; rank ${text}, which the runs allow, not proven, nor with the invariants found`}

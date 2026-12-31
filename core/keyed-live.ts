@@ -2,8 +2,9 @@
 // fresh symbolic observer parameter `k` and discharging the liveness obligation through the existing trusted
 // `proveLeadsTo` kernel (`Live.lean`). Zero new trusted code.
 import {type Cond, type Kind, type Liveness, type ProveOptions, type Rule, type TermLike, type Verdict, Rule as RuleClass, Term, nat, proveLeadsTo} from './dsl.ts'
-import type {Law} from './machine.ts'
+import type {Law, Rand} from './machine.ts'
 import {inheritSource} from './source-check.ts'
+import {synthesizeLivenessWithGames} from './game-synth.ts'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyRule = Rule<any, any, any, any, any, any, any, any>
@@ -97,5 +98,42 @@ export function proveLeadsToForAll<R extends AnyRule>(
   opts: ProveOptions = {},
 ): Verdict & {keyParam: string} {
   const verdict = proveLeadsTo(kl.parameterizedRule, laws, kl.liveness, opts)
+  if (
+    !verdict.proven &&
+    opts.search !== false &&
+    Array.isArray(kl.liveness.rank) &&
+    !kl.liveness.rank.length
+  ) {
+    const pr = kl.parameterizedRule
+    const ms = typeof opts.search === 'object' && opts.search.ms ? opts.search.ms : 8_000
+    const draws = {
+      params: (rand: Rand, bound: number) => pr.randomParams(rand, bound),
+      input: (rand: Rand, bound: number, ps: Record<string, number>) => pr.randomInput(rand, bound, ps),
+      state: (rand: Rand, bound: number) =>
+        Object.assign({}, ...pr.kindsOfState().map(([n, kd]: [string, {random: (n: string, r: Rand, b: number) => Record<string, number>}]) => kd.random(n, rand, bound))),
+      rule: pr,
+    }
+    const gs = synthesizeLivenessWithGames(pr.machine, [...pr.kindLaws(), ...laws], kl.liveness, draws, {
+      ms,
+      keyParam: kl.keyParam,
+    })
+    if (gs.proven && gs.checked) {
+      return {
+        proven: true,
+        checked: true,
+        ...(gs.rank ? {rank: gs.rank} : {}),
+        ...(gs.levels ? {levels: gs.levels} : {}),
+        ...(gs.found
+          ? {
+            found: {
+              rank: gs.found.rank,
+              ...(gs.laws?.length ? {laws: gs.laws.map((law, i) => ({law, text: gs.found!.laws[i] ?? law.name}))} : {}),
+            },
+          }
+          : {}),
+        keyParam: kl.keyParam,
+      }
+    }
+  }
   return {...verdict, keyParam: kl.keyParam}
 }
