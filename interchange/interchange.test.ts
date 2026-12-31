@@ -258,7 +258,7 @@ test('1.2: dagGoals round-trips, enforces version gating, checks pebbling-18 + c
   const allDocs: [string, Document, boolean][] = [
     ['pebbling18.json', doc18, true],
     ['col.json', docCol, true],
-    ...tampers.map(([w, d], i): [string, Document, boolean] => [`tamper${i}.json`, d, false]),
+    ...tampers.map(([_w, d], i): [string, Document, boolean] => [`tamper${i}.json`, d, false]),
   ]
   const paths = allDocs.map(([name, d]) => { const f = join(dir, name); writeFileSync(f, JSON.stringify(d)); return f })
   const cli = Bun.spawnSync(['bun', join(import.meta.dir, 'cli.ts'), '--json', ...paths], {stdout: 'pipe'})

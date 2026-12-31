@@ -618,7 +618,7 @@ export function fromInterchange(doc: unknown): Certificate {
   if (!VERSIONS.includes(head.version as string)) fail('version', `one of ${VERSIONS.join(', ')} (this reader's)`)
   if (head.version === '1.0' && head.kind === 'liveness' && isObj(head.liveness) && ('fairness' in head.liveness || 'levels' in head.liveness)) fail('liveness', 'no fairness or levels in a 1.0 document (1.1\'s)')
   if (head.version === '1.0' && head.kind === 'termination' && JSON.stringify(head.measures ?? []).includes('"fold"')) fail('measures', 'no fold in a 1.0 document (1.1\'s)')
-  if (head.version !== '1.2' && head.kind === 'dagGoals') fail('kind', `no dagGoals in a ${String(head.version)} document (1.2's)`)
+  if (head.version !== '1.2' && head.kind === 'dagGoals') fail('kind', `no dagGoals in a ${typeof head.version === 'string' ? head.version : JSON.stringify(head.version)} document (1.2's)`)
   const kind = head.kind as Kind
   if (!KINDS.includes(kind)) fail('kind', `one of ${KINDS.join(', ')}`)
   const o = obj(head, 'document', ['format', 'version', 'kind', ...FIELDS[kind].required], ['meta', 'columns', ...(FIELDS[kind].optional ?? [])])

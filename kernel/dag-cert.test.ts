@@ -2,7 +2,7 @@
 // separation tests for `kernel/dag-cert.ts` and CDCL DAG certificate emission (`kernel/cdcl.ts`).
 import {expect, test} from 'bun:test'
 import {type C, type E, seeded} from '../core/machine.ts'
-import type {Lin, Step} from '../core/solver.ts'
+import type {Lin} from '../core/solver.ts'
 import {type Goal, type Path, canon, check} from './kernel.ts'
 import {
   type DagCert,

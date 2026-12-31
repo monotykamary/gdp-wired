@@ -617,7 +617,7 @@ export async function verifyFactProof(
               return {
                 kind: 'refused',
                 reason: 'comparator',
-                detail: `lake comparator JSON judgement was '${String(obj.judgement)}': ${compRes.log.slice(0, 2000)}`,
+                detail: `lake comparator JSON judgement was '${typeof obj.judgement === 'string' ? obj.judgement : JSON.stringify(obj.judgement)}': ${compRes.log.slice(0, 2000)}`,
               }
             }
             for (const [kName, kRep] of Object.entries(obj.report?.kernel_reports ?? {})) {
