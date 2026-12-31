@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test'
-import {bool, forall, loop, nat, oneOf, proveLeadsTo, proveLoop, proveRule, refuteLeadsTo, rule, when, yes} from './dsl.ts'
+import {forall, loop, nat, oneOf, proveLeadsTo, proveRule, rule, when} from './dsl.ts'
 import {checkRecur, loopObligations} from '../kernel/kernel.ts'
 import {evalC, evalE, interpret, seeded} from './machine.ts'
 import {allowed} from './watch.ts'
@@ -13,17 +13,20 @@ import {
   type Player,
   type SuccinctMeasure,
   type WeightedGame,
+  buildPredicateTreeE,
+  canonicalizePredicate,
   compareOrderedString,
   compareSuccinctMeasure,
   extractAdversaryCycle,
   findAdversaryRingWithGames,
   karpMinCycleMean,
+  minePredicatesLoop,
+  minePredicatesMachine,
   progSuccinct,
   solveEnergyGame,
   solveMeanPayoffGame,
   solveParityGame,
   synthesizeEnergyInvariant,
-  synthesizeLivenessWithGames,
   synthesizeLoopNonTermWithGames,
   synthesizeLoopRankWithGames,
   verifyEnergySolution,
@@ -98,7 +101,7 @@ describe('core/game-synth: quasi-polynomial parity game solver (Jurdziński–La
     const cyc = extractAdversaryCycle(game, sol, 4)
     expect(cyc).toBeDefined()
     expect(cyc!.maxPriority % 2).toBe(1)
-    expect(cyc!.cycle.sort()).toEqual([4, 5])
+    expect(cyc!.cycle.sort((a, b) => a - b)).toEqual([4, 5])
   })
 
   test('certified correctness across randomized 2-player multi-priority parity games (up to 6 priorities)', () => {
@@ -449,4 +452,441 @@ describe('core/game-synth: end-to-end trusted kernel verification (proven && che
     expect(checkRecur(starvingLoop.loop, nt.recur!)).toBe(true)
     expect(nt.cycle?.cycle.length).toBeGreaterThan(0)
   }, 30_000)
+})
+
+describe('core/game-synth: predicate-abstracted mode extraction & CEGAR (zero explicit mode vars)', () => {
+  test('predicate canonicalization, flag-inlined mining, and don\'t-care decision-tree lifting', () => {
+    const x = {op: 'var' as const, name: 'x'}
+    const hi = {op: 'var' as const, name: 'hi'}
+    const lo = {op: 'var' as const, name: 'lo'}
+    const k = (value: number) => ({op: 'const' as const, value})
+
+    // Zero comparisons collapse to `x = 0`.
+    const zEq = {op: '=' as const, a: x, b: k(0)}
+    expect(canonicalizePredicate({op: '<', a: k(0), b: x})).toEqual(zEq)
+    expect(canonicalizePredicate({op: '<=', a: k(1), b: x})).toEqual(zEq)
+    expect(canonicalizePredicate({op: '<=', a: x, b: k(0)})).toEqual(zEq)
+    expect(canonicalizePredicate({op: '<', a: x, b: k(1)})).toEqual(zEq)
+    expect(canonicalizePredicate({op: '=', a: k(0), b: x})).toEqual(zEq)
+
+    // Constant thresholds collapse (`x < 3`, `3 <= x`, `x <= 2` -> `x <= 2`).
+    const le2 = {op: '<=' as const, a: x, b: k(2)}
+    expect(canonicalizePredicate({op: '<', a: x, b: k(3)})).toEqual(le2)
+    expect(canonicalizePredicate({op: '<=', a: k(3), b: x})).toEqual(le2)
+    expect(canonicalizePredicate({op: '<=', a: x, b: k(2)})).toEqual(le2)
+
+    // Symbolic thresholds collapse (`x < hi` and `hi <= x` -> `hi <= x`).
+    expect(canonicalizePredicate({op: '<', a: x, b: hi})).toEqual({op: '<=', a: hi, b: x})
+    expect(canonicalizePredicate({op: '<=', a: hi, b: x})).toEqual({op: '<=', a: hi, b: x})
+
+    // Mining extracts guards through inlined step flags and ignores input-only guards.
+    const flaggedMachine = {
+      name: 'flagged',
+      params: ['lo', 'hi'],
+      inputs: ['op'],
+      state: {load: k(0), tokens: k(10)},
+      step: {
+        flags: {
+          lowLoad: {op: '<=' as const, a: {op: 'var' as const, name: 'load'}, b: lo},
+          highLoad: {op: '<=' as const, a: hi, b: {op: 'var' as const, name: 'load'}},
+          isStep: {op: '=' as const, a: {op: 'var' as const, name: 'op'}, b: k(1)},
+        },
+        state: {
+          load: {
+            op: 'if' as const,
+            c: {op: 'and' as const, xs: [{op: 'flag' as const, name: 'isStep'}, {op: 'flag' as const, name: 'lowLoad'}]},
+            then: hi,
+            else: {op: 'var' as const, name: 'load'},
+          },
+          tokens: {
+            op: 'if' as const,
+            c: {op: 'flag' as const, name: 'highLoad'},
+            then: {op: 'sub' as const, a: {op: 'var' as const, name: 'tokens'}, b: k(1)},
+            else: {op: 'var' as const, name: 'tokens'},
+          },
+        },
+      },
+    }
+    const mined = minePredicatesMachine(flaggedMachine, [])
+    expect(mined).toContainEqual({op: '<=', a: {op: 'var', name: 'load'}, b: lo})
+    expect(mined).toContainEqual({op: '<=', a: hi, b: {op: 'var', name: 'load'}})
+    expect(mined.some(p => JSON.stringify(p).includes('"name":"op"'))).toBe(false)
+
+    // Decision-tree lifting ignores unreachable masks and irrelevant predicates.
+    const p0 = {op: '<=' as const, a: {op: 'var' as const, name: 'load'}, b: lo}
+    const p1 = {op: '<=' as const, a: hi, b: {op: 'var' as const, name: 'load'}}
+    const pUnused = {op: '=' as const, a: {op: 'var' as const, name: 'other'}, b: k(0)}
+    const tree = buildPredicateTreeE([p0, p1, pUnused], [
+      {mask: 0b001, value: 0}, // p0=T, p1=F -> 0
+      {mask: 0b010, value: 4}, // p0=F, p1=T -> 4
+      {mask: 0b000, value: 1}, // p0=F, p1=F -> 1
+    ])
+    expect(JSON.stringify(tree)).not.toContain('"other"')
+    expect(tree).toEqual({
+      op: 'if',
+      c: p0,
+      then: k(0),
+      else: {op: 'if', c: p1, then: k(4), else: k(1)},
+    })
+  })
+
+  test('hysteresis rate limiter (load <= lo / load >= hi, zero mode var): liveness + energy invariant proven, broken starving variant replayed', () => {
+    // 1. Hysteresis rate-limiter liveness (symbolic thresholds `lo + 1 < hi`, ZERO mode variable!)
+    const hysteresisLive = (broken = false) =>
+      rule(`hysteresis-live-${broken ? 'bad' : 'ok'}`)
+        .params({lo: nat, hi: nat, n: nat})
+        .pre(({lo, hi}) => lo.plus(1).lt(hi))
+        .inputs({op: oneOf('idle', 'step')})
+        .state({load: 0, work: ({n}) => n})
+        .step(({op, load, work, lo, hi}) => {
+          const act = op.is('step').and(work.gt(0))
+          return {
+            load: when(
+              act,
+              when(load.atMost(lo), hi, when(load.atLeast(hi), lo.plus(1), lo)),
+              load,
+            ),
+            work: when(
+              act,
+              when(load.atMost(lo), broken ? work.plus(2) : work.plus(1), work.minus(1)),
+              work,
+            ),
+          }
+        })
+
+    const okLive = hysteresisLive(false)
+    const drains = okLive.leadsTo('hysteresis workload drains', {
+      from: ({work}) => work.gt(0),
+      to: ({work}) => work.eq(0),
+      helpful: () => ({op: 1}),
+    })
+    const liveVerdict = proveLeadsTo(okLive, [], drains, {ms: 15_000})
+    expect(liveVerdict.proven).toBe(true)
+    expect(liveVerdict.checked).toBe(true)
+    expect(liveVerdict.found?.rank).toMatch(/3·work/)
+
+    const badLive = hysteresisLive(true)
+    const badDrains = badLive.leadsTo('broken hysteresis workload drains', {
+      from: ({work}) => work.gt(0),
+      to: ({work}) => work.eq(0),
+      helpful: () => ({op: 1}),
+    })
+    const badLiveRes = proveLeadsTo(badLive, [], badDrains, {ms: 5_000})
+    expect(badLiveRes.proven).toBe(false)
+    const badLiveDraws = {
+      params: (r: (k: number) => number, b: number) => ({lo: r(b + 1), hi: r(b + 1), n: 1 + r(b + 1)}),
+      input: (r: (k: number) => number) => ({op: r(2)}),
+      rule: badLive,
+    }
+    const badRefute = findAdversaryRingWithGames(badLive.machine, badLive.kindLaws(), badDrains, badLiveDraws, refutedBy, {ms: 8_000})
+    expect(badRefute?.verdict.refuted).toBe(true)
+    expect(refutedBy(badLive.machine, badLive.kindLaws(), badDrains, badRefute!.ring).refuted).toBe(true)
+
+    // 2. Hysteresis rate-limiter energy invariant (NO `modeVar`, symbolic `lo + 1 < hi`!)
+    const makeHysteresisEnergy = (refill: number) =>
+      rule(`hysteresis-energy-r${refill}`)
+        .params({lo: nat, hi: nat, init: nat})
+        .pre(({lo, hi}) => lo.plus(1).lt(hi))
+        .inputs({op: oneOf('normal', 'heavy')})
+        .state({load: 0, tokens: ({init}) => init})
+        .step(({op, load, tokens, lo, hi}) => ({
+          load: when(load.atMost(lo), hi, when(load.atLeast(hi), lo.plus(1), lo)),
+          tokens: when(
+            load.atMost(lo),
+            tokens.plus(refill),
+            when(
+              load.atLeast(hi),
+              when(op.is('heavy'), tokens.minus(3), tokens.minus(2)),
+              tokens.minus(1),
+            ),
+          ),
+        }))
+
+    const safeEnergy = makeHysteresisEnergy(4)
+    const safeRes = synthesizeEnergyInvariant(safeEnergy.machine, safeEnergy.kindLaws(), {
+      resource: {op: 'var', name: 'tokens'},
+      ms: 10_000,
+    })
+    expect(safeRes.proven).toBe(true)
+    expect(safeRes.checked).toBe(true)
+    expect(safeRes.law).toBeDefined()
+    expect((safeRes.predicates ?? []).length).toBeGreaterThanOrEqual(2)
+    // Independently re-check in unmodified kernel via `proveRule`!
+    const recheck = proveRule(safeEnergy, [safeRes.law!])
+    expect(recheck.proven).toBe(true)
+    expect(recheck.checked).toBe(true)
+
+    const brokenEnergy = makeHysteresisEnergy(3)
+    const badRes = synthesizeEnergyInvariant(brokenEnergy.machine, brokenEnergy.kindLaws(), {
+      resource: {op: 'var', name: 'tokens'},
+      ms: 10_000,
+    })
+    expect(badRes.proven).toBe(false)
+    expect(badRes.counterexample).toBeDefined()
+    expect(qeq(badRes.counterexample!.cycleMean, q(-1, 3))).toBe(true)
+    expect(badRes.counterexample!.finalResource).toBe(0)
+    expect(badRes.counterexample!.trace.length).toBeGreaterThan(0)
+    const run = interpret(brokenEnergy.machine)
+    let st = run.init(badRes.counterexample!.params)
+    for (const req of badRes.counterexample!.trace) {
+      expect(allowed(brokenEnergy.machine, run, badRes.counterexample!.params, st, req)).toBe(true)
+      st = run.step(badRes.counterexample!.params, st, req)
+    }
+    expect(st.scalars.tokens).toBe(0)
+  }, 45_000)
+
+  test('multi-tier retry/backoff counter (attempts < 3 / cooldown == 0, unbounded backoff, zero mode var): proven & broken refuted', () => {
+    const makeRetry = (broken = false) =>
+      rule(`multi-tier-retry-${broken ? 'bad' : 'ok'}`)
+        .params({n: nat, backoff: nat})
+        .inputs({op: oneOf('idle', 'step')})
+        .state({attempts: 0, cooldown: 0, work: ({n}) => n})
+        .step(({op, attempts, cooldown, work, backoff}) => {
+          const act = op.is('step').and(work.gt(0))
+          const cooling = cooldown.gt(0)
+          return {
+            cooldown: when(
+              act,
+              when(cooling, cooldown.minus(1), when(attempts.lt(3), backoff, 0)),
+              cooldown,
+            ),
+            attempts: when(
+              act.and(cooling.not()),
+              when(attempts.eq(0), 1, when(attempts.eq(1), 2, when(attempts.lt(3), 3, 0))),
+              attempts,
+            ),
+            work: when(
+              act.and(cooling.not()),
+              when(attempts.eq(0), broken ? work.plus(3) : work.plus(1), work.minus(1)),
+              work,
+            ),
+          }
+        })
+
+    const ok = makeRetry(false)
+    const live = ok.leadsTo('retry backoff drains work', {
+      from: ({work}) => work.gt(0),
+      to: ({work}) => work.eq(0),
+      helpful: () => ({op: 1}),
+    })
+    const verdict = proveLeadsTo(ok, [], live, {ms: 15_000})
+    expect(verdict.proven).toBe(true)
+    expect(verdict.checked).toBe(true)
+
+    const bad = makeRetry(true)
+    const badLive = bad.leadsTo('broken retry backoff drains work', {
+      from: ({work}) => work.gt(0),
+      to: ({work}) => work.eq(0),
+      helpful: () => ({op: 1}),
+    })
+    expect(proveLeadsTo(bad, [], badLive, {ms: 5_000}).proven).toBe(false)
+    const badRetryDraws = {
+      params: (r: (k: number) => number, b: number) => ({n: 1 + r(b + 1), backoff: r(3)}),
+      input: (r: (k: number) => number) => ({op: r(2)}),
+      rule: bad,
+    }
+    const ref = findAdversaryRingWithGames(bad.machine, bad.kindLaws(), badLive, badRetryDraws, refutedBy, {ms: 8_000})
+    expect(ref?.verdict.refuted).toBe(true)
+    expect(refutedBy(bad.machine, bad.kindLaws(), badLive, ref!.ring).refuted).toBe(true)
+  }, 45_000)
+
+  test('spurious-cycle CEGAR refinement: symbolic cooldown-gated amortized loop & energy bucket (only 1 coarse guard in AST!)', () => {
+    // 1. Loop with symbolic threshold `cooldown <= lo` (ONLY `cooldown <= lo` in AST, unbounded `lo`!):
+    // Explicit discrete mode tables CANNOT prove it; initial 1-predicate abstraction `{cooldown <= lo}`
+    // has a genuine spurious adversary cycle `M0 -> M1 -> M0`! CEGAR detects spuriousness via concrete
+    // replay, synthesizes `cooldown <= lo + 1`, and proves termination with ZERO extra laws (`laws = []`)!
+    const symCooldownLoop = loop('cegar-sym-cooldown-drain')
+      .params({n: nat, lo: nat})
+      .state({cooldown: ({lo}) => lo, work: ({n}) => n})
+      .while(({work}) => work.gt(0))
+      .body(({cooldown, work, lo}) => ({
+        cooldown: when(cooldown.atMost(lo), lo.plus(2), cooldown.minus(1)),
+        work: when(cooldown.atMost(lo), work.plus(1), work.minus(1)),
+      }))
+
+    expect(minePredicatesLoop(symCooldownLoop.loop, []).some(p => JSON.stringify(p).includes('"op":"add"'))).toBe(false)
+    const direct = synthesizeLoopRankWithGames(symCooldownLoop.loop, [], {ms: 10_000})
+    expect(direct.proven).toBe(true)
+    expect(direct.checked).toBe(true)
+    expect(direct.cegarRounds ?? 0).toBeGreaterThanOrEqual(1)
+    expect(loopObligations(symCooldownLoop.loop, [], direct.rank!).length).toBeGreaterThan(0)
+
+    // End-to-end through `findRank` / `proveLoop`:
+    const hooked = findRank(symCooldownLoop.loop, [], {ms: 10_000})
+    expect(hooked.proven).toBe(true)
+    expect(hooked.checked).toBe(true)
+
+    // Broken starving cooldown loop (`work += 2` at `cooldown == 0`, `-1, -1` -> net 0 forever!):
+    const brokenCooldownLoop = loop('broken-cegar-cooldown')
+      .params({n: nat})
+      .state({cooldown: 0, work: ({n}) => n})
+      .while(({work}) => work.gt(0))
+      .body(({cooldown, work}) => ({
+        cooldown: when(cooldown.eq(0), 2, cooldown.minus(1)),
+        work: when(cooldown.eq(0), work.plus(2), work.minus(1)),
+      }))
+    const nt = synthesizeLoopNonTermWithGames(brokenCooldownLoop.loop, {ms: 8_000})
+    expect(nt.proven).toBe(true)
+    expect(nt.checked).toBe(true)
+    expect(checkRecur(brokenCooldownLoop.loop, nt.recur!)).toBe(true)
+
+    // 2. Energy invariant with ONLY `cooldown == 0` in AST: initial `{cooldown == 0}` has spurious
+    // negative self-loop `M1 -> M1 (-1)`! CEGAR refines `cooldown <= 1`, `cooldown <= 2` and proves
+    // the exact credit invariant (with inferred inductive bound `cooldown <= 3`)!
+    const makeCooldownBucket = (refill: number) =>
+      rule(`cegar-cooldown-bucket-r${refill}`)
+        .params({init: nat})
+        .inputs({op: oneOf('tick')})
+        .state({cooldown: 0, tokens: ({init}) => init})
+        .step(({cooldown, tokens}) => ({
+          cooldown: when(cooldown.eq(0), 3, cooldown.minus(1)),
+          tokens: when(cooldown.eq(0), tokens.plus(refill), tokens.minus(1)),
+        }))
+
+    const safeBucket = makeCooldownBucket(3)
+    const safeBRes = synthesizeEnergyInvariant(safeBucket.machine, safeBucket.kindLaws(), {
+      resource: {op: 'var', name: 'tokens'},
+      ms: 12_000,
+    })
+    expect(safeBRes.proven).toBe(true)
+    expect(safeBRes.checked).toBe(true)
+    expect(safeBRes.cegarRounds ?? 0).toBeGreaterThanOrEqual(2)
+    expect(safeBRes.law).toBeDefined()
+    const allSafeLaws = [...(safeBRes.helperLaws ?? []), safeBRes.law!]
+    const recheckB = proveRule(safeBucket, allSafeLaws)
+    expect(recheckB.proven).toBe(true)
+    expect(recheckB.checked).toBe(true)
+
+    const badBucket = makeCooldownBucket(2)
+    const badBRes = synthesizeEnergyInvariant(badBucket.machine, badBucket.kindLaws(), {
+      resource: {op: 'var', name: 'tokens'},
+      ms: 12_000,
+    })
+    expect(badBRes.proven).toBe(false)
+    expect(badBRes.counterexample).toBeDefined()
+    expect(qeq(badBRes.counterexample!.cycleMean, q(-1, 4))).toBe(true)
+    expect(badBRes.counterexample!.finalResource).toBe(0)
+    const runB = interpret(badBucket.machine)
+    let stB = runB.init(badBRes.counterexample!.params)
+    for (const req of badBRes.counterexample!.trace) {
+      expect(allowed(badBucket.machine, runB, badBRes.counterexample!.params, stB, req)).toBe(true)
+      stB = runB.step(badBRes.counterexample!.params, stB, req)
+    }
+    expect(stB.scalars.tokens).toBe(0)
+  }, 45_000)
+
+  test('dual-bucket credit drainer (zero mode var, symbolic tank capacities): energy invariant + amortized loop proven, broken replayed', () => {
+    // 1. Dual-bucket energy invariant requiring BOTH `tankA == 0` AND `tankB == 0` predicates!
+    const makeDualBucket = (refill: number) =>
+      rule(`dual-bucket-r${refill}`)
+        .params({init: nat, capA: nat, capB: nat})
+        .pre(({capA, capB}) => capA.gt(0).and(capB.gt(0)))
+        .inputs({op: oneOf('tick')})
+        .state({credits: ({init}) => init, tankA: 0, tankB: 0})
+        .step(({credits, tankA, tankB, capA, capB}) => {
+          const bothEmpty = tankA.eq(0).and(tankB.eq(0))
+          const aFull = tankA.gt(0)
+          return {
+            tankA: when(bothEmpty, capA, when(aFull, 0, tankA)),
+            tankB: when(bothEmpty, capB, when(aFull, tankB, 0)),
+            credits: when(bothEmpty, credits.plus(refill), credits.minus(3)),
+          }
+        })
+
+    const safe = makeDualBucket(6)
+    const safeRes = synthesizeEnergyInvariant(safe.machine, safe.kindLaws(), {
+      resource: {op: 'var', name: 'credits'},
+      ms: 10_000,
+    })
+    expect(safeRes.proven).toBe(true)
+    expect(safeRes.checked).toBe(true)
+    expect(safeRes.law).toBeDefined()
+    const recheck = proveRule(safe, [safeRes.law!])
+    expect(recheck.proven).toBe(true)
+    expect(recheck.checked).toBe(true)
+
+    const broken = makeDualBucket(5)
+    const badRes = synthesizeEnergyInvariant(broken.machine, broken.kindLaws(), {
+      resource: {op: 'var', name: 'credits'},
+      ms: 10_000,
+    })
+    expect(badRes.proven).toBe(false)
+    expect(badRes.counterexample).toBeDefined()
+    expect(qeq(badRes.counterexample!.cycleMean, q(-1, 3))).toBe(true)
+    expect(badRes.counterexample!.finalResource).toBe(0)
+    const run = interpret(broken.machine)
+    let st = run.init(badRes.counterexample!.params)
+    for (const req of badRes.counterexample!.trace) {
+      expect(allowed(broken.machine, run, badRes.counterexample!.params, st, req)).toBe(true)
+      st = run.step(badRes.counterexample!.params, st, req)
+    }
+    expect(st.scalars.credits).toBe(0)
+
+    // 2. Dual-bucket amortized loop drainer (no linear rank over `(primary, secondary)` exists!)
+    const dualDrainLoop = loop('dual-bucket-amortized-drain')
+      .params({a: nat, b: nat})
+      .state({primary: ({a}) => a, secondary: ({b}) => b})
+      .while(({primary, secondary}) => primary.gt(0).or(secondary.gt(0)))
+      .body(({primary, secondary}) => ({
+        primary: when(
+          primary.eq(0),
+          1,
+          when(primary.eq(1).and(secondary.gt(0)), primary.plus(2), primary.minus(2)),
+        ),
+        secondary: when(primary.eq(1).and(secondary.gt(0)), secondary.minus(1), secondary),
+      }))
+    const loopRes = findRank(dualDrainLoop.loop, [], {ms: 12_000})
+    expect(loopRes.proven).toBe(true)
+    expect(loopRes.checked).toBe(true)
+  }, 45_000)
+
+  test('threshold-gated queue drain (inflight == 0 / inflight >= cap, zero mode var): liveness proven & broken refuted', () => {
+    const makeQueueDrain = (broken = false) =>
+      rule(`threshold-queue-drain-${broken ? 'bad' : 'ok'}`)
+        .params({n: nat, cap: nat})
+        .pre(({cap}) => cap.gt(1))
+        .inputs({op: oneOf('idle', 'step')})
+        .state({queued: ({n}) => n, inflight: 0})
+        .step(({op, queued, inflight, cap}) => {
+          const act = op.is('step').and(queued.gt(0))
+          return {
+            inflight: when(
+              act,
+              when(inflight.eq(0), cap, when(inflight.atLeast(cap), 1, 0)),
+              inflight,
+            ),
+            queued: when(
+              act,
+              when(inflight.eq(0), broken ? queued.plus(2) : queued.plus(1), queued.minus(1)),
+              queued,
+            ),
+          }
+        })
+
+    const okQ = makeQueueDrain(false)
+    const drains = okQ.leadsTo('threshold-gated queue drains', {
+      from: ({queued}) => queued.gt(0),
+      to: ({queued}) => queued.eq(0),
+      helpful: () => ({op: 1}),
+    })
+    const okRes = proveLeadsTo(okQ, [], drains, {ms: 15_000})
+    expect(okRes.proven).toBe(true)
+    expect(okRes.checked).toBe(true)
+
+    const badQ = makeQueueDrain(true)
+    const badDrains = badQ.leadsTo('broken threshold-gated queue drains', {
+      from: ({queued}) => queued.gt(0),
+      to: ({queued}) => queued.eq(0),
+      helpful: () => ({op: 1}),
+    })
+    expect(proveLeadsTo(badQ, [], badDrains, {ms: 5_000}).proven).toBe(false)
+    const badQDraws = {
+      params: (r: (k: number) => number, b: number) => ({n: 1 + r(b + 1), cap: 2 + r(b + 1)}),
+      input: (r: (k: number) => number) => ({op: r(2)}),
+      rule: badQ,
+    }
+    const ref = findAdversaryRingWithGames(badQ.machine, badQ.kindLaws(), badDrains, badQDraws, refutedBy, {ms: 8_000})
+    expect(ref?.verdict.refuted).toBe(true)
+    expect(refutedBy(badQ.machine, badQ.kindLaws(), badDrains, ref!.ring).refuted).toBe(true)
+  }, 45_000)
 })
