@@ -801,7 +801,7 @@ function solveFacialCore(
       for (const [j, c] of e.terms) v = qadd(v, qmul(c, vals.get(j) ?? Q0))
       vals.set(e.varId, v)
     }
-    const out: Record<string, Rat> = {}
+    const out: Record<string, Rat> = Object.create(null)
     for (let j = 0; j < varNames.length; j++) out[varNames[j]!] = vals.get(j) ?? Q0
     return out
   }
@@ -809,7 +809,10 @@ function solveFacialCore(
   const verifyOriginalSat = (at: Record<string, Rat>): boolean => {
     for (const o of orig) {
       let s = q(o.konst)
-      for (const [v, c] of o.coef) s = qadd(s, qmul(q(c), at[varNames[v]!] ?? Q0))
+      for (const [v, c] of o.coef) {
+        const nm = varNames[v]!
+        s = qadd(s, qmul(q(c), Object.hasOwn(at, nm) ? at[nm]! : Q0))
+      }
       if (o.strict ? s.num >= 0n : s.num > 0n) return false
     }
     return true
@@ -1056,7 +1059,7 @@ export function solveFacialLP(constraints: Constraint[], opts: FacialLpOptions =
   const res = solveFacialCore(varNames, orig, opts)
   if (res.kind === 'unknown') return {kind: 'unknown', stats: res.stats}
   if (res.kind === 'sat') {
-    const witness: Record<string, number> = {}
+    const witness: Record<string, number> = Object.create(null)
     for (const [k, r] of Object.entries(res.rational)) witness[k] = qnum(r)
     return {kind: 'sat', witness, rational: res.rational, stats: res.stats}
   }
@@ -1089,7 +1092,7 @@ export function solveFacialLPBig(constraints: BigConstraint[], opts: FacialLpOpt
   const res = solveFacialCore(varNames, orig, opts)
   if (res.kind === 'unknown') return {kind: 'unknown', stats: res.stats}
   if (res.kind === 'sat') {
-    const witness: Record<string, bigint> = {}
+    const witness: Record<string, bigint> = Object.create(null)
     for (const [k, r] of Object.entries(res.rational)) witness[k] = qfloor(r)
     return {kind: 'sat', witness, rational: res.rational, stats: res.stats}
   }
@@ -1119,12 +1122,12 @@ export function optimizeLinearExact(
     for (let i = 0; i < m; i++) {
       if ((constraints[i]!.lin['1'] ?? 0) > 0) return {kind: 'infeasible', core: {rows: [i], multipliers: [[i, Q1]]}, pivots: 0}
     }
-    return {kind: 'optimal', value: Q0, dual: [], primal: {}, pivots: 0}
+    return {kind: 'optimal', value: Q0, dual: [], primal: Object.create(null), pivots: 0}
   }
   if (m === 0) {
     const anyObj = Object.values(objective).some(v => v !== 0n)
     if (anyObj) return {kind: 'unbounded', pivots: 0}
-    const primal: Record<string, Rat> = {}
+    const primal: Record<string, Rat> = Object.create(null)
     for (const nm of varNames) primal[nm] = Q0
     return {kind: 'optimal', value: Q0, dual: [], primal, pivots: 0}
   }
@@ -1136,15 +1139,17 @@ export function optimizeLinearExact(
   const T: Rat[][] = Array.from({length: n}, () => Array.from({length: cols + 1}, () => Q0))
   const cost: Rat[] = Array.from({length: cols}, () => Q0)
   for (let i = 0; i < m; i++) {
-    cost[i] = q(-(constraints[i]!.lin['1'] ?? 0))
+    const lin = constraints[i]!.lin
+    cost[i] = q(-(Object.hasOwn(lin, '1') ? lin['1']! : 0))
   }
   for (let r = 0; r < n; r++) {
     const nm = varNames[r]!
-    const dr = objective[nm] ?? 0n
+    const dr = Object.hasOwn(objective, nm) ? objective[nm]! : 0n
     const sgn = dr < 0n ? -1 : 1
     rowSign[r] = sgn
     for (let i = 0; i < m; i++) {
-      const a = constraints[i]!.lin[nm] ?? 0
+      const lin = constraints[i]!.lin
+      const a = Object.hasOwn(lin, nm) ? lin[nm]! : 0
       if (a !== 0) T[r]![i] = q(a * sgn)
     }
     T[r]![m + r] = Q1
@@ -1259,7 +1264,7 @@ export function optimizeLinearExact(
     if (b < m && v.num > 0n) dualMap.set(b, v)
   }
   const dual = [...dualMap.entries()].sort((a, b) => a[0] - b[0])
-  const primal: Record<string, Rat> = {}
+  const primal: Record<string, Rat> = Object.create(null)
   for (let r = 0; r < n; r++) {
     const raw = z2[m + r]!
     primal[varNames[r]!] = rowSign[r] === 1 ? qneg(raw) : raw

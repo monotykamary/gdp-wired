@@ -512,15 +512,17 @@ class StepBuilder {
   addGomoryVertexCuts(varNames: string[], xStar: Record<string, Rat>): number {
     const n = varNames.length
     if (n === 0 || n > 24) return 0
-    const anyFrac = varNames.some(nm => (xStar[nm] ?? Q0).den !== 1n)
+    const getRat = (m: Record<string, Rat>, nm: string): Rat => (Object.hasOwn(m, nm) ? m[nm]! : Q0)
+    const getNum = (m: Lin, nm: string): number => (Object.hasOwn(m, nm) ? m[nm]! : 0)
+    const anyFrac = varNames.some(nm => getRat(xStar, nm).den !== 1n)
     if (!anyFrac) return 0
 
     // Collect active rows tight at x*
     const tight: number[] = []
     for (const r of this.active) {
       const lin = this.rows[r]!
-      let val = q(lin['1'] ?? 0)
-      for (const [k, c] of Object.entries(lin)) if (k !== '1' && c !== 0) val = qadd(val, qmul(q(c), xStar[k] ?? Q0))
+      let val = q(getNum(lin, '1'))
+      for (const [k, c] of Object.entries(lin)) if (k !== '1' && c !== 0) val = qadd(val, qmul(q(c), getRat(xStar, k)))
       if (val.num === 0n) tight.push(r)
     }
     if (tight.length < n) return 0
@@ -534,7 +536,7 @@ class StepBuilder {
     for (const r of tight) {
       if (basisRows.length === n) break
       const lin = this.rows[r]!
-      const vec: Rat[] = varNames.map(nm => q(lin[nm] ?? 0))
+      const vec: Rat[] = varNames.map(nm => q(getNum(lin, nm)))
       const work = [...vec]
       for (let i = 0; i < ech.length; i++) {
         const pc = pivCol[i]!, f = work[pc]!
@@ -553,7 +555,7 @@ class StepBuilder {
     for (let i = 0; i < n; i++) {
       const lin = this.rows[basisRows[i]!]!
       const row: Rat[] = Array.from({length: 2 * n}, () => Q0)
-      for (let j = 0; j < n; j++) row[j] = q(lin[varNames[j]!] ?? 0)
+      for (let j = 0; j < n; j++) row[j] = q(getNum(lin, varNames[j]!))
       row[n + i] = Q1
       aug.push(row)
     }
@@ -577,7 +579,7 @@ class StepBuilder {
     let added = 0
     for (let i = 0; i < n; i++) {
       if (this.contradiction >= 0) break
-      const xi = xStar[varNames[i]!] ?? Q0
+      const xi = getRat(xStar, varNames[i]!)
       if (xi.den === 1n) continue
       // Try both +u and -u (for multiplier k=1) to generate fractional cuts from both sides.
       for (const sign of [1n, -1n] as const) {
@@ -615,10 +617,10 @@ function tryRoundWitness(
   for (const rpt of points) {
     // 1. Exact integer check, nearest-round, floor, ceil
     for (const mode of [0, 1, 2] as const) {
-      const cand: Record<string, number> = {}
+      const cand: Record<string, number> = Object.create(null)
       let ok = true
       for (const nm of varNames) {
-        const v = rpt[nm] ?? Q0
+        const v = Object.hasOwn(rpt, nm) ? rpt[nm]! : Q0
         const iv = mode === 0 ? qround(v) : mode === 1 ? qfloor(v) : qceil(v)
         const sv = toSafe(iv)
         if (sv === undefined) { ok = false; break }
@@ -629,24 +631,25 @@ function tryRoundWitness(
 
     // 2. For small dimension, try +/- 1 perturbations around nearest-rounded point
     if (varNames.length <= 12) {
-      const base: Record<string, number> = {}
+      const base: Record<string, number> = Object.create(null)
       let ok = true
       for (const nm of varNames) {
-        const sv = toSafe(qround(rpt[nm] ?? Q0))
+        const sv = toSafe(qround(Object.hasOwn(rpt, nm) ? rpt[nm]! : Q0))
         if (sv === undefined) { ok = false; break }
         base[nm] = sv
       }
       if (ok) {
         for (const nm of varNames) {
           for (const d of [-1, 1]) {
-            const c = {...base, [nm]: base[nm]! + d}
+            const c: Record<string, number> = Object.assign(Object.create(null), base)
+            c[nm] = base[nm]! + d
             if (testCandidate(c)) return c
           }
         }
         // Try shifting along small LLL lattice vectors
         for (const dir of directions.slice(0, 6)) {
           for (const step of [-1, 1]) {
-            const c: Record<string, number> = {...base}
+            const c: Record<string, number> = Object.assign(Object.create(null), base)
             let safe = true
             for (let j = 0; j < varNames.length; j++) {
               const nv = BigInt(c[varNames[j]!]!) + BigInt(step) * dir[j]!
@@ -776,9 +779,9 @@ export function findThinDirection(
   let bestFrac = false
 
   for (const dir of dirs) {
-    const objPos: Record<string, bigint> = {}
-    const objNeg: Record<string, bigint> = {}
-    const dirMap: Record<string, number> = {}
+    const objPos: Record<string, bigint> = Object.create(null)
+    const objNeg: Record<string, bigint> = Object.create(null)
+    const dirMap: Record<string, number> = Object.create(null)
     let norm1 = 0
     for (let j = 0; j < n; j++) {
       const dj = dir[j]!
@@ -800,7 +803,7 @@ export function findThinDirection(
     // Skip exact integer equality hyperplanes (width 0 and already integer)
     if (qcmp(minVal, maxVal) === 0 && minVal.den === 1n) continue
     let dotPt = Q0
-    for (const [nm, c] of Object.entries(dirMap)) dotPt = qadd(dotPt, qmul(q(c), basePt[nm] ?? Q0))
+    for (const [nm, c] of Object.entries(dirMap)) dotPt = qadd(dotPt, qmul(q(c), Object.hasOwn(basePt, nm) ? basePt[nm]! : Q0))
     const isFrac = dotPt.den !== 1n
     const splitBig = isFrac ? qfloor(dotPt) : (loInt + hiInt >= 0n ? (loInt + hiInt) / 2n : -((-(loInt + hiInt) + 1n) / 2n))
     const clamped = splitBig < loInt ? loInt : (splitBig >= hiInt && hiInt > loInt ? hiInt - 1n : splitBig)
@@ -862,7 +865,9 @@ function runLllCutClosure(
     for (const nm of varNames) {
       if (opts.more && !opts.more()) break
       for (const sign of [1n, -1n] as const) {
-        const opt = optimizeLinearExact(activeCs, {[nm]: sign}, opts.maxOptPivots)
+        const unitObj: Record<string, bigint> = Object.create(null)
+        unitObj[nm] = sign
+        const opt = optimizeLinearExact(activeCs, unitObj, opts.maxOptPivots)
         if (opt.kind === 'infeasible') {
           builder.addWeightedActiveCut(opt.core.multipliers)
           if (builder.contradiction >= 0) {
@@ -900,9 +905,9 @@ function runLllCutClosure(
     for (let di = 0; di < maxEvalDirs; di++) {
       if (opts.more && !opts.more()) break
       const dir = dirs[di]!
-      const objPos: Record<string, bigint> = {}
-      const objNeg: Record<string, bigint> = {}
-      const dirMap: Record<string, number> = {}
+      const objPos: Record<string, bigint> = Object.create(null)
+      const objNeg: Record<string, bigint> = Object.create(null)
+      const dirMap: Record<string, number> = Object.create(null)
       let norm1 = 0
       for (let j = 0; j < varNames.length; j++) {
         const dj = dir[j]!
@@ -947,7 +952,7 @@ function runLllCutClosure(
       // If empty slab loInt > hiInt, combine the two derived opposite rows directly!
       if (loInt > hiInt) {
         const posSig = linSig(dirMap)
-        const negMap: Lin = {}
+        const negMap: Lin = Object.create(null)
         for (const [nm, c] of Object.entries(dirMap)) negMap[nm] = -c
         const negSig = linSig(negMap)
         const rPos = builder.active.find(r => linSig(builder.rows[r]!) === posSig)
@@ -964,7 +969,7 @@ function runLllCutClosure(
       if (qcmp(minVal, maxVal) === 0 && minVal.den === 1n) continue
       const slices = hiInt - loInt + 1n
       let dotPt = Q0
-      for (const [nm, c] of Object.entries(dirMap)) dotPt = qadd(dotPt, qmul(q(c), lp.rational[nm] ?? Q0))
+      for (const [nm, c] of Object.entries(dirMap)) dotPt = qadd(dotPt, qmul(q(c), Object.hasOwn(lp.rational, nm) ? lp.rational[nm]! : Q0))
       const isFrac = dotPt.den !== 1n
       const splitBig = isFrac ? qfloor(dotPt) : (loInt + hiInt >= 0n ? (loInt + hiInt) / 2n : -((-(loInt + hiInt) + 1n) / 2n))
       const clamped = splitBig < loInt ? loInt : (splitBig >= hiInt && hiInt > loInt ? hiInt - 1n : splitBig)
@@ -999,7 +1004,7 @@ function runLllCutClosure(
     if (cutsAdded === 0) break
   }
 
-  return {kind: 'open', builder, basePt: lastBasePt ?? {}, thin: lastThin}
+  return {kind: 'open', builder, basePt: lastBasePt ?? Object.create(null), thin: lastThin}
 }
 
 function makeSplitAtom(thin: ThinDirection): Lin {
