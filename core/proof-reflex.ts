@@ -550,7 +550,7 @@ export function classifySplitAtom(
       const ac = Math.abs(coef)
       if (ac > maxAbsCoef) maxAbsCoef = ac
       if (coef > 0) posCount++; else negCount++
-      if (!hasTermCol && name.startsWith('⟦')) termCol = true
+      if (!hasTermCol && name.includes('⟦')) termCol = true
       if (name.includes('[')) mapCell = true
       if (hasTopLevelStar(name)) monomial = true
       if (isKeyLikeVar(name)) keyVars++
@@ -564,7 +564,7 @@ export function classifySplitAtom(
       const ac = Math.abs(coef)
       if (ac > maxAbsCoef) maxAbsCoef = ac
       if (coef > 0) posCount++; else negCount++
-      if (key.startsWith('⟦')) termCol = true
+      if (key.includes('⟦')) termCol = true
       if (key.includes('[')) mapCell = true
       if (hasTopLevelStar(key)) monomial = true
       if (isKeyLikeVar(key)) keyVars++

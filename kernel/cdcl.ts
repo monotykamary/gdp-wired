@@ -165,7 +165,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
     const key = keyOf(lin)
     if (!vars.has(key)) {
       const flip = key !== canon(lin), stored = flip ? atomOf(lin, false).lin : lin, terms = Object.entries(stored).filter(([x0]) => x0 !== '1')
-      const col = terms.some(([x0]) => x0.startsWith('⟦'))
+      const col = terms.some(([x0]) => x0.includes('⟦'))
       const initReflex = reflexSplitOn ? scoreSplitAtom(stored, terms, col, false, reflexTable) : 0
       const x: Var = {name: key, lin: stored, terms, col, quiet: undefined, id: byId.length, hp: undefined, cond: undefined, val: undefined, level: -1, reason: undefined, at: -1, act: 0, reflex: initReflex, phase: !flip,
         bj: undefined, bjAt: undefined, bsig: undefined, bver: undefined, sj: undefined, sx: undefined, pair: undefined, pdirty: undefined, fs: undefined, aq: undefined, an: undefined}
@@ -1204,7 +1204,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
           // while expensive term-column / scaled / monomial splits yield to clean unary/binary splits).
           let pick: string | undefined, best = -1, px: Var | undefined
           for (const x of cands) if (x.val === undefined && x.act > best) { best = x.act; pick = x.name; px = x }
-          if (reflexSplitOn && best === 0 && firstTierEnd > 1 && px) {
+          if (reflexSplitOn && !opts.model && best === 0 && firstTierEnd > 1 && px) {
             const margin = reflexTable.splitMaxInitAct * reflexTierMargin
             let bestReflex = px.reflex + margin
             for (let ci = 1; ci < firstTierEnd; ci++) {

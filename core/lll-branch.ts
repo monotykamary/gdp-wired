@@ -1111,21 +1111,29 @@ export function lllFallbackSolve(
   more?: () => boolean,
 ): Extract<Verdict, {kind: 'refuted' | 'sat'}> | undefined {
   if (more && !more()) return undefined
-  // Keep surgical fallback bounded so solve() stays fast on large/unbounded systems.
+  // Keep surgical fallback tightly bounded so solve() stays fast on large/polynomial CDCL leaves.
+  // Note: solve() can only accept flat Step[] refutations (depth 0 cuts) or verified sat witnesses,
+  // never split-refuted trees — so deep branching here wastes exact-BigRat LP pivots.
   const varSet = new Set<string>()
+  let maxAbs = 0
   for (const c of constraints) {
     for (const [k, v] of Object.entries(c.lin)) {
       if (!Number.isSafeInteger(v)) return undefined
-      if (k !== '1' && v !== 0) varSet.add(k)
+      const av = Math.abs(v)
+      if (av > maxAbs) maxAbs = av
+      if (k !== '1' && v !== 0) {
+        if (k.includes('*') || k.includes('[')) return undefined
+        varSet.add(k)
+      }
     }
   }
-  if (varSet.size === 0 || varSet.size > 16 || constraints.length > 128) return undefined
+  if (varSet.size === 0 || varSet.size > 8 || constraints.length > 48 || maxAbs > 100_000) return undefined
 
   const res = solveLllBranch(constraints, {
-    maxCutRounds: 6,
-    maxBranchNodes: 24,
-    maxDepth: 6,
-    maxOptPivots: 1_500,
+    maxCutRounds: 4,
+    maxBranchNodes: 6,
+    maxDepth: 3,
+    maxOptPivots: 400,
     more,
   })
   if (res.kind === 'refuted' && verifyRefutationSafe(constraints, res.steps)) {
