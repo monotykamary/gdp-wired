@@ -15,7 +15,7 @@ const disagreements: string[] = [], failedJobs: string[] = [], missing: string[]
 const ms: Row = {}
 for (const f of readdirSync(dir).filter(f => f.endsWith('.log')).sort()) {
   const text = readFileSync(join(dir, f), 'utf8'), job = f.replace(/\.log$/, '')
-  for (const m of text.matchAll(/^(kernel\/kernel\.ts|kernel\/cyclic\.ts|core\/check\.ts): ([0-9a-f]{40})/gm)) blobs.add(`${m[1]} ${m[2]}`)
+  for (const m of text.matchAll(/^(kernel\/kernel\.ts|kernel\/cyclic\.ts|kernel\/dag-cert\.ts|core\/check\.ts): ([0-9a-f]{40})/gm)) blobs.add(`${m[1]} ${m[2]}`)
   const exit = /JOB EXIT (\d+)/.exec(text)
   if (exit && exit[1] !== '0') failedJobs.push(`${job} (${exit[1]})`)
   const at = text.indexOf('SUMMARY-JSON')

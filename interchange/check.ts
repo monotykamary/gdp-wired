@@ -9,6 +9,7 @@ import {check, checkKInduction, checkLaws, checkQMachine, checkQTree, checkRecur
 import type {Goal, Tree} from '../kernel/kernel.ts'
 import {descentGoal, mainGoal, premiseGoal, refuseCyclic} from '../kernel/cyclic.ts'
 import type {Cyclic} from '../kernel/cyclic.ts'
+import {checkDagGoal} from '../kernel/dag-cert.ts'
 import {type Certificate, type Document, type Json, FormatError, fromInterchange, resolved, sameJson, toInterchange} from './format.ts'
 
 export type Claim = {name: string, accepted: boolean, why?: string}
@@ -29,7 +30,7 @@ const all = (names: string[], r: {ok: boolean, why?: string}, why?: () => string
   (names.length ? names : ['(no claims)']).map(name => ({name, accepted: r.ok, ...(r.ok ? {} : {why: r.why ?? why?.() ?? 'refused'})}))
 
 // The kernel's entry point that decides each kind (docs/interchange.md's table), named in the CLI's verdict.
-export const decidedBy = {goals: 'kernel.ts check', qgoals: 'kernel.ts checkQTree', laws: 'kernel.ts checkLaws', stepLaws: 'kernel.ts checkStepLaws', kInduction: 'kernel.ts checkKInduction',
+export const decidedBy = {goals: 'kernel.ts check', dagGoals: 'dag-cert.ts checkDagGoal', qgoals: 'kernel.ts checkQTree', laws: 'kernel.ts checkLaws', stepLaws: 'kernel.ts checkStepLaws', kInduction: 'kernel.ts checkKInduction',
   progress: 'kernel.ts checkLaws, progressObligations', liveness: 'kernel.ts livenessParts, checkStepLaws', loop: 'kernel.ts loopObligations', recur: 'kernel.ts checkRecur',
   fold: 'kernel.ts foldObligations', cyclic: 'cyclic.ts refuseCyclic', qmachine: 'kernel.ts checkQMachine', termination: 'cyclic.ts refuseCyclic'} satisfies Record<Certificate['kind'], string>
 
@@ -37,6 +38,7 @@ export const decidedBy = {goals: 'kernel.ts check', qgoals: 'kernel.ts checkQTre
 export function checkCertificate(c: Certificate): Claim[] {
   switch (c.kind) {
     case 'goals': return c.goals.map(g => { const r = attempt(() => check(g.goal, g.tree)); return {name: g.goal.name, accepted: r.ok, ...(r.ok ? {} : {why: r.why ?? 'the tree doesn\'t refute the goal'})} })
+    case 'dagGoals': return c.goals.map(g => { const r = attempt(() => checkDagGoal(g.goal, g.dag)); return {name: g.goal.name, accepted: r.ok, ...(r.ok ? {} : {why: r.why ?? 'the dag certificate doesn\'t refute the goal'})} })
     case 'qgoals': return c.goals.map(g => { const r = attempt(() => checkQTree(g.goal, g.tree)); return {name: g.goal.name, accepted: r.ok, ...(r.ok ? {} : {why: r.why ?? 'the tree doesn\'t refute the goal'})} })
     // A set of laws is proven together (each step assumes them all), so each is accepted exactly when the set is.
     case 'laws': return all(c.laws.map(l => l.name), attempt(() => checkLaws(c.machine, c.laws, c.proof)), () => failing(() => obligations(c.machine, c.laws, c.proof.instances), c.proof.trees))
@@ -95,7 +97,7 @@ export function goalsOf(c: Certificate): Certificate {
   const steps = (m: Certificate & {kind: 'stepLaws' | 'liveness' | 'kInduction'}, sls: Parameters<typeof stepLawObligations>[3][]) =>
     [...pick(obligations(m.machine, m.laws, m.proof.laws.instances), m.proof.laws.trees), ...pick(sls.flatMap(s => stepLawObligations(m.machine, m.laws, own(m.proof.perStep ?? {}, s.name) ?? m.proof.instances, s)), m.proof.trees)]
   switch (c.kind) {
-    case 'goals': case 'qgoals': return c
+    case 'goals': case 'dagGoals': case 'qgoals': return c
     case 'qmachine': return {kind: 'qgoals', goals: c.laws.flatMap(l => { const g = qObligations(c.machine, c.laws, l), t = own(c.trees, l.name); return t ? [{goal: g.start, tree: t.start}, {goal: g.step, tree: t.step}] : [] })}
     case 'laws': return {kind: 'goals', goals: pick(obligations(c.machine, c.laws, c.proof.instances), c.proof.trees)}
     case 'stepLaws': return {kind: 'goals', goals: steps(c, c.stepLaws)}

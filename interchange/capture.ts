@@ -21,13 +21,13 @@ const recs: Rec[] = [], seen: Record<string, number> = {}, max = Number(process.
 let quiet = false
 const keep = (fn: string): boolean => {
   const n = (seen[fn] = (seen[fn] ?? 0) + 1)
-  if (fn === 'check' || fn === 'checkQTree') return n <= 300 || (n % 40 === 0 && n <= 300 + 40 * max)
+  if (fn === 'check' || fn === 'checkQTree' || fn === 'checkDagGoal' || fn === 'checkDagCert') return n <= 300 || (n % 40 === 0 && n <= 300 + 40 * max)
   return n <= max
 }
 // The recorder each wrapped entry point calls through: the answer (or the error) is the kernel's, returned unchanged.
 const hook = {call(fn: string, f: (...a: unknown[]) => unknown, args: unknown[]): unknown {
   // (a check reached through a path argument is the kernel's own recursion, not an entry)
-  const top = !quiet && !((fn === 'check' || fn === 'checkQTree') && args[2] !== undefined)
+  const top = !quiet && !((fn === 'check' || fn === 'checkQTree' || fn === 'checkDagCert') && args[2] !== undefined)
   const rec: Rec | undefined = top && keep(fn) ? {fn, args} : undefined
   try {
     const out = f(...args)
@@ -55,6 +55,7 @@ if (dir) plugin({name: 'gdp-capture', setup(build) {
   build.onLoad({filter: /kernel\/kernel\.ts$/}, args => ({loader: 'ts', contents: wrap(readFileSync(args.path, 'utf8'),
     ['check', 'checkLaws', 'checkStepLaws', 'checkKInduction', 'checkRecur', 'checkQTree', 'checkQMachine', 'loopObligations', 'foldObligations', 'progressObligations', 'livenessParts'])}))
   build.onLoad({filter: /kernel\/cyclic\.ts$/}, args => ({loader: 'ts', contents: wrap(readFileSync(args.path, 'utf8'), ['refuseCyclic', 'checkCyclic'])}))
+  build.onLoad({filter: /kernel\/dag-cert\.ts$/}, args => ({loader: 'ts', contents: wrap(readFileSync(args.path, 'utf8'), ['checkDagGoal', 'checkDagCert'])}))
   // core/data.ts's termination (not exported): renamed, and called through the recorder by its callers.
   build.onLoad({filter: /core\/data\.ts$/}, args => {
     const src = readFileSync(args.path, 'utf8')
@@ -93,7 +94,7 @@ const diff = (a: unknown, b: unknown, at: string): string => {
 let flushed = false
 if (dir && fmt && k && cyc) {
   process.on('exit', () => flush(fmt, k, cyc))
-  if (process.env.NODE_ENV === 'test') { const t = await import('bun:test'); t.afterAll(() => flush(fmt, k, cyc)) }
+  if (process.env.NODE_ENV === 'test') { try { const t = await import('bun:test'); t.afterAll(() => flush(fmt, k, cyc)) } catch { /* not running under bun test */ } }
 }
 function flush(fmt: typeof import('./format.ts'), k: typeof import('../kernel/kernel.ts'), cyc: typeof import('../kernel/cyclic.ts')): void {
   if (flushed || !dir) return
@@ -126,6 +127,7 @@ function flush(fmt: typeof import('./format.ts'), k: typeof import('../kernel/ke
     switch (r.fn) {
       // (a goal as the kernel reads it, its name and hypotheses: lean-kernel/emit.ts keeps a goal's zkeys beside them)
       case 'check': out.push({fn: r.fn, kernel: answerOf(r), cert: {kind: 'goals', goals: [{goal: goalOf(a[0]), tree: a[1]}]}}); break
+      case 'checkDagGoal': case 'checkDagCert': out.push({fn: r.fn, kernel: answerOf(r), cert: {kind: 'dagGoals', goals: [{goal: goalOf(a[0]), dag: a[1]}]}}); break
       case 'checkQTree': out.push({fn: r.fn, kernel: answerOf(r), cert: {kind: 'qgoals', goals: [{goal: a[0], tree: a[1]}]}}); break
       case 'checkLaws': out.push({fn: r.fn, kernel: answerOf(r), cert: {kind: 'laws', machine: a[0], laws: a[1], proof: lawsProof(a[2]) as never}}); break
       case 'checkStepLaws': {

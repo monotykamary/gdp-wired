@@ -1,4 +1,4 @@
-// The interchange format, version 1.1 (interchange/schema.json, docs/interchange.md): a rule, its laws and a
+// The interchange format, version 1.2 (interchange/schema.json, docs/interchange.md): a rule, its laws and a
 // certificate as JSON any language can read, write and check. Untrusted: `toInterchange` writes a certificate, and
 // `fromInterchange` reads one back into the kernel's own objects, refusing whatever is outside the format. The checker
 // (interchange/check.ts) reads a document with `fromInterchange`, writes it again and refuses it unless the two agree,
@@ -16,12 +16,15 @@ import type {C, E, Fn, History, Law, Machine, MapUpdate, Recurrence, SomeProof, 
 import type {Fold, Goal, Helpful, Instances, KInduction, Liveness, Loop, QC, QE, QGoal, QLaw, QMachine, Rat, Recur, StepLaw, Tree} from '../kernel/kernel.ts'
 import {canon, columnTerm, factorsOf, isCell, isMonomial, termColumn} from '../kernel/kernel.ts'
 import type {CNode, Cyclic, Fact, Use} from '../kernel/cyclic.ts'
+import type {DagCert, DagCertNode, DagLit} from '../kernel/dag-cert.ts'
 import type {Lin, Step} from '../core/solver.ts'
 
 // 1.1 adds a liveness's fairness and levels (strong fairness, Live.lean's sleads_sf_soundA) and a measure part's fold (a
-// fold function's value at a parameter, core/data.ts's Measure): a document is written at the lowest version that holds
-// it (1.0 unless it has one of these), and read at either.
-export const FORMAT = 'gdp-wired-interchange', VERSION = '1.1', VERSIONS = ['1.0', '1.1']
+// fold function's value at a parameter, core/data.ts's Measure).
+// 1.2 adds the `dagGoals` kind with `DagCert` lemma-indexed resolution DAGs (DagCert.lean's checkDagGoal / dag_sound).
+// A document is written at the lowest version that holds it (1.0 unless it uses 1.1 or 1.2 features), and read at any
+// supported version <= 1.2.
+export const FORMAT = 'gdp-wired-interchange', VERSION = '1.2', VERSIONS = ['1.0', '1.1', '1.2']
 
 // --- the certificates, as the kernel reads them -------------------------------------------------------------------------
 export type LawsProof = {instances: Record<string, Instances>, trees: Record<string, Tree>}
@@ -31,6 +34,7 @@ export type Measure = {comps: {coef: number[], c: number, fold?: {fn: string, of
 export type Obligation = {function: string, law: string, cyclic: Cyclic}
 export type Certificate =
   | {kind: 'goals', goals: {goal: Goal, tree: Tree}[]}
+  | {kind: 'dagGoals', goals: {goal: Goal, dag: DagCert}[]}
   | {kind: 'laws', machine: Machine, laws: Law[], proof: LawsProof}
   | {kind: 'stepLaws', machine: Machine, laws: Law[], stepLaws: StepLaw[], proof: StepProof}
   | {kind: 'kInduction', machine: Machine, laws: Law[], kInduction: KInduction, proof: StepProof}
@@ -44,7 +48,7 @@ export type Certificate =
   | {kind: 'qmachine', machine: QMachine, laws: QLaw[], trees: Record<string, {start: Tree, step: Tree}>}
   | {kind: 'termination', functions: string[], text: string, measures: Measure[], obligations: Obligation[]}
 export type Kind = Certificate['kind']
-export const KINDS: Kind[] = ['goals', 'laws', 'stepLaws', 'kInduction', 'progress', 'liveness', 'loop', 'recur', 'fold', 'cyclic', 'qgoals', 'qmachine', 'termination']
+export const KINDS: Kind[] = ['goals', 'dagGoals', 'laws', 'stepLaws', 'kInduction', 'progress', 'liveness', 'loop', 'recur', 'fold', 'cyclic', 'qgoals', 'qmachine', 'termination']
 
 // A document as JSON (the parsed value). Its fields past `format`, `version`, `kind`, `meta` and `columns` are the kind's.
 export type Json = null | boolean | number | string | Json[] | {[key: string]: Json | undefined}
@@ -106,7 +110,7 @@ export function encE(e: E, at = 'term'): Json {
     case 'mul': return {op: e.op, k: nat(e.k, `${at}.k`), a: encE(e.a, `${at}.a`)}
     case 'if': return {op: e.op, c: encC(e.c, `${at}.c`), then: encE(e.then, `${at}.then`), else: encE(e.else, `${at}.else`)}
     case 'get': return {op: e.op, map: name(e.map, `${at}.map`), key: encE(e.key, `${at}.key`)}
-    case 'tup': case 'proj': return fail(at, 'tuple terms are not supported by interchange 1.1')
+    case 'tup': case 'proj': return fail(at, 'tuple terms are not supported by interchange 1.2')
     default: return fail(at, `no term op ${JSON.stringify((e as {op: unknown}).op)}`)
   }
 }
@@ -120,13 +124,13 @@ export function decE(x: unknown, at = 'term'): E {
     case 'mul': obj(o, at, ['op', 'k', 'a']); return {op: 'mul', k: nat(o.k, `${at}.k`), a: decE(o.a, `${at}.a`)}
     case 'if': obj(o, at, ['op', 'c', 'then', 'else']); return {op: 'if', c: decC(o.c, `${at}.c`), then: decE(o.then, `${at}.then`), else: decE(o.else, `${at}.else`)}
     case 'get': obj(o, at, ['op', 'map', 'key']); return {op: 'get', map: name(o.map, `${at}.map`), key: decE(o.key, `${at}.key`)}
-    case 'tup': case 'proj': return fail(at, 'tuple terms are not supported by interchange 1.1')
+    case 'tup': case 'proj': return fail(at, 'tuple terms are not supported by interchange 1.2')
     default: return fail(at, `no term op ${JSON.stringify(o.op ?? null)}`)
   }
 }
 export function encC(c: C, at = 'condition'): Json {
   if (!isObj(c)) fail(at, 'a condition')
-  if (c.op === 'all' && c.finite !== undefined) fail(at, 'finite sort quantifiers are not supported by interchange 1.1')
+  if (c.op === 'all' && c.finite !== undefined) fail(at, 'finite sort quantifiers are not supported by interchange 1.2')
   switch (c.op) {
     case '<': case '<=': case '=': return {op: c.op, a: encE(c.a, `${at}.a`), b: encE(c.b, `${at}.b`)}
     case 'and': case 'or': return {op: c.op, xs: arr(c.xs, `${at}.xs`).map((y, i) => encC(y as C, `${at}.xs[${i}]`))}
@@ -232,8 +236,8 @@ function encAtom(key: string, cols: Columns, at: string): Json {
   if (isMonomial(key)) return {mono: factorsOf(key).map((f, i) => encAtom(f, cols, `${at}.mono[${i}]`))}
   if (isCell(key)) {
     const map = key.slice(0, key.indexOf('[')), inner = key.slice(key.indexOf('[') + 1, -1)
-    // Version 1.1 has one linear key, not the native tuple's list of linear parts.
-    if (inner.startsWith('⟨')) fail(at, 'tuple-keyed cells are not supported by interchange 1.1')
+    // Version 1.2 has one linear key, not the native tuple's list of linear parts.
+    if (inner.startsWith('⟨')) fail(at, 'tuple-keyed cells are not supported by interchange 1.2')
     // (a cell's name is the kernel's canon of its key: written back from the key read, it must be the same text)
     const lin = parseKey(inner)
     if (canon(lin) !== inner) fail(at, `a cell whose key ${inner} isn't one the kernel writes`)
@@ -260,7 +264,7 @@ function decAtom(x: unknown, cols: Columns, at: string): string {
   }
   obj(o, at, ['cell', 'key'])
   const key = canon(decLin(o.key, cols, `${at}.key`))
-  if (key.startsWith('⟨')) fail(at, 'tuple-keyed cells are not supported by interchange 1.1')
+  if (key.startsWith('⟨')) fail(at, 'tuple-keyed cells are not supported by interchange 1.2')
   return `${name(o.cell, `${at}.cell`)}[${key}]`
 }
 export function encLin(lin: Lin, cols: Columns, at = 'row'): Json {
@@ -333,6 +337,62 @@ const decTrees = (x: unknown, cols: Columns, at: string): Record<string, Tree> =
   return out
 }
 
+// --- DAG / lemma-indexed resolution certificates (v1.2, DagCert.lean) -----------------------------------------------------
+const encDagLit = (l: DagLit, cols: Columns, at: string): Json => {
+  if (!isObj(l)) fail(at, 'a dag literal')
+  if (Object.keys(l).some(k => !['lin', 'holds'].includes(k) && (l as Record<string, unknown>)[k] !== undefined)) fail(at, `a dag literal has lin and holds (not ${Object.keys(l).join(', ')})`)
+  return {lin: encLin(l.lin, cols, `${at}.lin`), holds: bool(l.holds, `${at}.holds`)}
+}
+const decDagLit = (x: unknown, cols: Columns, at: string): DagLit => {
+  const o = obj(x, at, ['lin', 'holds'])
+  return {lin: decLin(o.lin, cols, `${at}.lin`), holds: bool(o.holds, `${at}.holds`)}
+}
+const encDagNode = (n: DagCertNode, cols: Columns, at: string): Json => {
+  if (!isObj(n)) fail(at, 'a dag node')
+  if (n.kind === 'res') {
+    if (Object.keys(n).some(k => !['kind', 'yes', 'no', 'pivot'].includes(k) && (n as Record<string, unknown>)[k] !== undefined)) fail(at, `a res node has kind, yes, no and pivot (not ${Object.keys(n).join(', ')})`)
+    return {kind: 'res', yes: nat(n.yes, `${at}.yes`), no: nat(n.no, `${at}.no`), pivot: encLin(n.pivot, cols, `${at}.pivot`)}
+  }
+  if (n.kind === 'leaf') {
+    if (Object.keys(n).some(k => !['kind', 'lits', 'leaf', 'products', 'squares'].includes(k) && (n as Record<string, unknown>)[k] !== undefined)) fail(at, `a leaf node has kind, lits, leaf, products and squares (not ${Object.keys(n).join(', ')})`)
+    return clean({
+      kind: 'leaf',
+      lits: arr(n.lits, `${at}.lits`).map((l, i) => encDagLit(l as DagLit, cols, `${at}.lits[${i}]`)),
+      leaf: arr(n.leaf, `${at}.leaf`).map((s, i) => encStep(s as Step, `${at}.leaf[${i}]`)),
+      products: n.products === undefined ? undefined : n.products.map((p, i) => (Array.isArray(p) && p.length === 2 ? [nat(p[0], `${at}.products[${i}]`), nat(p[1], `${at}.products[${i}]`)] : fail(`${at}.products[${i}]`, 'a pair of rows'))),
+      squares: n.squares === undefined ? undefined : n.squares.map((l, i) => encLin(l, cols, `${at}.squares[${i}]`)),
+    })
+  }
+  return fail(at, `a dag node kind: "leaf" or "res" (not ${JSON.stringify((n as {kind?: unknown}).kind)})`)
+}
+const decDagNode = (x: unknown, cols: Columns, at: string): DagCertNode => {
+  const o = isObj(x) ? x : fail(at, 'a dag node')
+  if (o.kind === 'res') {
+    obj(o, at, ['kind', 'yes', 'no', 'pivot'])
+    return {kind: 'res', yes: nat(o.yes, `${at}.yes`), no: nat(o.no, `${at}.no`), pivot: decLin(o.pivot, cols, `${at}.pivot`)}
+  }
+  if (o.kind === 'leaf') {
+    obj(o, at, ['kind', 'lits', 'leaf'], ['products', 'squares'])
+    return clean({
+      kind: 'leaf',
+      lits: arr(o.lits, `${at}.lits`).map((l, i) => decDagLit(l, cols, `${at}.lits[${i}]`)),
+      leaf: arr(o.leaf, `${at}.leaf`).map((s, i) => decStep(s, `${at}.leaf[${i}]`)),
+      products: opt(o, 'products', (p, a) => arr(p, a).map((q, i): [number, number] => { const r = arr(q, `${a}[${i}]`); return r.length === 2 ? [nat(r[0], `${a}[${i}][0]`), nat(r[1], `${a}[${i}][1]`)] : fail(`${a}[${i}]`, 'a pair of rows') }), at),
+      squares: opt(o, 'squares', (s, a) => arr(s, a).map((l, i) => decLin(l, cols, `${a}[${i}]`)), at),
+    })
+  }
+  return fail(at, `a dag node kind: "leaf" or "res" (not ${JSON.stringify(o.kind ?? null)})`)
+}
+export function encDagCert(d: DagCert, cols: Columns, at = 'dag'): Json {
+  if (!isObj(d)) fail(at, 'a dag certificate')
+  if (Object.keys(d).some(k => k !== 'nodes' && (d as Record<string, unknown>)[k] !== undefined)) fail(at, `a dag certificate has nodes (not ${Object.keys(d).join(', ')})`)
+  return {nodes: arr(d.nodes, `${at}.nodes`).map((n, i) => encDagNode(n as DagCertNode, cols, `${at}.nodes[${i}]`))}
+}
+export function decDagCert(x: unknown, cols: Columns, at = 'dag'): DagCert {
+  const o = obj(x, at, ['nodes'])
+  return {nodes: arr(o.nodes, `${at}.nodes`).map((n, i) => decDagNode(n, cols, `${at}.nodes[${i}]`))}
+}
+
 // --- machines, laws and the rest of the subjects ----------------------------------------------------------------------------
 const encMapUpdate = (w: MapUpdate, at: string): Json => ('each' in w ? {each: name(w.each, `${at}.each`), value: encE(w.value, `${at}.value`)} : {key: encE(w.key, `${at}.key`), value: encE(w.value, `${at}.value`)})
 const decMapUpdate = (x: unknown, at: string): MapUpdate => {
@@ -373,7 +433,7 @@ const decFn = (x: unknown, at: string): Fn => {
 }
 export function encMachine(m: Machine, at = 'machine'): Json {
   if (!isObj(m)) fail(at, 'a machine')
-  if (m.bigint) fail(at, 'bigint machines are not supported by interchange 1.1')
+  if (m.bigint) fail(at, 'bigint machines are not supported by interchange 1.2')
   for (const key of Object.keys(m)) if (!['name', 'params', 'inputs', 'state', 'maps', 'inputMaps', 'step', 'pre', 'assume', 'history', 'fns', 'facts'].includes(key) && (m as Record<string, unknown>)[key] !== undefined) fail(at, `no field ${key}`)
   const s = m.step
   if (!isObj(s) || Object.keys(s).some(k => !['flags', 'state', 'maps'].includes(k) && (s as Record<string, unknown>)[k] !== undefined)) fail(`${at}.step`, 'a step: flags, state and maps')
@@ -513,7 +573,7 @@ const decMeasure = (x: unknown, at: string): Measure => {
 // --- documents ---------------------------------------------------------------------------------------------------------------
 // The fields each kind has, in the order a document is written.
 const FIELDS: Record<Kind, {required: string[], optional?: string[]}> = {
-  goals: {required: ['goals']}, laws: {required: ['machine', 'laws', 'proof']}, stepLaws: {required: ['machine', 'laws', 'stepLaws', 'proof']},
+  goals: {required: ['goals']}, dagGoals: {required: ['goals']}, laws: {required: ['machine', 'laws', 'proof']}, stepLaws: {required: ['machine', 'laws', 'stepLaws', 'proof']},
   kInduction: {required: ['machine', 'laws', 'kInduction', 'proof']}, progress: {required: ['machine', 'laws', 'progress', 'instances', 'trees'], optional: ['lawsProof']},
   liveness: {required: ['machine', 'laws', 'liveness', 'proof']}, loop: {required: ['loop', 'laws', 'rank', 'trees']}, recur: {required: ['loop', 'recur']},
   fold: {required: ['fold', 'laws', 'trees']}, cyclic: {required: ['cyclic']}, qgoals: {required: ['goals']}, qmachine: {required: ['machine', 'laws', 'trees']},
@@ -526,6 +586,7 @@ export function toInterchange(c: Certificate, meta?: Json): Document {
   const body = ((): Record<string, Json | undefined> => {
     switch (c.kind) {
       case 'goals': return {goals: c.goals.map((g, i) => ({name: str(g.goal.name, `goals[${i}].name`), hyps: g.goal.hyps.map((h, j) => encC(h, `goals[${i}].hyps[${j}]`)), tree: encTree(g.tree, cols, `goals[${i}].tree`)}))}
+      case 'dagGoals': return {goals: c.goals.map((g, i) => ({name: str(g.goal.name, `goals[${i}].name`), hyps: g.goal.hyps.map((h, j) => encC(h, `goals[${i}].hyps[${j}]`)), dag: encDagCert(g.dag, cols, `goals[${i}].dag`)}))}
       case 'laws': return {machine: encMachine(c.machine), laws: encLaws(c.laws, 'laws'), proof: encLawsProof(c.proof, cols, 'proof')}
       case 'stepLaws': return {machine: encMachine(c.machine), laws: encLaws(c.laws, 'laws'), stepLaws: c.stepLaws.map((s, i) => encStepLaw(s, `stepLaws[${i}]`)), proof: encStepProof(c.proof, cols, 'proof')}
       case 'kInduction': return {machine: encMachine(c.machine), laws: encLaws(c.laws, 'laws'), kInduction: {law: encLaw(c.kInduction.law, 'kInduction.law'), k: nat(c.kInduction.k, 'kInduction.k')}, proof: encStepProof(c.proof, cols, 'proof')}
@@ -545,8 +606,9 @@ export function toInterchange(c: Certificate, meta?: Json): Document {
       default: return fail('kind', `no kind ${JSON.stringify((c as {kind: unknown}).kind)}`)
     }
   })()
+  const v12 = c.kind === 'dagGoals'
   const v11 = (c.kind === 'liveness' && (c.liveness.fairness !== undefined || c.liveness.levels !== undefined)) || (c.kind === 'termination' && c.measures.some(m => m.comps.some(q => q.fold !== undefined)))
-  return clean({format: FORMAT, version: v11 ? '1.1' : '1.0', kind: c.kind, meta, columns: 'terms' in cols && cols.terms.length ? cols.terms : undefined, ...body}) as Document
+  return clean({format: FORMAT, version: v12 ? '1.2' : v11 ? '1.1' : '1.0', kind: c.kind, meta, columns: 'terms' in cols && cols.terms.length ? cols.terms : undefined, ...body}) as Document
 }
 
 // A document read back into the kernel's objects, or a FormatError saying where it leaves the format.
@@ -556,12 +618,14 @@ export function fromInterchange(doc: unknown): Certificate {
   if (!VERSIONS.includes(head.version as string)) fail('version', `one of ${VERSIONS.join(', ')} (this reader's)`)
   if (head.version === '1.0' && head.kind === 'liveness' && isObj(head.liveness) && ('fairness' in head.liveness || 'levels' in head.liveness)) fail('liveness', 'no fairness or levels in a 1.0 document (1.1\'s)')
   if (head.version === '1.0' && head.kind === 'termination' && JSON.stringify(head.measures ?? []).includes('"fold"')) fail('measures', 'no fold in a 1.0 document (1.1\'s)')
+  if (head.version !== '1.2' && head.kind === 'dagGoals') fail('kind', `no dagGoals in a ${String(head.version)} document (1.2's)`)
   const kind = head.kind as Kind
   if (!KINDS.includes(kind)) fail('kind', `one of ${KINDS.join(', ')}`)
   const o = obj(head, 'document', ['format', 'version', 'kind', ...FIELDS[kind].required], ['meta', 'columns', ...(FIELDS[kind].optional ?? [])])
   const cols: Columns = {read: opt(o, 'columns', (x, a) => arr(x, a).map((t, i) => decE(t, `${a}[${i}]`)), 'document') ?? []}
   switch (kind) {
     case 'goals': return {kind, goals: arr(o.goals, 'goals').map((g, i) => { const q = obj(g, `goals[${i}]`, ['name', 'hyps', 'tree']); return {goal: {name: str(q.name, `goals[${i}].name`), hyps: arr(q.hyps, `goals[${i}].hyps`).map((h, j) => decC(h, `goals[${i}].hyps[${j}]`))}, tree: decTree(q.tree, cols, `goals[${i}].tree`)} })}
+    case 'dagGoals': return {kind, goals: arr(o.goals, 'goals').map((g, i) => { const q = obj(g, `goals[${i}]`, ['name', 'hyps', 'dag']); return {goal: {name: str(q.name, `goals[${i}].name`), hyps: arr(q.hyps, `goals[${i}].hyps`).map((h, j) => decC(h, `goals[${i}].hyps[${j}]`))}, dag: decDagCert(q.dag, cols, `goals[${i}].dag`)} })}
     case 'laws': return {kind, machine: decMachine(o.machine), laws: decLaws(o.laws, 'laws'), proof: decLawsProof(o.proof, cols, 'proof')}
     case 'stepLaws': return {kind, machine: decMachine(o.machine), laws: decLaws(o.laws, 'laws'), stepLaws: arr(o.stepLaws, 'stepLaws').map((s, i) => decStepLaw(s, `stepLaws[${i}]`)), proof: decStepProof(o.proof, cols, 'proof')}
     case 'kInduction': { const q = obj(o.kInduction, 'kInduction', ['law', 'k']); return {kind, machine: decMachine(o.machine), laws: decLaws(o.laws, 'laws'), kInduction: {law: decLaw(q.law, 'kInduction.law'), k: nat(q.k, 'kInduction.k')}, proof: decStepProof(o.proof, cols, 'proof')} }

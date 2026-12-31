@@ -7,13 +7,15 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {type E, type Law, type Machine, atMost, get, ite, min, n, plus, x} from '../core/machine.ts'
 import {type Fold, type Goal, type Loop, type QGoal, type Tree, canon, check, foldObligations, leafConstraints, loopObligations, termColumn} from '../kernel/kernel.ts'
+import {type DagCert, type DagCertNode, checkDagGoal, treeToDagCert} from '../kernel/dag-cert.ts'
+import {growCdclDag} from '../kernel/cdcl.ts'
 import {type Lin, solve} from '../core/solver.ts'
-import {grow, proveLaws, proveStepLaws} from '../kernel/prove.ts'
+import {clock, grow, proveLaws, proveStepLaws} from '../kernel/prove.ts'
 import {growQ} from '../kernel/qprove.ts'
 import {kindCases, recurRegressions, reseed} from '../core/conformance.ts'
 import {q} from '../core/q.ts'
 import {type Certificate, type Document, FormatError, decE, decLin, encE, encLin, fromInterchange, toInterchange} from './format.ts'
-import {checkDocument, goalsOf} from './check.ts'
+import {checkDocument, decidedBy, goalsOf} from './check.ts'
 
 const cap: Machine = {name: 'cap', params: ['cap'], inputs: ['amt', 'k'], state: {used: n(0)}, maps: {M: 0},
   step: {state: {used: ite(atMost(plus(x('used'), x('amt')), x('cap')), plus(x('used'), x('amt')), x('used'))}, maps: {M: {key: x('k'), value: min(plus(get('M', x('k')), x('amt')), x('cap'))}}}}
@@ -171,4 +173,137 @@ test('names every object has: false claims refused, true ones accepted', () => {
   expect(r.malformed).toBeUndefined()
   expect(r.accepted).toBe(true)
   expect(checkDocument(toInterchange(goalsOf(fromInterchange(doc)))).accepted).toBe(true)
+})
+
+test('1.2: dagGoals round-trips, enforces version gating, checks pebbling-18 + columns + nonlinear, and matches CLI and Python', () => {
+  const V = (name: string): E => ({op: 'var', name}), K = (value: number): E => ({op: 'const', value})
+  const le = (a: E, b: E): import('../core/machine.ts').C => ({op: '<=', a, b})
+  const or = (...xs: import('../core/machine.ts').C[]): import('../core/machine.ts').C => ({op: 'or', xs})
+  const P = (a: E, b: E): E => ({op: 'prod', a, b})
+
+  const pebbling = (stages: number): Goal => {
+    const hyps: import('../core/machine.ts').C[] = [or(le(V('la0'), K(0)), le(V('lb0'), K(0))), or(le(V('ra0'), K(0)), le(V('rb0'), K(0)))]
+    for (let i = 0; i < stages; i++) for (const p of [V(`la${i}`), V(`lb${i}`)]) for (const q0 of [V(`ra${i}`), V(`rb${i}`)]) {
+      hyps.push(or(le(K(1), p), le(K(1), q0), le(V(`la${i + 1}`), K(0)), le(V(`lb${i + 1}`), K(0))))
+      hyps.push(or(le(K(1), p), le(K(1), q0), le(V(`ra${i + 1}`), K(0)), le(V(`rb${i + 1}`), K(0))))
+    }
+    hyps.push(le(K(1), V(`la${stages}`)), le(K(1), V(`lb${stages}`)))
+    return {name: `pebbling-${stages}`, hyps}
+  }
+
+  const g18 = pebbling(18)
+  const out18 = growCdclDag(g18, new Map(), {nodes: 0, until: clock() + 30_000}, {dagCert: 'always'})
+  expect('dagCert' in out18).toBe(true)
+  if (!('dagCert' in out18)) throw new Error('pebbling-18 not proved')
+
+  // Column-bearing + nonlinear DagCerts
+  const cg: Goal = {name: 'dag column', hyps: [atMost(n(1), min(x('a'), x('b'))), atMost(x('a'), n(0))]}
+  const split: Lin = {[termColumn(min(x('a'), x('b')))]: 1, 1: -1}
+  const leafAt = (holds: boolean): Tree => { const v = solve(leafConstraints(cg, new Map([[canon(split), {lin: split, holds}]]))); if (v.kind !== 'refuted') throw new Error('not refuted'); return {leaf: v.steps} }
+  const colDag: DagCert = treeToDagCert({split, yes: leafAt(true), no: leafAt(false)})
+  const cubesGoal: Goal = {name: 'dag cubes', hyps: [le(P(P(V('a'), V('a')), V('a')), P(P(V('b'), V('b')), V('b'))), {op: 'not', x: le(V('a'), V('b'))}]}
+  const cubesTree = grow(cubesGoal)
+  if (!('tree' in cubesTree)) throw new Error('cubes stuck')
+  const cubesDag = treeToDagCert(cubesTree.tree)
+
+  const cert18: Certificate = {kind: 'dagGoals', goals: [{goal: g18, dag: out18.dagCert}]}
+  const certCol: Certificate = {kind: 'dagGoals', goals: [{goal: cg, dag: colDag}, {goal: cubesGoal, dag: cubesDag}]}
+  const doc18 = JSON.parse(JSON.stringify(toInterchange(cert18, {producer: 'test'}))) as Document
+  const docCol = JSON.parse(JSON.stringify(toInterchange(certCol))) as Document
+
+  expect(doc18.version).toBe('1.2')
+  expect(docCol.version).toBe('1.2')
+  expect(docCol.columns?.length).toBeGreaterThan(0)
+  expect(decidedBy.dagGoals).toBe('dag-cert.ts checkDagGoal')
+  expect(fromInterchange(doc18)).toEqual(cert18)
+  expect(fromInterchange(docCol)).toEqual(certCol)
+  expect(goalsOf(cert18)).toEqual(cert18)
+
+  const r18 = checkDocument(doc18), rCol = checkDocument(docCol)
+  expect([r18.kind, r18.malformed, r18.accepted]).toEqual(['dagGoals', undefined, true])
+  expect([rCol.kind, rCol.malformed, rCol.accepted]).toEqual(['dagGoals', undefined, true])
+
+  // Version gating: 1.0 and 1.1 refuse dagGoals; 1.2 accepts 1.0/1.1 documents!
+  expect(checkDocument({...doc18, version: '1.0'}).malformed).toContain('1.2')
+  expect(checkDocument({...doc18, version: '1.1'}).malformed).toContain('1.2')
+  expect(checkDocument({...docs[0]!, version: '1.2'}).accepted).toBe(true)
+
+  // Missing columns refused
+  const noCols = JSON.parse(JSON.stringify(docCol)) as Record<string, unknown>
+  delete noCols.columns
+  expect(checkDocument(noCols).malformed).toContain('column')
+
+  // Extra field rejected by format / sameJson guard
+  expect(checkDocument({...doc18, extra: 1}).malformed).toContain('extra')
+
+  // Tampered twins of pebbling-18 (well-formed, accepted: false)
+  const clone = (d: Document) => JSON.parse(JSON.stringify(d)) as {goals: {dag: {nodes: Record<string, unknown>[]}}[]} & Document
+  const lastIdx = doc18.goals ? (doc18.goals as {dag: {nodes: unknown[]}}[])[0]!.dag.nodes.length - 1 : 0
+  const tampers: [string, Document][] = [
+    ['shifted pivot constant', (() => { const d = clone(doc18); const nd = d.goals[0]!.dag.nodes[lastIdx]!; (nd.pivot as (number | null)[])[0] = ((nd.pivot as (number | null)[])[0] ?? 0) + 1; return d })()],
+    ['swapped yes/no parents', (() => { const d = clone(doc18); const nd = d.goals[0]!.dag.nodes[lastIdx]!; [nd.yes, nd.no] = [nd.no, nd.yes]; return d })()],
+    ['self-reference cycle', (() => { const d = clone(doc18); const nd = d.goals[0]!.dag.nodes[lastIdx]!; nd.yes = lastIdx; return d })()],
+    ['out-of-bounds parent', (() => { const d = clone(doc18); const nd = d.goals[0]!.dag.nodes[lastIdx]!; nd.yes = lastIdx + 10; return d })()],
+    ['truncated nodes', (() => { const d = clone(doc18); d.goals[0]!.dag.nodes.pop(); return d })()],
+    ['empty nodes', (() => { const d = clone(doc18); d.goals[0]!.dag.nodes = []; return d })()],
+    ['dropped last leaf step', (() => { const d = clone(docCol); const nd = d.goals[0]!.dag.nodes.find(n0 => n0.kind === 'leaf' && (n0.leaf as unknown[]).length >= 2)!; (nd.leaf as unknown[]).pop(); return d })()],
+  ]
+  for (const [what, twin] of tampers) {
+    const tr = checkDocument(twin)
+    expect([what, tr.malformed, tr.accepted]).toEqual([what, undefined, false])
+  }
+
+  // CLI and Python check.py cross-checker parity on valid + tampered v1.2 documents
+  const dir = mkdtempSync(join(tmpdir(), 'gdp-ix-dag-'))
+  const allDocs: [string, Document, boolean][] = [
+    ['pebbling18.json', doc18, true],
+    ['col.json', docCol, true],
+    ...tampers.map(([w, d], i): [string, Document, boolean] => [`tamper${i}.json`, d, false]),
+  ]
+  const paths = allDocs.map(([name, d]) => { const f = join(dir, name); writeFileSync(f, JSON.stringify(d)); return f })
+  const cli = Bun.spawnSync(['bun', join(import.meta.dir, 'cli.ts'), '--json', ...paths], {stdout: 'pipe'})
+  expect(cli.exitCode).toBe(1)
+  const cliReports = JSON.parse(cli.stdout.toString()) as {report: {accepted: boolean}}[]
+  expect(cliReports.map(o => o.report.accepted)).toEqual(allDocs.map(x => x[2]))
+
+  const py = Bun.which('python3')
+  if (py) {
+    for (let i = 0; i < allDocs.length; i++) {
+      const out = Bun.spawnSync([py, join(import.meta.dir, 'py', 'check.py'), '--json', paths[i]!], {stdout: 'pipe'})
+      expect(out.exitCode, allDocs[i]![0]).toBe(allDocs[i]![2] ? 0 : 1)
+      const pairs = JSON.parse(out.stdout.toString()) as [string, boolean][]
+      const parsedCert = fromInterchange(allDocs[i]![1]) as Extract<Certificate, {kind: 'dagGoals'}>
+      expect(pairs.map(p => p[1]), allDocs[i]![0]).toEqual(parsedCert.goals.map(g => checkDagGoal(g.goal, g.dag)))
+    }
+  }
+  void (0 as unknown as DagCertNode)
+}, 60_000)
+
+test('1.2: capture.ts preloaded captures checkDagGoal as a valid v1.2 dagGoals document with identity ok', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gdp-ix-cap-dag-'))
+  const script = join(dir, 'run.ts')
+  writeFileSync(script, `
+    import {checkDagGoal} from ${JSON.stringify(join(import.meta.dir, '..', 'kernel', 'dag-cert.ts'))}
+    const g = {name: 'cap_dag', hyps: [{op: '<=', a: {op: 'var', name: 'x'}, b: {op: 'const', value: 0}}, {op: '<=', a: {op: 'const', value: 1}, b: {op: 'var', name: 'x'}}]}
+    const dag = {nodes: [{kind: 'leaf', lits: [], leaf: [{kind: 'input', index: 0}, {kind: 'input', index: 1}, {kind: 'combine', a: 0, b: 1, ma: 1, mb: 1}]}]}
+    if (!checkDagGoal(g as never, dag as never)) process.exit(2)
+  `)
+  const capDir = join(dir, 'out')
+  const r = Bun.spawnSync(['bun', '--preload', join(import.meta.dir, 'capture.ts'), script], {
+    env: {...process.env, NODE_ENV: 'production', GDP_CAPTURE: capDir},
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  expect(r.exitCode, r.stderr.toString()).toBe(0)
+  const fs = require('node:fs') as typeof import('node:fs')
+  const files = fs.readdirSync(capDir)
+  const summaryFile = files.find(f => f.endsWith('.summary'))!
+  const summary = JSON.parse(fs.readFileSync(join(capDir, summaryFile), 'utf8')) as {written: Record<string, number>, identity: {ok: number, failed: number}}
+  expect(summary.written.dagGoals).toBe(1)
+  expect(summary.identity).toEqual({ok: 1, failed: 0})
+  const docFile = files.find(f => f.endsWith('-dagGoals.json'))!
+  const doc = JSON.parse(fs.readFileSync(join(capDir, docFile), 'utf8')) as Document
+  expect(doc.version).toBe('1.2')
+  expect(doc.kind).toBe('dagGoals')
+  expect(checkDocument(doc).accepted).toBe(true)
 })

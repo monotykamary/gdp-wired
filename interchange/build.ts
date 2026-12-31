@@ -9,7 +9,7 @@ import {join} from 'node:path'
 
 const here = import.meta.dir, root = join(here, '..'), dist = join(here, 'dist')
 mkdirSync(dist, {recursive: true})
-const trusted = ['kernel/kernel.ts', 'kernel/cyclic.ts', 'core/check.ts']
+const trusted = ['kernel/kernel.ts', 'kernel/cyclic.ts', 'kernel/dag-cert.ts', 'core/check.ts']
 const run = (cmd: string[], cwd = root) => { const r = Bun.spawnSync(cmd, {cwd, stdout: 'pipe', stderr: 'pipe'}); if (r.exitCode !== 0) throw new Error(`${cmd.join(' ')}: ${r.stderr.toString()}`); return r.stdout.toString().trim() }
 // A file's git blob id (sha1 of "blob <size>\0" and its bytes), computed here, so a copy without .git (a container's)
 // still says which trusted files it was built from; where git is, each is compared with the commit's.

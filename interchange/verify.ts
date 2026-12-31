@@ -15,6 +15,7 @@ import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync
 import {cpus, tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {check} from '../kernel/kernel.ts'
+import {checkDagGoal} from '../kernel/dag-cert.ts'
 import {checkDocument, goalsOf} from './check.ts'
 import {type Document, type Json, fromInterchange, toInterchange} from './format.ts'
 
@@ -44,6 +45,7 @@ const TAMPERS: [string, Edit][] = [
   ['a leaf\'s last step dropped', x => { const o = x as {leaf?: Json[]}; if (Array.isArray(o.leaf) && o.leaf.length >= 2) { o.leaf.pop(); return true } return false }],
   ['a combination\'s multiplier raised', x => { const o = x as {leaf?: Json[]}; const s = Array.isArray(o.leaf) ? o.leaf.find(y => Array.isArray(y) && y[0] === 'combine') as number[] | undefined : undefined; if (s) { s[3] = s[3]! + 1; return true } return false }],
   ['a split\'s constant moved', x => { const o = x as {split?: Json[]}; if (Array.isArray(o.split)) { o.split[0] = ((o.split[0] as number | null) ?? 0) + 1; return true } return false }],
+  ['a dag pivot\'s constant moved', x => { const o = x as {kind?: Json, pivot?: Json[]}; if (o.kind === 'res' && Array.isArray(o.pivot)) { o.pivot[0] = ((o.pivot[0] as number | null) ?? 0) + 1; return true } return false }],
 ]
 
 // --- this process: the checker, each certificate's goals and the kernel's answer on each ---------------------------------
@@ -54,8 +56,10 @@ const t0 = performance.now()
 const expand = (it: Item, doc: unknown) => {
   try {
     const g = goalsOf(fromInterchange(doc))
-    if (g.kind !== 'goals' || !g.goals.length) return
-    const expect = g.goals.map(x => { try { return check(x.goal, x.tree) } catch { return false } })
+    if ((g.kind !== 'goals' && g.kind !== 'dagGoals') || !g.goals.length) return
+    const expect = g.kind === 'dagGoals'
+      ? g.goals.map(x => { try { return checkDagGoal(x.goal, x.dag) } catch { return false } })
+      : g.goals.map(x => { try { return check(x.goal, x.tree) } catch { return false } })
     const file = join(work, 'goals', `${items.length}.json`)
     writeFileSync(file, JSON.stringify(toInterchange(g)))
     it.goals = {file, expect}

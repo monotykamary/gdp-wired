@@ -21,7 +21,7 @@ const verify = [
 ]
 if (process.argv[2] === '--corpus') {
   // (the conformance documents lean.ts write makes, at lean-jobs.ts's counts, the kernel's answer in each one's meta)
-  console.log(JSON.stringify([{name: 'ix-corpus', cwd: '.', cpu: 4.0, memory: 8192, timeout: 3600, cmd: [...setup, 'bun interchange/lean.ts write $C --nonterm 40 --kind 24 --rationals 150 --goals 40 --cyclic 40 --rings 24 || exit 1', ...verify].join('\n')}], null, 1))
+  console.log(JSON.stringify([{name: 'ix-corpus', cwd: '.', cpu: 4.0, memory: 8192, timeout: 3600, cmd: [...setup, 'bun interchange/lean.ts write $C --nonterm 40 --kind 24 --rationals 150 --goals 40 --dag 12 --cyclic 40 --rings 24 || exit 1', ...verify].join('\n')}], null, 1))
   process.exit(0)
 }
 // (and the examples no suite job runs: the guide's and the wide rule's)

@@ -1,7 +1,9 @@
 """A second checker for interchange documents, written from the specification (docs/interchange.md) in Python, with
 nothing shared with the TypeScript kernel but the format: the tree and derivation check of a `goals` document (the
-kernel's `check`, core/check.ts's `checkRefutation`). A goal is hypotheses over naturals that can't all hold; its tree
-splits on linear atoms, and each leaf's derivation must refute the rows the hypotheses give under the leaf's path.
+kernel's `check`, core/check.ts's `checkRefutation`) and the lemma-indexed resolution DAG check of a v1.2 `dagGoals`
+document (kernel/dag-cert.ts's `checkDagGoal`, DagCert.lean's `checkDagGoal`). A goal is hypotheses over naturals that
+can't all hold; its tree splits on linear atoms (or its DagCert resolves refuted nogood clauses in a single linear pass),
+and each leaf's derivation must refute the rows the hypotheses give under the leaf's path.
 
     python3 check.py [--json] <goals.json>...
 
@@ -349,24 +351,100 @@ def with_products(rows, pairs, squares):
     return out
 
 
+def is_safe_int(n):
+    return not isinstance(n, bool) and isinstance(n, int) and abs(n) <= SAFE
+
+
+def is_safe_lin(lin):
+    return all(is_safe_int(c) for c in lin.values())
+
+
+def is_valid_lit_lin(lin):
+    if not is_safe_lin(lin):
+        return False
+    has_var = False
+    c1 = 0
+    for key, c in lin.items():
+        if not is_safe_int(-c):
+            return False
+        if key == "1":
+            c1 = c
+        elif c != 0:
+            has_var = True
+    return has_var and is_safe_int(1 - c1)
+
+
+def normalize_lin(lin):
+    return {key: lin[key] for key in keys(lin) if lin[key] != 0}
+
+
+def dag_lit_key(lin, holds):
+    nz = sorted((k for k, c in lin.items() if c != 0), key=utf16)
+    a = ",".join(f"{k}:{lin[k]}" for k in nz)
+    flip_keys = nz if "1" in nz else sorted(nz + ["1"], key=utf16)
+    b_parts = []
+    for k in flip_keys:
+        c = (1 - lin.get("1", 0)) if k == "1" else -lin[k]
+        if c != 0:
+            b_parts.append(f"{k}:{c}")
+    b = ",".join(b_parts)
+    if utf16(b) < utf16(a):
+        return (b, not holds)
+    return (a, holds)
+
+
+def build_leaf_path(root, lits):
+    out = {}
+    dup = 0
+    for atom in root.values():
+        cid = canon(atom[0])
+        if cid in out:
+            out[f"@{dup}"] = atom
+            dup += 1
+        else:
+            out[cid] = atom
+    for lin, holds in lits:
+        norm = normalize_lin(lin)
+        cid = canon(norm)
+        if cid in out:
+            out[f"@{dup}"] = (norm, holds)
+            dup += 1
+        else:
+            out[cid] = (norm, holds)
+    return out
+
+
 def refutes(rows, steps):
     made = []
     for i, s in enumerate(steps):
+        if not isinstance(s, list) or not s:
+            return False
         if s[0] == "input":
-            if not 0 <= s[1] < len(rows):
+            if len(s) != 2 or not is_safe_int(s[1]) or not 0 <= s[1] < len(rows):
                 return False
-            made.append(rows[s[1]])
+            row = rows[s[1]]
+            if not is_safe_lin(row):
+                return False
+            made.append(row)
         elif s[0] == "combine":
+            if len(s) != 5:
+                return False
             _, a, b, ma, mb = s
+            if not (is_safe_int(a) and is_safe_int(b) and is_safe_int(ma) and is_safe_int(mb)):
+                return False
             if not (0 <= a < i and 0 <= b < i and ma > 0 and mb > 0):
                 return False
             out = {}
             for lin, m in ((made[a], ma), (made[b], mb)):
                 for key in keys(lin):
-                    out[key] = safe(out.get(key, 0) + m * lin[key])
+                    out[key] = safe(out.get(key, 0) + safe(m * lin[key]))
             made.append(out)
-        else:
+        elif s[0] == "cut":
+            if len(s) != 3:
+                return False
             _, of, g = s
+            if not (is_safe_int(of) and is_safe_int(g)):
+                return False
             if not (0 <= of < i and g > 0):
                 return False
             row = made[of]
@@ -377,6 +455,8 @@ def refutes(rows, steps):
                 if key != "1":
                     out[key] = row[key] // g
             made.append(out)
+        else:
+            return False
     if not made:
         return False
     last = made[-1]
@@ -394,46 +474,170 @@ def check(hyps, tree, path=None):
     return check(hyps, tree["yes"], {**path, cid: (split, True)}) and check(hyps, tree["no"], {**path, cid: (split, False)})
 
 
+def check_dag(hyps, dag):
+    nodes = dag["nodes"]
+    if not nodes:
+        return False
+    derived = []
+    for i, node in enumerate(nodes):
+        kind = node["kind"]
+        if kind == "leaf":
+            clause = set()
+            clean_lits = []
+            for lit in node["lits"]:
+                lin = lit["lin"]
+                holds = lit["holds"]
+                if not isinstance(holds, bool) or not is_valid_lit_lin(lin):
+                    return False
+                clean_lits.append((lin, holds))
+                clause.add(dag_lit_key(lin, holds))
+            squares = []
+            for sq in node["squares"]:
+                if not is_safe_lin(sq):
+                    return False
+                squares.append(normalize_lin(sq))
+            leaf_path = build_leaf_path({}, clean_lits)
+            base_rows = leaf_rows(hyps, leaf_path)
+            products = node["products"]
+            prefix_len = len(base_rows) + len(squares)
+            for p_idx, pair in enumerate(products):
+                if not isinstance(pair, list) or len(pair) != 2:
+                    return False
+                a, b = pair
+                limit = prefix_len + p_idx
+                if not (is_safe_int(a) and is_safe_int(b) and 0 <= a < limit and 0 <= b < limit):
+                    return False
+            all_rows = with_products(base_rows, products, squares)
+            if not refutes(all_rows, node["leaf"]):
+                return False
+            derived.append(clause)
+        elif kind == "res":
+            yes, no, pivot = node["yes"], node["no"], node["pivot"]
+            if not (is_safe_int(yes) and is_safe_int(no) and 0 <= yes < i and 0 <= no < i and is_valid_lit_lin(pivot)):
+                return False
+            cy, cn = derived[yes], derived[no]
+            yes_key = dag_lit_key(pivot, True)
+            no_key = dag_lit_key(pivot, False)
+            if yes_key not in cy or no_key not in cn:
+                return False
+            derived.append((cy - {yes_key}) | (cn - {no_key}))
+        else:
+            return False
+    return len(derived[-1]) == 0
+
+
 # --- the document: atoms back to the names the check reads --------------------------------------------------------------
+def _read_lin(x, cols):
+    if not isinstance(x, list) or not x:
+        raise Refused("a linear form")
+    out = {}
+    if x[0] is not None:
+        if not is_safe_int(x[0]):
+            raise Refused("a safe integer")
+        out["1"] = x[0]
+    for item in x[1:]:
+        if not isinstance(item, list) or len(item) != 2:
+            raise Refused("a pair [coef, atom]")
+        c, atom = item
+        if not is_safe_int(c):
+            raise Refused("a safe integer")
+        name = _atom_name(atom, cols)
+        if name in out:
+            raise Refused(f"the atom {name} twice")
+        out[name] = c
+    return out
+
+
+def _atom_name(a, cols):
+    if isinstance(a, str):
+        return a
+    if not isinstance(a, dict):
+        raise Refused("an atom")
+    if "col" in a:
+        idx = a["col"]
+        if not is_safe_int(idx) or idx < 0 or idx >= len(cols):
+            raise Refused("column out of range")
+        return column(cols[idx])
+    if "mono" in a:
+        return "*".join(sorted((_atom_name(f, cols) for f in a["mono"]), key=utf16))
+    return f"{a['cell']}[{canon(_read_lin(a['key'], cols))}]"
+
+
 def read_tree(t, cols):
-    def lin(x):
-        out = {}
-        if x[0] is not None:
-            out["1"] = x[0]
-        for c, atom in x[1:]:
-            name = atom_name(atom)
-            if name in out:
-                raise Refused(f"the atom {name} twice")
-            out[name] = c
-        return out
-
-    def atom_name(a):
-        if isinstance(a, str):
-            return a
-        if "col" in a:
-            return column(cols[a["col"]])
-        if "mono" in a:
-            return "*".join(sorted((atom_name(f) for f in a["mono"]), key=utf16))
-        return f"{a['cell']}[{canon(lin(a['key']))}]"
-
     def tree(x):
         if "split" in x:
-            return {"split": lin(x["split"]), "yes": tree(x["yes"]), "no": tree(x["no"])}
-        return {"leaf": x["leaf"], "products": x.get("products", []), "squares": [lin(s) for s in x.get("squares", [])]}
+            return {"split": _read_lin(x["split"], cols), "yes": tree(x["yes"]), "no": tree(x["no"])}
+        return {"leaf": x["leaf"], "products": x.get("products", []), "squares": [_read_lin(s, cols) for s in x.get("squares", [])]}
 
     return tree(t)
 
 
+def read_dag(d, cols):
+    if not isinstance(d, dict) or set(d.keys()) != {"nodes"} or not isinstance(d["nodes"], list):
+        raise Refused("a dag certificate")
+    nodes = []
+    for nd in d["nodes"]:
+        if not isinstance(nd, dict):
+            raise Refused("a dag node")
+        kind = nd.get("kind")
+        if kind == "res":
+            if set(nd.keys()) != {"kind", "yes", "no", "pivot"}:
+                raise Refused("a res node")
+            yes, no = nd["yes"], nd["no"]
+            if not is_safe_int(yes) or yes < 0 or not is_safe_int(no) or no < 0:
+                raise Refused("a natural node index")
+            nodes.append({"kind": "res", "yes": yes, "no": no, "pivot": _read_lin(nd["pivot"], cols)})
+        elif kind == "leaf":
+            if not {"kind", "lits", "leaf"}.issubset(nd.keys()) or not set(nd.keys()).issubset({"kind", "lits", "leaf", "products", "squares"}):
+                raise Refused("a leaf node")
+            if not isinstance(nd["lits"], list) or not isinstance(nd["leaf"], list):
+                raise Refused("leaf lits and steps lists")
+            lits = []
+            for lit in nd["lits"]:
+                if not isinstance(lit, dict) or set(lit.keys()) != {"lin", "holds"} or not isinstance(lit["holds"], bool):
+                    raise Refused("a dag literal")
+                lits.append({"lin": _read_lin(lit["lin"], cols), "holds": lit["holds"]})
+            prods = nd.get("products", [])
+            if not isinstance(prods, list):
+                raise Refused("products list")
+            sqs = nd.get("squares", [])
+            if not isinstance(sqs, list):
+                raise Refused("squares list")
+            nodes.append({
+                "kind": "leaf",
+                "lits": lits,
+                "leaf": nd["leaf"],
+                "products": prods,
+                "squares": [_read_lin(s, cols) for s in sqs],
+            })
+        else:
+            raise Refused(f"unknown dag node kind {kind}")
+    return {"nodes": nodes}
+
+
 def check_document(doc):
-    if doc.get("format") != "gdp-wired-interchange" or doc.get("version") not in ("1.0", "1.1") or doc.get("kind") != "goals":
-        raise Refused("a goals document of format 1.0 or 1.1")
+    if not isinstance(doc, dict):
+        raise Refused("a document object")
+    fmt, ver, kind = doc.get("format"), doc.get("version"), doc.get("kind")
+    if fmt != "gdp-wired-interchange" or ver not in ("1.0", "1.1", "1.2") or kind not in ("goals", "dagGoals"):
+        raise Refused("a goals or dagGoals document of format 1.0, 1.1 or 1.2")
+    if kind == "dagGoals" and ver != "1.2":
+        raise Refused(f"no dagGoals in a {ver} document (1.2's)")
     cols, out = doc.get("columns", []), []
-    for g in doc["goals"]:
-        try:
-            ok = check(g["hyps"], read_tree(g["tree"], cols))
-        except (Refused, RecursionError, KeyError, IndexError, TypeError, ValueError):
-            ok = False
-        out.append([g["name"], ok])
+    if kind == "goals":
+        for g in doc["goals"]:
+            try:
+                ok = check(g["hyps"], read_tree(g["tree"], cols))
+            except (Refused, RecursionError, KeyError, IndexError, TypeError, ValueError):
+                ok = False
+            out.append([g["name"], ok])
+    else:
+        for g in doc["goals"]:
+            try:
+                ok = check_dag(g["hyps"], read_dag(g["dag"], cols))
+            except (Refused, RecursionError, KeyError, IndexError, TypeError, ValueError):
+                ok = False
+            out.append([g["name"], ok])
     return out
 
 
