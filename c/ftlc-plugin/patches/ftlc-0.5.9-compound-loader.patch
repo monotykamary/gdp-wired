@@ -1,0 +1,41 @@
+diff --git a/src/plugin/load.cpp b/src/plugin/load.cpp
+index 610cf54..08cf26d 100644
+--- a/src/plugin/load.cpp
++++ b/src/plugin/load.cpp
+@@ -1564,9 +1564,9 @@ Var* Parser::load_variable(u32 name, Type* ty, bool is_auto, bool is_const, SrcL
+     };
+     auto format_of = [&](const String& path) {
+         const Plugin::Plugin* fmt = nullptr;
+-        usize dot = path.rfind('.'), sl = path.rfind('/');
+-        if (dot != String::npos && (sl == String::npos || dot > sl))
+-            fmt = Plugin::find_loader(StringView(path).substr(dot));
++        usize sl = path.rfind('/');
++        StringView base = sl == String::npos ? StringView(path) : StringView(path).substr(sl + 1);
++        if (base.find('.') != StringView::npos) fmt = Plugin::find_loader(base);
+         return fmt;
+     };
+     auto finish = [&](Var* g, Type* t) {
+diff --git a/src/plugin/plugin.cpp b/src/plugin/plugin.cpp
+index eb3765c..b55d207 100644
+--- a/src/plugin/plugin.cpp
++++ b/src/plugin/plugin.cpp
+@@ -145,10 +145,17 @@ bool iequal(StringView a, StringView b) {
+ 
+ const Plugin* find_loader(StringView ext) {
+     check_registry();
++    const Plugin* best = nullptr;
++    usize best_len = 0;
+     for (const Plugin* p : all())
+         for (const char* e : p->loaders)
+-            if (e && iequal(e, ext)) return p;
+-    return nullptr;
++            if (e) {
++                StringView s = e;
++                if (s.size() > best_len && s.size() <= ext.size()
++                    && iequal(s, ext.substr(ext.size() - s.size())))
++                    best = p, best_len = s.size();
++            }
++    return best;
+ }
+ 
+ const Plugin* find_provider(StringView path, const char** ext) {
