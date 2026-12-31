@@ -54,6 +54,8 @@ import {holdsAt as holdsAtSmall, selectorReads, showC, showE} from './exists.ts'
 import {REFUTED, type Refuted, growCdcl} from '../kernel/cdcl.ts'
 import {eprMeter, withEprCap} from '../kernel/epr.ts'
 import {type EverystateHook, falsifyMachineWithEverystate, sampleStatesWithEverystate} from './tla.ts'
+import {type CubeLiteralSpec, analyzeMachineSymmetry, canonicalStateKey, canonicalizeCube} from './symmetry-canon.ts'
+import {enumerateFactoredCubes, planFactoredSubViews} from './treewidth-views.ts'
 
 type AnyRule = Parameters<typeof proveRule>[0]
 type Env = Record<string, number>
@@ -182,6 +184,8 @@ const joinDown = env.GDP_JOIN_DOWN !== '0', joinDownQueries = 24
 // GDP_JOIN_LEVELS=0: the join's control never refined by the levels of the rule's comparisons (the join, `refine`);
 // GDP_JOIN_CLOCKS=0: a request's value a step adds to a state variable kept apart from it in the rule's comparisons.
 const inferHalves = env.GDP_INFER_HALVES !== '0'
+const symCanonOn = env.GDP_SYM_CANON !== '0'
+const treewidthViewsOn = env.GDP_TW_VIEWS !== '0'
 const isRule = (t: AnyRule | Machine): t is AnyRule => typeof (t as AnyRule).kindsOfState === 'function'
 
 // The constants a machine's expressions hold, and the factors it multiplies by.
@@ -2529,6 +2533,30 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         const t3 = vnow(), seen = new Set<string>(), small: Sample[] = []
         let end2 = vnow() + (share ?? Math.min(4000, (eUntil - vnow()) / 7))
         let cut = false
+        const symConfig = symCanonOn
+          ? analyzeMachineSymmetry({
+              machine: m,
+              sorts: ss,
+              keySorts: ks,
+              ...(pairing ? {pairing: {n: pairing.n, c: pairing.c}} : {}),
+              ordered,
+              valueSort,
+              elementOf,
+              bounding,
+              paramSortEq: (p2, q) => vf(`P:${p2}`) === vf(q),
+            })
+          : undefined
+        const sortSizesFor = (params: Env) => {
+          const out2 = new Map<string, number>()
+          for (const q of ss) {
+            let sz = keyDom(q).length
+            for (const [pName, bSorts] of bounding) {
+              if (bSorts.has(q) && params[pName] !== undefined && params[pName]! > 0 && params[pName]! < sz) sz = params[pName]!
+            }
+            out2.set(q, sz)
+          }
+          return out2
+        }
         // (a state's key: its cells off the map's default, in key order, the least under the renamings of each symmetric
         // sort's elements: a sort the step neither orders, nor computes on (a function's argument, a param's bound), nor
         // stores in a cell or a scalar; every map's key read as its parts' sorts, else no renaming)
@@ -2544,7 +2572,9 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         function valueSort2(q: string) { return Object.keys(m.maps ?? {}).some(mp => valueSort(mp) === q) }
         const perms = (k: number): number[][] => (k <= 1 ? [[0]] : perms(k - 1).flatMap(p2 => Array.from({length: k}, (_, i) => [...p2.slice(0, i), k - 1, ...p2.slice(i)])))
         let rens: Map<string, number[]>[] = [new Map()]
-        for (const q of sym) { const next = rens.flatMap(r2 => perms(size(q)).map(pm => new Map([...r2, [q, pm]]))); if (next.length > 36) break; rens = next }
+        if (!(symCanonOn && symConfig?.active)) {
+          for (const q of sym) { const next = rens.flatMap(r2 => perms(size(q)).map(pm => new Map([...r2, [q, pm]]))); if (next.length > 36) break; rens = next }
+        }
         const renKey = (mp: string, k: number, ren: Map<string, number[]>): number => {
           const lay = layout.get(mp)
           if (!lay || !ren.size) return k
@@ -2562,9 +2592,17 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
           // Memoize point-write samples only; bulk writes can reconstruct defaults. Params are fixed here.
           const was = cacheStates ? stateKeys.get(q.st) : undefined
           if (was?.params === q.params) return was.key
-          const own = textAt(q, new Map())
+          const own = sampleStateText(q.params, q.st, m.maps ?? {})
           let best = canon.get(own)
-          if (best === undefined) { best = own; for (const ren of rens) { if (!ren.size) continue; const t = textAt(q, ren); if (t < best) best = t } canon.set(own, best) }
+          if (best === undefined) {
+            if (symCanonOn && symConfig?.active) {
+              best = canonicalStateKey(q.params, q.st, m.maps ?? {}, symConfig, sortSizesFor(q.params))
+            } else {
+              best = own
+              for (const ren of rens) { if (!ren.size) continue; const t = textAt(q, ren); if (t < best) best = t }
+            }
+            canon.set(own, best)
+          }
           if (cacheStates) stateKeys.set(q.st, {params: q.params, key: best})
           return best
         }
@@ -2801,7 +2839,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
           }
         }
         opts.progress?.('join meters', {at: base ? 'small' : 'filter bfs', ...meters()})
-        if (base) opts.progress?.('join small instance', {states: small.length, bfs, params: pvs.size, symmetric: sym.slice(0, rens.length > 1 ? sym.length : 0).join(), ms: Math.round(vnow()), took: Math.round(vnow() - t3)})
+        if (base) opts.progress?.('join small instance', {states: small.length, bfs, params: pvs.size, symmetric: symCanonOn && symConfig?.active ? symConfig.symmetricSorts.join() : sym.slice(0, rens.length > 1 ? sym.length : 0).join(), ms: Math.round(vnow()), took: Math.round(vnow() - t3)})
         return {small, others, bfs, cut, params: pvs.size, ms: Math.round(vnow() - t3)}
       }
       {
@@ -2881,13 +2919,14 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         // a node a packet holds, at a relation's parts: Pend(q, c, _) ∧ ¬T(Src(q) − 1, c, Src(q) − 1). Distinct from the
         // view's keys of that sort, as they are from each other: where it is one of them, the smaller view's cube says it)
         type Der = {mp: string, src: number, sort: string, term: E}
-        const tries: {only?: Set<string>, der?: Der}[] = [{}, ...derived.flatMap(d => keys0.flatMap((s, i) => (s === d.key && keys0.filter(t => t === s).length === 1 && multi.some(q => ks.tupled.has(q.mp) && q.slots.includes(d.sort)) ? [{der: {mp: d.mp, src: i, sort: d.sort, term: d.at(x(vars0[i]!))}}] : [])))]
+        const tries: {only?: Set<string>, onlyMaps?: Set<string>, der?: Der}[] = [{}, ...derived.flatMap(d => keys0.flatMap((s, i) => (s === d.key && keys0.filter(t => t === s).length === 1 && multi.some(q => ks.tupled.has(q.mp) && q.slots.includes(d.sort)) ? [{der: {mp: d.mp, src: i, sort: d.sort, term: d.at(x(vars0[i]!))}}] : [])))]
         for (let ti = 0; ti < tries.length && !stop(); ti++) {
-        const {only, der} = tries[ti]!, inView = (mp: string) => !only || !ks.tupled.has(mp) || only.has(mp)
+        const {only, onlyMaps, der} = tries[ti]!, inView = (mp: string) => (!only || !ks.tupled.has(mp) || only.has(mp)) && (!onlyMaps || onlyMaps.has(mp))
         const keys = der ? [...keys0, `D:${der.mp}`] : keys0, vars = der ? [...vars0, `der${ti}$enum`] : vars0, slot = der ? [...keys0, der.sort] : keys0
         const places: E[] = [], mapsAt: string[][] = [], covers: number[][] = [], pats: (number[] | undefined)[] = [], proj: (Proj | undefined)[] = []
         keys.forEach((s, i) => { if (ks.plainMaps(s).length) { places.push(x(vars[i]!)); mapsAt.push(ks.plainMaps(s)); covers.push([i]) } })
-        if (comp) keys.forEach((a, i) => keys.forEach((b, j) => { if (a === comp[0] && b === comp[1]) { places.push(ks.compose(x(vars[i]!), x(vars[j]!))); mapsAt.push(ks.composedMaps); covers.push(i === j ? [i] : [i, j]) } }))
+        const compMaps = comp ? ks.composedMaps.filter(inView) : []
+        if (comp && compMaps.length) keys.forEach((a, i) => keys.forEach((b, j) => { if (a === comp[0] && b === comp[1]) { places.push(ks.compose(x(vars[i]!), x(vars[j]!))); mapsAt.push(compMaps); covers.push(i === j ? [i] : [i, j]) } }))
         for (const q of multi) if (inView(q.mp)) for (const t of q.slots.reduce<number[][]>((acc, s) => acc.flatMap(p => slot.flatMap((k2, j) => (k2 === s ? [[...p, j]] : []))), [[]])) { pats[places.length] = t; places.push(ks.keyOf(q.mp, t.map(j => x(vars[j]!)))); mapsAt.push([q.mp]); covers.push([...new Set(t)]) }
         // (a relation's tuple with the view's keys at some of its parts, each once, the others free: P(x, _, y, _), the
         // relation projected on the parts the view reads)
@@ -2909,10 +2948,10 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
             pats[places.length] = t; proj[places.length] = {mp: q.mp, n: t.length, at: t, free, ...(freeBounds.length ? {bounds: freeBounds} : {})}
             places.push(tuple(t.map(k => x(k < 0 ? fr.shift()! : vars[k]!)))); mapsAt.push([q.mp]); covers.push([...new Set(t.filter(k => k >= 0))])
           }
-        for (const f of fnHi) keys.forEach((a, i) => keys.forEach((b, j) => { if (a === ks.find(`F:${f}`) && b === comp![1]) { places.push(ks.compose(get(f, x(vars[i]!)), x(vars[j]!))); mapsAt.push(ks.composedMaps); covers.push(i === j ? [i] : [i, j]) } }))
+        for (const f of fnHi) if (compMaps.length) keys.forEach((a, i) => keys.forEach((b, j) => { if (a === ks.find(`F:${f}`) && b === comp![1]) { places.push(ks.compose(get(f, x(vars[i]!)), x(vars[j]!))); mapsAt.push(compMaps); covers.push(i === j ? [i] : [i, j]) } }))
         // (and a two-part map's row a function of a key, as a composed map's: Pending[idn(x)·N + y])
         for (const {f, q} of fnRows)
-          keys.forEach((a, i) => keys.forEach((b, j) => { if (a === ks.find(`F:${f}`) && b === q.slots[1]) { places.push(ks.composeAll([get(f, x(vars[i]!)), x(vars[j]!)])); mapsAt.push([q.mp]); covers.push(i === j ? [i] : [i, j]) } }))
+          if (inView(q.mp)) keys.forEach((a, i) => keys.forEach((b, j) => { if (a === ks.find(`F:${f}`) && b === q.slots[1]) { places.push(ks.composeAll([get(f, x(vars[i]!)), x(vars[j]!)])); mapsAt.push([q.mp]); covers.push(i === j ? [i] : [i, j]) } }))
         const names = [...['x', 'y', 'z', 'w', 'u'].slice(0, keys0.length), ...(der ? [`${der.mp}(${'xyzwu'[der.src]})`] : [])], fns = Object.keys(m.fns ?? {}).filter(f => ordered(`V:${f}`) && ss.includes(ks.find(`F:${f}`)))
         const extra: {name: string, term: E, eq?: number[]}[] = [...keys.flatMap((q, i) => (ordered(q) ? [{name: names[i]!, term: x(vars[i]!)}] : [])), ...fns.flatMap(f => keys.flatMap((q, i) => (q === ks.find(`F:${f}`) ? [{name: `${f}(${names[i]})`, term: get(f, x(vars[i]!))}] : [])))]
         // (on a rule of relations, a map's value at a key that is a key of a sort the view holds, beside each such key: is
@@ -2925,7 +2964,15 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         let frame = all(...keys.flatMap((s, i) => [...(((comp && s === comp[1]) || multi.some(q => !ks.tupled.has(q.mp) && q.slots.slice(1).includes(s))) && !bounds.has(s) ? [atMost(x(vars[i]!), n(pairing!.n - 1))] : []), ...[...new Set((bounds.get(s) ?? []).map(g => JSON.stringify(substC(g, {vars: {[KEY]: x(vars[i]!)}, maps: {}, flags: {}}))))].map(t => JSON.parse(t) as C), ...keys.slice(0, i).flatMap((t, j) => (t === s ? [not(same(x(vars[j]!), x(vars[i]!)))] : []))]))
         // (a view with more than 48 places of tuple maps has more than 96 literals of its tuples alone: split at once)
         const tm0 = [...new Set(mapsAt.flat().filter(mp => ks.tupled.has(mp)))]
-        if (!only && tm0.length > 1 && mapsAt.filter(mps => mps.some(mp => ks.tupled.has(mp))).length > 48) { tries.push(...tm0.map(mp => ({only: new Set([mp]), der})), ...(tm0.length > 2 ? tm0.flatMap((a, i) => tm0.slice(i + 1).map(b => ({only: new Set([a, b]), der}))) : [])); continue }
+        if (!only && !onlyMaps && tm0.length > 1 && mapsAt.filter(mps => mps.some(mp => ks.tupled.has(mp))).length > 48) {
+          if (treewidthViewsOn) {
+            const pInfos = mapsAt.flatMap((mps, pi) => mps.filter(mp => ks.tupled.has(mp)).map(mp => ({id: pi, map: mp, reads: covers[pi] ?? [], litEstimate: proj[pi] ? 1 : 2})))
+            for (const plan of planFactoredSubViews(keys.length, pInfos, 96)) tries.push({only: new Set(plan.maps), der})
+          } else {
+            tries.push(...tm0.map(mp => ({only: new Set([mp]), der})), ...(tm0.length > 2 ? tm0.flatMap((a, i) => tm0.slice(i + 1).map(b => ({only: new Set([a, b]), der}))) : []))
+          }
+          continue
+        }
         if (der) { covers.forEach(c => { if (c.includes(keys0.length) && !c.includes(der.src)) c.push(der.src) }); frame = all(frame, ...keys0.flatMap((s, i) => (s === der.sort ? [not(same(x(vars[keys0.length]!), x(vars0[i]!)))] : []))) }
         const vi = views.length
         addView({vars, names, places, covers, frame, need: keys.length, printable: false, ...(proj.length ? {proj} : {}), ...(der ? {defs: [...vars0.map(() => undefined), der.term]} : {})}, mapsAt, st => keys.map(s => ks.valuesAt(st, s)), Math.max(2, Math.floor(64 ** (1 / keys.length))), extra, true)
@@ -2940,7 +2987,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         if (!R.length) R.push(...distinctRows(v.rowsOf).slice(0, 3000).map(valuesOf))
         try { if (!m.params.length) R.push(...v.rowsOf({}, run.init({})).map(valuesOf)) } catch { /* (the samples hold the start) */ }
         // (each literal with the rows it is true at, as bits; `id` its atoms, `name` its text under a renaming of the keys)
-        const W = Math.ceil(R.length / 32), lits: {lit: Lit, id: string, name: (ren: number[]) => string, reads: number[], bits: Uint32Array, before?: [number, number], state: boolean}[] = []
+        const W = Math.ceil(R.length / 32), lits: {lit: Lit, id: string, name: (ren: number[]) => string, spec: CubeLiteralSpec, reads: number[], bits: Uint32Array, before?: [number, number], state: boolean}[] = []
         const where = (i: number) => { const pl = atoms[i]!.place; return pl === undefined ? [] : covers[pl]! }
         // (an extra atom's key, and its function where it is one)
         const keyOf2 = (i: number) => { const t = atoms[i]!.term; return t?.op === 'var' ? v.vars.indexOf(t.name) : t?.op === 'get' && t.key.op === 'var' ? v.vars.indexOf(t.key.name) : -1 }
@@ -2952,12 +2999,39 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
           const a=atoms[i]!, value = a.place !== undefined ? `${a.parts[0]![0].split(AT)[2]}[${(pats[a.place] ?? where(i)).map(k => (k < 0 ? '_' : ren[k])).join()}]` : keyOf2(i) >= 0 ? `${fnOf(i) ?? ''}#${ren[keyOf2(i)]}` : a.term ? JSON.stringify(a.term,(k,v)=>{const j=k==='name'?vars.indexOf(v):-1;return j>=0?vars[ren[j]!]:v}) : `s${i}`
           termTexts.set(key,value);return value
         }
+        const atomSpecs = new Map<number, CubeLiteralSpec>()
+        const atomSpec = (i: number): CubeLiteralSpec => {
+          let sp = atomSpecs.get(i)
+          if (sp) return sp
+          const a = atoms[i]!
+          if (a.place !== undefined) {
+            const pat = pats[a.place] ?? where(i)
+            const mp = a.parts[0]![0].split(AT)[2]!
+            sp = {tag: `P:${mp}[${pat.map(k => (k < 0 ? '_' : '*')).join(',')}]`, args: pat.filter(k => k >= 0)}
+          } else if (keyOf2(i) >= 0) {
+            sp = {tag: `F:${fnOf(i) ?? ''}`, args: [keyOf2(i)]}
+          } else if (a.term) {
+            const args: number[] = []
+            const tmpl = JSON.stringify(a.term, (k, val) => {
+              if (k === 'name' && typeof val === 'string') {
+                const j = vars.indexOf(val)
+                if (j >= 0) { args.push(j); return `$${args.length - 1}` }
+              }
+              return val
+            })
+            sp = {tag: `T:${tmpl}`, args}
+          } else {
+            sp = {tag: `S:${i}`, args: []}
+          }
+          atomSpecs.set(i, sp)
+          return sp
+        }
         const eqAt = new Map(extra.flatMap((t, j) => (t.eq ? [[v.atoms[j]!, t.eq] as [number, number[]]] : [])))
         const reads = (i: number) => eqAt.get(i) ?? (keyOf2(i) >= 0 ? [keyOf2(i)] : where(i))
-        const add = (lit: Lit, id: string, name: (ren: number[]) => string, rd: number[], holds: (r: Float64Array) => boolean, before?: [number, number]) => {
+        const add = (lit: Lit, id: string, name: (ren: number[]) => string, spec: CubeLiteralSpec, rd: number[], holds: (r: Float64Array) => boolean, before?: [number, number]) => {
           const bits = new Uint32Array(W)
           R.forEach((r, k) => { if (holds(r)) bits[k >> 5]! |= 1 << (k & 31) })
-          lits.push({lit, id, name, reads: rd, bits, ...(before ? {before} : {}), state: ('at' in lit ? [lit.at.atom] : lit.lin.coef.map(([a]) => a)).some(a => atoms[a]!.place !== undefined || eqAt.has(a) || (!atoms[a]!.term && !atoms[a]!.param))})
+          lits.push({lit, id, name, spec, reads: rd, bits, ...(before ? {before} : {}), state: ('at' in lit ? [lit.at.atom] : lit.lin.coef.map(([a]) => a)).some(a => atoms[a]!.place !== undefined || eqAt.has(a) || (!atoms[a]!.term && !atoms[a]!.param))})
         }
         const paramValued = new Set([...bounding.values()].flatMap(s => [...s]))
         const valued = (i: number) => atoms[i]!.place !== undefined && !!valueSort(atoms[i]!.parts[0]![0].split(AT)[2]!)
@@ -2970,7 +3044,8 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
           // (a projected place: only that it holds)
           for (const value of atoms[i]!.place !== undefined && proj[atoms[i]!.place!] ? [1] : nilValued(i) ? [...vals.filter(q => q === 0), ...(vals.some(q => q > 0) ? [1] : [])] : vals.length <= 3 || few(vals) ? vals : []) {
             const top = value > 0 && (nilValued(i) || value === vals.at(-1))
-            add(top ? {lin: {coef: [[i, -1]], d: -value}} : {at: {atom: i, value}}, `${i}`, ren => `${term(i, ren)}=${value}`, reads(i), r => (top ? r[i]! >= value : r[i] === value))
+            const sp = atomSpec(i)
+            add(top ? {lin: {coef: [[i, -1]], d: -value}} : {at: {atom: i, value}}, `${i}`, ren => `${term(i, ren)}=${value}`, {tag: `${sp.tag}=${value}`, args: sp.args}, reads(i), r => (top ? r[i]! >= value : r[i] === value))
           }
         }
         // (an ordered sort's keys and values compared: t ≤ u and u < t, of a key and a value or two values)
@@ -2980,22 +3055,41 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
           if (sortOf2(i) !== sortOf2(j) || (relationalSupport && !ordered(sortOf2(i)))) continue
           // (two keys of one sort are distinct: one before the other)
           const keysOnly = !fnOf(i) && !fnOf(j) && atoms[i]!.place === undefined && atoms[j]!.place === undefined
-          for (const [p, q] of [[i, j], [j, i]] as const) for (const d of keysOnly ? [-1] : [0, -1]) add({lin: {coef: [[p, 1], [q, -1]], d}}, `${i}~${j}`, ren => `${term(p, ren)}<=${d}+${term(q, ren)}`, [...reads(p), ...reads(q)], r => r[p]! - r[q]! <= d, keysOnly ? [keyOf2(p), keyOf2(q)] : undefined)
+          for (const [p, q] of [[i, j], [j, i]] as const) {
+            const sp = atomSpec(p), sq = atomSpec(q)
+            for (const d of keysOnly ? [-1] : [0, -1]) add({lin: {coef: [[p, 1], [q, -1]], d}}, `${i}~${j}`, ren => `${term(p, ren)}<=${d}+${term(q, ren)}`, {tag: `O:${sp.tag}<=${d}+${sq.tag}`, args: [...sp.args, ...sq.args]}, [...reads(p), ...reads(q)], r => r[p]! - r[q]! <= d, keysOnly ? [keyOf2(p), keyOf2(q)] : undefined)
+          }
         }
         used.rows += R.length * lits.length
         // (a literal true at every row is in no minimal cube, and one true at none is a cube alone: the others count)
         const ones = (b: Uint32Array) => { let c = 0; for (const w of b) c += popcount(w); return c }, informative = lits.filter(l => { const c = ones(l.bits); return c > 0 && c < R.length })
-        opts.progress?.('join view', {keys: keys.join(), ...(only ? {only: [...only].join()} : {}), places: places.length, lits: lits.length, informative: informative.length, rows: R.length, names: lits.map(l => l.name(keys.map((_, i) => i))).join(' ').slice(0, 900)})
+        opts.progress?.('join view', {keys: keys.join(), ...(only ? {only: [...only].join()} : onlyMaps ? {only: [...onlyMaps].join()} : {}), places: places.length, lits: lits.length, informative: informative.length, rows: R.length, names: lits.map(l => l.name(keys.map((_, i) => i))).join(' ').slice(0, 900)})
         if (informative.length > 96) {
           const tm = [...new Set(mapsAt.flat().filter(mp => ks.tupled.has(mp)))]
-          if (!only && tm.length > 1) tries.push(...tm.map(mp => ({only: new Set([mp]), der})), ...(tm.length > 2 ? tm.flatMap((a, i) => tm.slice(i + 1).map(b => ({only: new Set([a, b]), der}))) : []))
+          if (!only && !onlyMaps && tm.length > 1) {
+            if (treewidthViewsOn) {
+              const pInfos = mapsAt.flatMap((mps, pi) => mps.filter(mp => ks.tupled.has(mp)).map(mp => ({id: pi, map: mp, reads: covers[pi] ?? [], litEstimate: proj[pi] ? 1 : 2})))
+              for (const plan of planFactoredSubViews(keys.length, pInfos, 96)) tries.push({only: new Set(plan.maps), der})
+            } else {
+              tries.push(...tm.map(mp => ({only: new Set([mp]), der})), ...(tm.length > 2 ? tm.flatMap((a, i) => tm.slice(i + 1).map(b => ({only: new Set([a, b]), der}))) : []))
+            }
+          } else if (treewidthViewsOn && !only && !onlyMaps) {
+            const multiMaps = [...new Set(mapsAt.flat().filter(mp => !ks.plainRead.includes(mp)))]
+            if (multiMaps.length > 1) {
+              const pInfos = mapsAt.flatMap((mps, pi) => mps.filter(mp => !ks.plainRead.includes(mp)).map(mp => ({id: pi, map: mp, reads: covers[pi] ?? [], litEstimate: 2})))
+              for (const plan of planFactoredSubViews(keys.length, pInfos, 96)) tries.push({onlyMaps: new Set(plan.maps), der})
+            }
+          }
           continue
         }
         const empty = (b: Uint32Array) => !bitIntersects([b]), and = bitIntersection
         const none = (ls: number[]) => !bitIntersects(ls.map(l => lits[l]!.bits))
         // (a renaming of a sort's keys moves each literal to the place its keys go to)
-        const perms = keys.reduce<number[][]>((acc, s) => acc.flatMap(p => keys.flatMap((t, j) => (t === s && !p.includes(j) ? [[...p, j]] : []))), [[]])
-        const canon = (ls: number[]) => perms.map(ren => ls.map(l => lits[l]!.name(ren)).sort().join('&')).sort()[0]!
+        let permsCache: number[][] | undefined
+        const getPerms = () => (permsCache ??= keys.reduce<number[][]>((acc, s) => acc.flatMap(p => keys.flatMap((t, j) => (t === s && !p.includes(j) ? [[...p, j]] : []))), [[]]))
+        const canon = symCanonOn
+          ? (ls: readonly number[]) => canonicalizeCube(keys, ls.map(l => lits[l]!.spec))
+          : (ls: readonly number[]) => getPerms().map(ren => ls.map(l => lits[l]!.name(ren)).sort().join('&')).sort()[0]!
         const seen = new Set<string>(), found: number[][] = []
         const dfs = (from: number, chosen: number[], size: number, bits?: Uint32Array, most = 400) => {
           for (let j = from; j < lits.length && found.length < most; j++) {
@@ -3047,7 +3141,25 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         // Cube-only callers discard wider cubes at the API boundary. Do not build
         // or data-filter them first: use the requested width during enumeration.
         const requestedWidth = opts.cubes || Infinity
-        for (let size = 2; size <= Math.min(requestedWidth, lits.length <= 40 ? 4 : 3); size++) dfs(0, [], size)
+        const maxWidth = Math.min(requestedWidth, lits.length <= 40 ? 4 : 3)
+        if (treewidthViewsOn) {
+          const sizes: number[] = []
+          for (let sz = 2; sz <= maxWidth; sz++) sizes.push(sz)
+          const twRes = enumerateFactoredCubes({
+            numKeys: keys.length,
+            lits,
+            sizes,
+            maxCubes: 400,
+            ...(der ? {derivedKey: {src: der.src, target: keys0.length}} : {}),
+            canonicalKey: canon,
+            isValidCube: ls => !contradicts(ls.map(l => lits[l]!.lit)) && !oneSided(ls.map(l => lits[l]!.lit), vi),
+            seenKeys: seen,
+            shouldStop: stop,
+          })
+          found.push(...twRes.cubes)
+        } else {
+          for (let size = 2; size <= maxWidth; size++) dfs(0, [], size)
+        }
         // (where they are more: the four-literal cubes with a chain of three keys of one sort, a < b < c (betweenness, and a
         // cycle's turns of it), the two order literals and any two others, 200 at most; and the doubled patterns below)
         if (lits.length > 40 && requestedWidth >= 4) {
@@ -3056,7 +3168,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
           // (and "two of a pattern are one", DuoAI's: a two-literal pattern some row has, beside its image under a renaming of
           // the view's keys within their sorts (Transfer[z, x] and Ep[x] < z, twice: two live transfers), 200 at most)
           const byName = new Map(lits.map((l, i) => [l.name(keys.map((_, k) => k)), i])), at2 = found.length
-          for (const ren of perms.filter(r => r.some((k, i) => k !== i))) for (let i = 0; i < lits.length && found.length < at2 + 200; i++) for (let j = i + 1; j < lits.length && found.length < at2 + 200; j++) {
+          for (const ren of getPerms().filter(r => r.some((k, i) => k !== i))) for (let i = 0; i < lits.length && found.length < at2 + 200; i++) for (let j = i + 1; j < lits.length && found.length < at2 + 200; j++) {
             const i2 = byName.get(lits[i]!.name(ren)), j2 = byName.get(lits[j]!.name(ren))
             if (i2 === undefined || j2 === undefined || new Set([i, j, i2, j2]).size < 4 || lits[i]!.id === lits[j]!.id || empty(and(lits[i]!.bits, lits[j]!.bits))) continue
             const ls2 = [i, j, i2, j2]

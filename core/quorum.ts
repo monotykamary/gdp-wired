@@ -10,12 +10,32 @@
 //      pigeonhole intersection assumptions (`intersects`) cleanly into `gdp-wired`'s native set/EPR fragment.
 import {type Cond, type MapRef, type TermLike, Term, all, everyKey, nat, proveDecision, rule, yes} from './dsl.ts'
 import type {Verdict} from './dsl.ts'
+import {
+  type ParametricPbVerdict,
+  type PbQuorumCounterexample,
+  type PbQuorumSpec,
+  type PbQuorumVerdict,
+  proveParametricPbQuorum,
+  provePbQuorumAgreement,
+  provePbQuorumIntersection,
+} from './pb-quorum.ts'
 
-export type QuorumPolicyKind = 'majority' | 'threshold' | 'byzantine'
+export {
+  type ParametricPbVerdict,
+  type PbQuorumCounterexample,
+  type PbQuorumSpec,
+  type PbQuorumVerdict,
+  proveParametricPbQuorum,
+  provePbQuorumAgreement,
+  provePbQuorumIntersection,
+}
+
+export type QuorumPolicyKind = 'majority' | 'threshold' | 'flexible' | 'byzantine'
 
 export type QuorumSpec =
   | {readonly kind: 'majority', readonly total: string}
   | {readonly kind: 'threshold', readonly total: string, readonly required: string}
+  | {readonly kind: 'flexible', readonly total: string, readonly q1: string, readonly q2: string}
   | {readonly kind: 'byzantine', readonly total: string, readonly faults: string}
 
 const asTerm = (t: TermLike): Term => (t instanceof Term ? t : new Term({op: 'const', value: Number(t)}))
@@ -28,6 +48,10 @@ export const quorum = {
   // General k-of-n threshold: count >= k (intersects whenever 2 * k > n).
   threshold(totalParam: string, requiredParam: string): QuorumSpec {
     return {kind: 'threshold', total: totalParam, required: requiredParam}
+  },
+  // Flexible Paxos asymmetric quorums: phase-1 >= q1, phase-2 >= q2 (intersects whenever q1 + q2 > n).
+  flexible(totalParam: string, q1Param: string, q2Param: string): QuorumSpec {
+    return {kind: 'flexible', total: totalParam, q1: q1Param, q2: q2Param}
   },
   // Byzantine fault-tolerant quorum: n > 3f and count >= n - f (any two quorums share at least 1 honest member).
   byzantine(totalParam: string, faultsParam: string): QuorumSpec {
@@ -47,6 +71,11 @@ export const quorum = {
         if (!k) throw new Error(`quorum.met: missing required param "${spec.required}"`)
         return v.atLeast(k)
       }
+      case 'flexible': {
+        const q1 = params[spec.q1]
+        if (!q1) throw new Error(`quorum.met: missing q1 param "${spec.q1}"`)
+        return v.atLeast(q1)
+      }
       case 'byzantine': {
         const n = params[spec.total], f = params[spec.faults]
         if (!n || !f) throw new Error(`quorum.met: missing param "${spec.total}" or "${spec.faults}"`)
@@ -65,6 +94,11 @@ export const quorum = {
         if (!k) throw new Error(`quorum.precondition: missing required param "${spec.required}"`)
         return k.times(2).gt(n).and(k.atMost(n))
       }
+      case 'flexible': {
+        const q1 = params[spec.q1], q2 = params[spec.q2]
+        if (!q1 || !q2) throw new Error(`quorum.precondition: missing param "${spec.q1}" or "${spec.q2}"`)
+        return q1.plus(q2).gt(n).and(q1.atMost(n), q2.atMost(n))
+      }
       case 'byzantine': {
         const f = params[spec.faults]
         if (!f) throw new Error(`quorum.precondition: missing faults param "${spec.faults}"`)
@@ -72,6 +106,11 @@ export const quorum = {
       }
     }
   },
+}
+
+// Direct cutting-planes (`core/check.ts::checkRefutation`) proof for the parametric quorum intersection theorem.
+export function proveQuorumCuttingPlanes(spec: QuorumSpec): ParametricPbVerdict {
+  return proveParametricPbQuorum({kind: spec.kind})
 }
 
 // Kernel-checked arithmetic proof of the pigeonhole quorum intersection theorem for `spec`.
@@ -105,6 +144,21 @@ export function proveQuorumPigeonhole(spec: QuorumSpec): Verdict {
         ),
       )
     return proveDecision(r.decide('two intersecting thresholds share a member', () => yes, ({inter}) => inter.atLeast(1)))
+  }
+  if (spec.kind === 'flexible') {
+    const r = rule('quorum-pigeonhole-flexible')
+      .params({n: nat, k1: nat, k2: nat})
+      .inputs({q1: nat, q2: nat, union: nat, inter: nat})
+      .pre(({n, k1, k2}) => k1.plus(k2).gt(n).and(k1.atMost(n), k2.atMost(n)))
+      .assume(({n, k1, k2, q1, q2, union, inter}) =>
+        all(
+          union.atMost(n),
+          q1.plus(q2).eq(union.plus(inter)),
+          q1.atLeast(k1),
+          q2.atLeast(k2),
+        ),
+      )
+    return proveDecision(r.decide('two flexible quorums intersect', () => yes, ({inter}) => inter.atLeast(1)))
   }
   const r = rule('quorum-pigeonhole-byzantine')
     .params({n: nat, f: nat})
