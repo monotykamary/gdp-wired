@@ -11,6 +11,7 @@ pub mod authz;
 pub mod chart;
 pub mod conflicts;
 pub mod contracts;
+pub mod effect_ftlc;
 pub mod effect_mir;
 pub mod emit_c;
 pub mod emit_rs;
@@ -50,6 +51,13 @@ pub use conflicts::{
     SchemaConflict, SchemaConflictKind, check_conflicts,
 };
 pub use contracts::{Contract, ContractCertificate, prove_contract, prove_with_contracts};
+pub use effect_ftlc::{
+    FtlcAnalyzeOptions, FtlcEffectKind, FtlcEffectPolicy, FtlcEffectReport, FtlcEffectViolation,
+    FtlcEffectWitness, FtlcFactCall, FtlcFactFunction, FtlcFactInlined, FtlcFactSite,
+    FtlcFactsDocument, FtlcFnEffectSummary, analyze_c_effects_with_ftlc, analyze_ftlc_facts_doc,
+    analyze_ftlc_facts_json, analyze_ftlc_facts_json_with_policy, effect_ftlc_assumptions,
+    parse_ftlc_facts_json,
+};
 pub use effect_mir::{
     EffectKind, EffectPolicy, EffectViolation, EffectWitness, FnEffectSummary, MirEffectReport,
     analyze_mir_effects, analyze_rust_effects, analyze_rust_effects_with_policy,

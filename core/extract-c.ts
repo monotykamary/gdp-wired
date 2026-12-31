@@ -34,7 +34,7 @@ import {type GoOptions, type GoPkg, type GoRead, goNames, readGo, unsignedDomain
 import {type GoCheckOptions, type GoEvidence, type GoLeaf, speak} from './extract-go-check.ts'
 import {type CRead, SafetyUncoveredRefusal, clangDump, constantsOf, flagsFor, node, readC, scrubbedClangEnv} from './c/reader.ts'
 import {analyzeCSafety, replaySafety, uncheckedCSafety, type CSafetyResult} from './c/safety.ts'
-export {cSafetyArtifactOf, verifyCSafetyProof, type CSafetyArtifact, type CSafetyIssue, type CSafetyKind, type CSafetyMacroConfig, type CSafetyProofBundle, type CSafetyReplay, type CSafetyResult, type CSafetyRun, type CSafetyStatus} from './c/safety.ts'
+export {cSafetyArtifactOf, ftlcDiffOptCheck, verifyCSafetyProof, type CSafetyArtifact, type CSafetyIssue, type CSafetyKind, type CSafetyMacroConfig, type CSafetyProofBundle, type CSafetyReplay, type CSafetyResult, type CSafetyRun, type CSafetyStatus, type FtlcDiffOptResult} from './c/safety.ts'
 export {minimizeRun, minimizeRunDetailed, proveRule, proveSteps} from './dsl.ts'
 
 export type COptions = {
@@ -47,6 +47,17 @@ export type COptions = {
   strict?: boolean,
   // The project's flags (-I, -D, -std), or its compile_commands.json (the file's entry's), and the clang to run.
   flags?: string[], compileCommands?: string, clang?: string,
+  /** Optional replay compiler backend for non-safety `checkC` conformance:
+   * - `'clang'` (default): Clang/clang++ with UBSan trap (and always used with ASan for `safety: true`).
+   * - `'ftlc'`: Opt-in fast FTLC compilation for `checkC` (`-fsanitize=undefined`, optional `hardened`).
+   *   Refused fail-closed when `safety: true` because FTLC does not ship AddressSanitizer (ASan).
+   * - `'auto'`: Uses `ftlc` when available on PATH for non-safety `checkC` (unless `clang` is set),
+   *   and keeps Clang+ASan for `safety: true`. */
+  compiler?: 'ftlc' | 'clang' | 'auto',
+  /** Optional explicit path to the `ftlc` binary (default `'ftlc'`). */
+  ftlc?: string,
+  /** When `checkC` compiles with FTLC, also enable `-fhardened`. */
+  hardened?: boolean,
   // The project's own files (their functions are read too: a header's static inline ones); by default the file's directory.
   root?: string,
   // A function's result that is its failure where it compares so: {take: '< 0'} (the step's refusal there).
@@ -174,6 +185,8 @@ function extractCSafety(file: string, opts: COptions, cpp: boolean): Extraction 
     return unchecked(file, 'C safety does not accept an empty methods list')
   if (opts.clang !== undefined)
     return unchecked(file, 'C safety does not accept a custom compiler (clang option)')
+  if (opts.compiler === 'ftlc' || opts.ftlc !== undefined)
+    return unchecked(file, 'C safety requires Clang AddressSanitizer (ASan); FTLC lacks ASan and cannot replace Clang for safety replay')
   if (opts.compileCommands || opts.flags?.some(f => f === '-I-' || f.startsWith('-I=') || !/^(?:-std=(?:c|gnu)(?:99|11|17|23)|-I.+|-D[A-Za-z_]\w*(?:=.*)?)$/.test(f)))
     return unchecked(file, 'C safety does not cover custom compiler flags (except -std=c99/c11/c17/c23 or GNU modes, -I, and -D)')
   try {
@@ -552,6 +565,51 @@ function shortName(d: string): string | undefined {
   head = out.trim().split(/\s+/).pop() ?? ''
   return head.split('::').pop() || undefined
 }
+// --- FTLC compiler discovery & flag adaptation (opt-in fast checkC replay only; never replaces Clang ASan) ---------------
+const ftlcOK = new Map<string, string | undefined>()
+function resolveFtlcBin(explicit?: string): string | undefined {
+  const key = explicit ?? ''
+  if (ftlcOK.has(key)) return ftlcOK.get(key)
+  const cp = node<CP>('node:child_process')
+  const os = node<{homedir?: () => string}>('node:os')
+  const env = (globalThis as {process?: {env?: Record<string, string | undefined>}}).process?.env
+  const home = env?.HOME ?? os.homedir?.() ?? ''
+  const cands = explicit ? [explicit] : ['ftlc', ...(home ? [`${home}/.ftlc/bin/ftlc`] : [])]
+  for (const bin of cands) {
+    try {
+      cp.execFileSync(bin, ['--version'], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5_000})
+      ftlcOK.set(key, bin)
+      return bin
+    } catch { /* try next */ }
+  }
+  ftlcOK.set(key, undefined)
+  return undefined
+}
+function ftlcSafeFlags(flags: string[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < flags.length; i++) {
+    const f = flags[i]!
+    if (f === '-iquote' && i + 1 < flags.length) { out.push('-I', flags[++i]!); continue }
+    if (f === '-x' && i + 1 < flags.length) { i++; continue }
+    if (/^-fsanitize-trap=|-fno-sanitize=|-fstrict-flex-arrays=|-fsanitize=address/.test(f)) continue
+    if (/^(?:-I|-D|-U|-std=)/.test(f)) {
+      out.push(f)
+      if ((f === '-I' || f === '-D' || f === '-U') && i + 1 < flags.length) out.push(flags[++i]!)
+    }
+  }
+  return out
+}
+function scrubbedFtlcEnv(): Record<string, string> {
+  const os = node<{tmpdir: () => string}>('node:os')
+  const env = (globalThis as {process?: {env?: Record<string, string | undefined>}}).process?.env ?? {}
+  return {
+    ...(env.PATH ? {PATH: env.PATH} : {}),
+    ...(env.HOME ? {HOME: env.HOME} : {}),
+    LC_ALL: 'C',
+    TMPDIR: os.tmpdir(),
+  }
+}
+
 // --- the check ------------------------------------------------------------------------------------------------------------
 export function checkC(file: string, flags: string[], c: CRead, read: GoRead, r: Rule, sorts: Sorts, opts: COptions, cpp: boolean): GoEvidence {
   const fs = node<FS>('node:fs'), cp = node<CP>('node:child_process'), os = node<{tmpdir: () => string, platform: () => string}>('node:os'), path = node<{resolve: (p: string) => string}>('node:path')
@@ -566,39 +624,53 @@ export function checkC(file: string, flags: string[], c: CRead, read: GoRead, r:
     const h = `${work}/harness.${cpp ? 'cpp' : 'c'}`
     fs.writeFileSync(h, code)
     if (opts.check?.keep) { fs.mkdirSync(opts.check.keep, {recursive: true}); fs.writeFileSync(`${opts.check.keep}/harness.${cpp ? 'cpp' : 'c'}`, code) }
+    const wantFtlc = opts.compiler === 'ftlc' || (opts.compiler === 'auto' && !opts.clang)
+    const ftlcBin = wantFtlc ? resolveFtlcBin(opts.ftlc) : undefined
+    if (opts.compiler === 'ftlc' && !ftlcBin) {
+      return {...empty, mismatch: `the check's harness failed: requested compiler 'ftlc' (${opts.ftlc ?? 'ftlc'}) was not found`}
+    }
+    const useFtlc = Boolean(ftlcBin)
     // The same flags; undefined behavior trapped (the rule refuses it, so the code must fail there too); another
     // file's functions linked as stubs that report themselves (the rule refuses their calls: one reached is the
     // code's failure where the rule took the step, a difference), but those left out (skip, stated or inferred: they
     // change nothing the rule keeps, and nothing reads their value), which do nothing.
-    const clang = opts.clang ?? (cpp ? 'clang++' : 'clang'), stubs = `${work}/gdp_stubs.c`
-    const run = (cc: string, args: string[]) => cp.execFileSync(cc, args, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26, timeout: compileLimit(), killSignal: 'SIGKILL', env: scrubbedClangEnv()})
-    // (the stubs are C, compiled apart: the project's flags, a C++ -std among them, are the harness's)
-    const link = (more: string[]) => { for (const m of more) run(clang.replace(/\+\+$/, ''), ['-w', '-c', '-x', 'c', m, '-o', `${m}.o`]); return run(clang, [...(cpp ? ['-x', 'c++'] : []), ...flags, '-w', '-O0', '-fsanitize=undefined', '-fsanitize-trap=undefined', '-fno-sanitize=vptr,function', ...strictFlex(clang), h, ...(more.length ? ['-x', 'none', ...more.map(m => `${m}.o`)] : []), '-o', `${work}/harness`]) }
+    const compiler = useFtlc ? ftlcBin! : (opts.clang ?? (cpp ? 'clang++' : 'clang'))
+    const stubs = `${work}/gdp_stubs.c`
+    const run = (cc: string, args: string[], useFtlcEnv = useFtlc) => cp.execFileSync(cc, args, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26, timeout: compileLimit(), killSignal: 'SIGKILL', env: useFtlcEnv ? scrubbedFtlcEnv() : scrubbedClangEnv()})
+    // FTLC compiles multiple translation units directly in one invocation (no .o linking); Clang compiles C stubs apart.
+    const link = (more: string[]) => {
+      if (useFtlc) {
+        const fFlags = ftlcSafeFlags(flags)
+        return run(compiler, [...fFlags, '-w', '-O0', '-fsanitize=undefined', ...(opts.hardened ? ['-fhardened'] : []), h, ...more, '-o', `${work}/harness`], true)
+      }
+      for (const m of more) run(compiler.replace(/\+\+$/, ''), ['-w', '-c', '-x', 'c', m, '-o', `${m}.o`], false)
+      return run(compiler, [...(cpp ? ['-x', 'c++'] : []), ...flags, '-w', '-O0', '-fsanitize=undefined', '-fsanitize-trap=undefined', '-fno-sanitize=vptr,function', ...strictFlex(compiler), h, ...(more.length ? ['-x', 'none', ...more.map(m => `${m}.o`)] : []), '-o', `${work}/harness`], false)
+    }
     const why = (x: unknown) => String((x as {stderr?: string}).stderr ?? (x as Error).message)
     // (the compiler's errors: where they are in the code's own files, the source's; the linker's alone say nothing of it)
     const base = path.resolve(file).split('/').pop()!, errorsOf = (x: unknown) => why(x).split('\n').filter(l => /\berror:/.test(l) && !/linker command failed|ld returned/.test(l))
     const ofSource = (l: string) => !/(^|\/)(harness\.(c|cpp)|gdp_stubs\.c):/.test(l) && (l.includes(`${base}:`) || !l.includes(work))
     try { link([]) } catch (x) {
       // (C's names: a C++ one is demangled, `A::f(int)`, below)
-      const names = [...new Set([...why(x).matchAll(/undefined (?:reference to [`']|symbol: )_?([A-Za-z_]\w*)(?=['`]|$)|"_([A-Za-z_]\w*)", referenced from/gm)].map(m => m[1] ?? m[2]!))]
+      const names = [...new Set([...why(x).matchAll(/undefined (?:reference to [`']|symbol:? )_?([A-Za-z_]\w*)(?=['`]|$)|"_([A-Za-z_]\w*)", referenced from/gm)].map(m => m[1] ?? m[2]!))]
       // (C++: the linker names other code's functions demangled, `A::f(int) const`: their own names from the object's
       // undefined symbols, each matched by its demangled form; a stub is named so, `void _ZNK1A1fEi(void)`)
       const demangled = new Set([...why(x).matchAll(/"([^"]+)", referenced from|undefined reference to [`']([^'`]+)'/g)].map(m => m[1] ?? m[2]!).filter(d => /[:(]/.test(d)))
       const base = new Map<string, string>()
-      if (cpp && demangled.size) {
+      if (cpp && demangled.size && !useFtlc) {
         try {
-          run(clang, ['-x', 'c++', ...flags, '-w', '-O0', '-fsanitize=undefined', '-fsanitize-trap=undefined', '-fno-sanitize=vptr,function', ...strictFlex(clang), '-c', h, '-o', `${work}/harness.o`])
-          const und = run('nm', ['-u', `${work}/harness.o`]).split('\n').map(l => l.trim().replace(/^U\s+/, '')).filter(Boolean)
+          run(compiler, ['-x', 'c++', ...flags, '-w', '-O0', '-fsanitize=undefined', '-fsanitize-trap=undefined', '-fno-sanitize=vptr,function', ...strictFlex(compiler), '-c', h, '-o', `${work}/harness.o`], false)
+          const und = run('nm', ['-u', `${work}/harness.o`], false).split('\n').map(l => l.trim().replace(/^U\s+/, '')).filter(Boolean)
           const out = cp.execFileSync('c++filt', [], {input: und.join('\n'), encoding: 'utf8'}).split('\n')
           und.forEach((m, i) => { const d = out[i]?.trim() ?? ''; if (demangled.has(d) || demangled.has(d.replace(/^_/, ''))) { const n = m.replace(/^_(?=_Z)/, ''); if (/^\w+$/.test(n)) { names.push(n); base.set(n, shortName(d) ?? n) } } })
         } catch { /* the names the linker gave */ }
       }
-      if (!names.length) { const b = buildCheck(clang, () => link([]), errorsOf, ofSource, x); if (!('ok' in b)) return {...empty, ...builtEvidence(b)} }
+      if (!names.length) { const b = buildCheck(compiler, () => link([]), errorsOf, ofSource, x); if (!('ok' in b)) return {...empty, ...builtEvidence(b)} }
       else {
         // (left out by its name, or by its name and constant arguments, CO_error_x_1_27: answered per arguments)
         const left = new Set(read.leftOut ?? []), out = {has: (n: string) => left.has(n) || [...left].some(k => k.startsWith(`${n}_`) && /^[xm\d_]+$/.test(k.slice(n.length + 1)))}
         fs.writeFileSync(stubs, `void gdp_extern_called(const char *);\n${names.map(n => (out.has(n) || out.has(base.get(n) ?? '') ? `void ${n}(void) {}` : `void ${n}(void) { gdp_extern_called(${JSON.stringify(base.get(n) ?? n)}); }`)).join('\n')}\n`)
-        const b = buildCheck(clang, () => link([stubs]), errorsOf, ofSource)
+        const b = buildCheck(compiler, () => link([stubs]), errorsOf, ofSource)
         if (!('ok' in b)) return {...empty, ...builtEvidence(b)}
       }
     }

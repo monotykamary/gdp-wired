@@ -606,3 +606,55 @@ export function analyzeCSafety(
   safetyArtifacts.set(result, {rule, machine, source: x.source ?? '', baseLaws: base, targetLaws: targets, ...(jointProof ? {jointProof} : {}), siteProofs})
   return result
 }
+
+export type FtlcDiffOptResult = {
+  /** True only when FTLC compiled & ran `--diff-opt` cleanly with exit code 0 and matching -O0/-O3 output. */
+  ok: boolean,
+  /** True if the `ftlc` binary could be invoked. */
+  available: boolean,
+  exitCode: number | null,
+  stdout: string,
+  stderr: string,
+  /** Explicit reminder: FTLC `--diff-opt` checks optimization-dependent UB/miscompilation only, never AddressSanitizer memory safety. */
+  scope: 'ub-diff-opt-only',
+}
+
+/**
+ * Optional FTLC `--diff-opt` differential optimization check (compares `-O0` vs `-O3` execution
+ * to catch optimization-sensitive UB or miscompilations).
+ *
+ * IMPORTANT: FTLC does NOT provide AddressSanitizer (ASan). This helper is strictly an additive
+ * UB/miscompilation check and NEVER replaces Clang ASan/UBSan in `replaySafety`.
+ */
+export function ftlcDiffOptCheck(
+  source: string,
+  opts: {ftlc?: string, cpp?: boolean, flags?: string[], timeoutMs?: number} = {},
+): FtlcDiffOptResult {
+  type FS = {mkdtempSync: (p: string) => string, writeFileSync: (p: string, s: string) => void, rmSync: (p: string, o?: unknown) => void}
+  type CP = {spawnSync: (c: string, a: string[], o: Record<string, unknown>) => {status: number | null, stdout: string, stderr: string, error?: Error}}
+  type OS = {tmpdir: () => string}
+  const fs = node<FS>('node:fs'), cp = node<CP>('node:child_process'), os = node<OS>('node:os')
+  const bin = opts.ftlc ?? 'ftlc'
+  const work = fs.mkdtempSync(`${os.tmpdir()}/gdp-ftlc-diffopt-`)
+  try {
+    const srcPath = `${work}/check.${opts.cpp ? 'cpp' : 'c'}`
+    fs.writeFileSync(srcPath, source)
+    const r = cp.spawnSync(bin, ['--diff-opt', ...(opts.flags ?? []), srcPath], {
+      encoding: 'utf8',
+      timeout: opts.timeoutMs ?? 30_000,
+    })
+    if (r.error) {
+      return {ok: false, available: false, exitCode: null, stdout: '', stderr: String(r.error.message ?? r.error), scope: 'ub-diff-opt-only'}
+    }
+    return {
+      ok: r.status === 0,
+      available: true,
+      exitCode: r.status,
+      stdout: (r.stdout ?? '').slice(0, 4000),
+      stderr: (r.stderr ?? '').slice(0, 4000),
+      scope: 'ub-diff-opt-only',
+    }
+  } finally {
+    try { fs.rmSync(work, {recursive: true, force: true}) } catch { /* gone */ }
+  }
+}

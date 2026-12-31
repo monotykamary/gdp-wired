@@ -529,3 +529,26 @@ t('default C const tables read array_filler partial and designated initializers 
   pinSteps(cppTab, 'cpp-constexpr', 'f', ['i == 2 implies n == 9', 'i >= 0 and i < 16 and i != 2 implies n == 0'])
   native(proveRule(cppTab.rule!, [...(cppTab.invariants ?? []), buildLaw(cppTab, {name: 'cpp-constexpr: n is 0 or 9', expr: 'n == 0 or n == 9'}).law]), 'cpp-constexpr: n is 0 or 9')
 }, 180_000)
+
+const hasFtlc = (() => { try { execFileSync('ftlc', ['--version'], {stdio: 'ignore'}); return true } catch { return false } })()
+t('C safety refuses compiler: ftlc fail-closed (Clang ASan is required)', () => {
+  const res = c(`
+#include <stdint.h>
+struct s { int32_t x; };
+void bump(struct s *s) { if (s->x < 10) s->x++; }
+`, 's', {safety: true, compiler: 'ftlc'})
+  expect(res.ok).toBe(false)
+  expect(res.safety?.status).toBe('unchecked')
+  expect(res.refusals[0]!.what).toMatch(/Clang AddressSanitizer|ASan/)
+}, 30_000)
+
+;(hasClang && hasFtlc ? test : test.skip)('opt-in FTLC fast checkC replay matches Clang conformance and supports -fhardened', () => {
+  const src = `
+#include <stdint.h>
+struct meter { uint32_t used; uint32_t cap; };
+void set_cap(struct meter *m, uint32_t c) { m->cap = c; if (m->used > c) m->used = c; }
+int take(struct meter *m, uint32_t n) { if (n > m->cap - m->used) return -1; m->used += n; return 0; }
+`
+  const x = ok(c(src, 'meter', {fails: {take: '< 0'}, compiler: 'ftlc', hardened: true}))
+  inv(x, 'used within cap under ftlc replay', ({used, cap}: A) => used.atMost(cap), 'used <= cap')
+}, 60_000)

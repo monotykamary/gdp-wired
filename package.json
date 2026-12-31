@@ -53,6 +53,10 @@
       "types": "./dist/core/emit-c.d.ts",
       "default": "./dist/core/emit-c.js"
     },
+    "./ftlc-facts": {
+      "types": "./dist/core/ftlc-facts.d.ts",
+      "default": "./dist/core/ftlc-facts.js"
+    },
     "./machine": {
       "types": "./dist/core/machine.d.ts",
       "default": "./dist/core/machine.js"
