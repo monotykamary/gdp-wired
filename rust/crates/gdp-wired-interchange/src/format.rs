@@ -1,4 +1,4 @@
-//! Interchange format v1.0 & v1.1 codec (1:1 Rust port of `interchange/format.ts` and
+//! Interchange format v1.0 / v1.1 / v1.2 codec (1:1 Rust port of `interchange/format.ts` and
 //! `interchange/schema.json`).
 //!
 //! Three structural invariants make a document mean one thing in every language:
@@ -18,17 +18,21 @@ use gdp_wired_ir::{
     RecurrenceUse, SAFE_MAX, SAFE_MIN, SomeProof, SomeWitness, Step, StepDef, StepLaw, StepProof,
     StepWhen, TermObligation, Tree, Use, cmp_utf16, is_safe_int,
 };
-use gdp_wired_kernel::{canon, column_term, factors_of, is_cell, is_monomial, term_column};
+use gdp_wired_kernel::{
+    DagCert, DagCertNode, DagLit, canon, column_term, factors_of, is_cell, is_monomial,
+    term_column,
+};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::str::FromStr;
 
 pub const FORMAT: &str = "gdp-wired-interchange";
-pub const VERSION: &str = "1.1";
-pub const VERSIONS: &[&str] = &["1.0", "1.1"];
+pub const VERSION: &str = "1.2";
+pub const VERSIONS: &[&str] = &["1.0", "1.1", "1.2"];
 pub const KINDS: &[&str] = &[
     "goals",
+    "dagGoals",
     "laws",
     "stepLaws",
     "kInduction",
@@ -64,6 +68,14 @@ fn fail<T>(at: &str, what: impl AsRef<str>) -> Result<T, FormatError> {
 pub struct GoalCert {
     pub goal: Goal,
     pub tree: Tree,
+}
+
+/// A single natural-arithmetic goal paired with its lemma-indexed resolution `DagCert`
+/// (`dagGoals` v1.2 certificate entry).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DagGoalCert {
+    pub goal: Goal,
+    pub dag: DagCert,
 }
 
 /// A single rational-arithmetic goal paired with its proof tree (`qgoals` certificate entry).
@@ -106,12 +118,15 @@ impl From<Vec<E>> for Rank {
     }
 }
 
-/// All 13 certificate kinds specified by `interchange/schema.json`.
+/// All 14 certificate kinds specified by `interchange/schema.json` (v1.0 / v1.1 / v1.2).
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Certificate {
     Goals {
         goals: Vec<GoalCert>,
+    },
+    DagGoals {
+        goals: Vec<DagGoalCert>,
     },
     QGoals {
         goals: Vec<QGoalCert>,
@@ -186,6 +201,7 @@ impl Certificate {
     pub fn kind(&self) -> &'static str {
         match self {
             Certificate::Goals { .. } => "goals",
+            Certificate::DagGoals { .. } => "dagGoals",
             Certificate::QGoals { .. } => "qgoals",
             Certificate::Laws { .. } => "laws",
             Certificate::StepLaws { .. } => "stepLaws",
@@ -503,7 +519,7 @@ pub fn enc_e(e: &E, at: &str) -> Result<Value, FormatError> {
             "key": enc_e(key, &format!("{at}.key"))?,
         })),
         E::Tup { .. } | E::Proj { .. } => {
-            fail(at, "tuple terms are not supported by interchange 1.1")
+            fail(at, "tuple terms are not supported by interchange 1.2")
         }
     }
 }
@@ -561,7 +577,7 @@ pub fn dec_e(x: &Value, at: &str) -> Result<E, FormatError> {
                 key: Box::new(dec_e(&o["key"], &format!("{at}.key"))?),
             })
         }
-        "tup" | "proj" => fail(at, "tuple terms are not supported by interchange 1.1"),
+        "tup" | "proj" => fail(at, "tuple terms are not supported by interchange 1.2"),
         _ => {
             let shown = o.get("op").unwrap_or(&Value::Null);
             fail(at, format!("no term op {shown}"))
@@ -618,7 +634,7 @@ pub fn enc_c(c: &C, at: &str) -> Result<Value, FormatError> {
             if finite.is_some() {
                 return fail(
                     at,
-                    "finite sort quantifiers are not supported by interchange 1.1",
+                    "finite sort quantifiers are not supported by interchange 1.2",
                 );
             }
             let mut m = Map::new();
@@ -1010,7 +1026,7 @@ fn enc_atom(key: &str, cols: &mut Columns, at: &str) -> Result<Value, FormatErro
         let map = &key[..open];
         let inner = &key[open + 1..key.len() - 1];
         if inner.starts_with('⟨') {
-            return fail(at, "tuple-keyed cells are not supported by interchange 1.1");
+            return fail(at, "tuple-keyed cells are not supported by interchange 1.2");
         }
         let lin = parse_key(inner, at)?;
         if canon(&lin) != inner {
@@ -1083,7 +1099,7 @@ fn dec_atom(x: &Value, cols: &Columns, at: &str) -> Result<String, FormatError> 
     dec_obj(x, at, &["cell", "key"], &[])?;
     let key = canon(&dec_lin(&o["key"], cols, &format!("{at}.key"))?);
     if key.starts_with('⟨') {
-        return fail(at, "tuple-keyed cells are not supported by interchange 1.1");
+        return fail(at, "tuple-keyed cells are not supported by interchange 1.2");
     }
     let map = dec_name(&o["cell"], &format!("{at}.cell"))?;
     Ok(format!("{map}[{key}]"))
@@ -1321,6 +1337,164 @@ fn dec_trees(
         out.insert(g, t);
     }
     Ok(out)
+}
+
+// --- DAG / lemma-indexed resolution certificates (v1.2, DagCert.lean) ----------------------------
+
+fn enc_dag_lit(lit: &DagLit, cols: &mut Columns, at: &str) -> Result<Value, FormatError> {
+    Ok(json!({
+        "lin": enc_lin(&lit.lin, cols, &format!("{at}.lin"))?,
+        "holds": lit.holds,
+    }))
+}
+
+fn dec_dag_lit(x: &Value, cols: &Columns, at: &str) -> Result<DagLit, FormatError> {
+    let o = dec_obj(x, at, &["lin", "holds"], &[])?;
+    Ok(DagLit {
+        lin: dec_lin(&o["lin"], cols, &format!("{at}.lin"))?,
+        holds: dec_bool(&o["holds"], &format!("{at}.holds"))?,
+    })
+}
+
+fn enc_dag_node(node: &DagCertNode, cols: &mut Columns, at: &str) -> Result<Value, FormatError> {
+    match node {
+        DagCertNode::Res { yes, no, pivot } => Ok(json!({
+            "kind": "res",
+            "yes": check_nat_usize(*yes, &format!("{at}.yes"))?,
+            "no": check_nat_usize(*no, &format!("{at}.no"))?,
+            "pivot": enc_lin(pivot, cols, &format!("{at}.pivot"))?,
+        })),
+        DagCertNode::Leaf {
+            lits,
+            leaf,
+            products,
+            squares,
+        } => {
+            let mut m = Map::new();
+            m.insert("kind".into(), Value::String("leaf".into()));
+            let mut jlits = Vec::with_capacity(lits.len());
+            for (i, l) in lits.iter().enumerate() {
+                jlits.push(enc_dag_lit(l, cols, &format!("{at}.lits[{i}]"))?);
+            }
+            m.insert("lits".into(), Value::Array(jlits));
+            let mut steps = Vec::with_capacity(leaf.len());
+            for (i, s) in leaf.iter().enumerate() {
+                steps.push(enc_step(s, &format!("{at}.leaf[{i}]"))?);
+            }
+            m.insert("leaf".into(), Value::Array(steps));
+            if let Some(prods) = products {
+                let mut ps = Vec::with_capacity(prods.len());
+                for (i, &(a, b)) in prods.iter().enumerate() {
+                    ps.push(json!([
+                        check_nat_usize(a, &format!("{at}.products[{i}]"))?,
+                        check_nat_usize(b, &format!("{at}.products[{i}]"))?,
+                    ]));
+                }
+                m.insert("products".into(), Value::Array(ps));
+            }
+            if let Some(sqs) = squares {
+                let mut ss = Vec::with_capacity(sqs.len());
+                for (i, l) in sqs.iter().enumerate() {
+                    ss.push(enc_lin(l, cols, &format!("{at}.squares[{i}]"))?);
+                }
+                m.insert("squares".into(), Value::Array(ss));
+            }
+            Ok(Value::Object(m))
+        }
+    }
+}
+
+fn dec_dag_node(x: &Value, cols: &Columns, at: &str) -> Result<DagCertNode, FormatError> {
+    let Some(o) = x.as_object() else {
+        return fail(at, "a dag node");
+    };
+    match o.get("kind").and_then(Value::as_str) {
+        Some("res") => {
+            dec_obj(x, at, &["kind", "yes", "no", "pivot"], &[])?;
+            Ok(DagCertNode::Res {
+                yes: dec_nat_usize(&o["yes"], &format!("{at}.yes"))?,
+                no: dec_nat_usize(&o["no"], &format!("{at}.no"))?,
+                pivot: dec_lin(&o["pivot"], cols, &format!("{at}.pivot"))?,
+            })
+        }
+        Some("leaf") => {
+            dec_obj(x, at, &["kind", "lits", "leaf"], &["products", "squares"])?;
+            let raw_lits = dec_arr(&o["lits"], &format!("{at}.lits"))?;
+            let mut lits = Vec::with_capacity(raw_lits.len());
+            for (i, l) in raw_lits.iter().enumerate() {
+                lits.push(dec_dag_lit(l, cols, &format!("{at}.lits[{i}]"))?);
+            }
+            let raw_leaf = dec_arr(&o["leaf"], &format!("{at}.leaf"))?;
+            let mut leaf = Vec::with_capacity(raw_leaf.len());
+            for (i, s) in raw_leaf.iter().enumerate() {
+                leaf.push(dec_step(s, &format!("{at}.leaf[{i}]"))?);
+            }
+            let products = dec_opt(
+                o,
+                "products",
+                |p, a| {
+                    let ps = dec_arr(p, a)?;
+                    let mut out = Vec::with_capacity(ps.len());
+                    for (i, q) in ps.iter().enumerate() {
+                        let r = dec_arr(q, &format!("{a}[{i}]"))?;
+                        if r.len() != 2 {
+                            return fail(&format!("{a}[{i}]"), "a pair of rows");
+                        }
+                        out.push((
+                            dec_nat_usize(&r[0], &format!("{a}[{i}][0]"))?,
+                            dec_nat_usize(&r[1], &format!("{a}[{i}][1]"))?,
+                        ));
+                    }
+                    Ok(out)
+                },
+                at,
+            )?;
+            let squares = dec_opt(
+                o,
+                "squares",
+                |s, a| {
+                    let ss = dec_arr(s, a)?;
+                    let mut out = Vec::with_capacity(ss.len());
+                    for (i, l) in ss.iter().enumerate() {
+                        out.push(dec_lin(l, cols, &format!("{a}[{i}]"))?);
+                    }
+                    Ok(out)
+                },
+                at,
+            )?;
+            Ok(DagCertNode::Leaf {
+                lits,
+                leaf,
+                products,
+                squares,
+            })
+        }
+        other => fail(
+            at,
+            format!(
+                "a dag node kind: \"leaf\" or \"res\" (not {})",
+                serde_json::to_string(&other).unwrap_or_else(|_| "null".into())
+            ),
+        ),
+    }
+}
+
+pub fn enc_dag_cert(d: &DagCert, cols: &mut Columns, at: &str) -> Result<Value, FormatError> {
+    let mut nodes = Vec::with_capacity(d.nodes.len());
+    for (i, n) in d.nodes.iter().enumerate() {
+        nodes.push(enc_dag_node(n, cols, &format!("{at}.nodes[{i}]"))?);
+    }
+    Ok(json!({ "nodes": nodes }))
+}
+
+pub fn dec_dag_cert(x: &Value, cols: &Columns, at: &str) -> Result<DagCert, FormatError> {
+    let o = dec_obj(x, at, &["nodes"], &[])?;
+    let raw = dec_arr(&o["nodes"], &format!("{at}.nodes"))?;
+    let mut nodes = Vec::with_capacity(raw.len());
+    for (i, n) in raw.iter().enumerate() {
+        nodes.push(dec_dag_node(n, cols, &format!("{at}.nodes[{i}]"))?);
+    }
+    Ok(DagCert { nodes })
 }
 
 // --- Machines, laws, and subject definitions -----------------------------------------------------
@@ -1604,7 +1778,7 @@ fn dec_fn(x: &Value, at: &str) -> Result<FnDef, FormatError> {
 
 pub fn enc_machine(m: &Machine, at: &str) -> Result<Value, FormatError> {
     if m.bigint == Some(true) {
-        return fail(at, "bigint machines are not supported by interchange 1.1");
+        return fail(at, "bigint machines are not supported by interchange 1.2");
     }
     if m.bigint.is_some() {
         return fail(at, "no field bigint");
@@ -2575,7 +2749,7 @@ fn dec_measure(x: &Value, at: &str) -> Result<Measure, FormatError> {
 
 fn kind_fields(kind: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
     match kind {
-        "goals" | "qgoals" => Some((&["goals"], &[])),
+        "goals" | "dagGoals" | "qgoals" => Some((&["goals"], &[])),
         "laws" => Some((&["machine", "laws", "proof"], &[])),
         "stepLaws" => Some((&["machine", "laws", "stepLaws", "proof"], &[])),
         "kInduction" => Some((&["machine", "laws", "kInduction", "proof"], &[])),
@@ -2605,7 +2779,7 @@ fn json_contains_key(v: &Value, target: &str) -> bool {
 }
 
 /// Encodes a certificate into an interchange JSON document at the lowest version that holds it
-/// (`"1.0"`, or `"1.1"` when v1.1-only fields are present).
+/// (`"1.0"`, `"1.1"`, or `"1.2"` when v1.2-only kinds such as `dagGoals` are present).
 pub fn to_interchange(cert: &Certificate, meta: Option<Value>) -> Result<Value, FormatError> {
     let mut cols = Columns::writer();
     let mut body = Map::new();
@@ -2621,6 +2795,21 @@ pub fn to_interchange(cert: &Certificate, meta: Option<Value>) -> Result<Value, 
                     "name": g.goal.name,
                     "hyps": hyps,
                     "tree": enc_tree(&g.tree, &mut cols, &format!("goals[{i}].tree"))?,
+                }));
+            }
+            body.insert("goals".into(), Value::Array(gs));
+        }
+        Certificate::DagGoals { goals } => {
+            let mut gs = Vec::with_capacity(goals.len());
+            for (i, g) in goals.iter().enumerate() {
+                let mut hyps = Vec::with_capacity(g.goal.hyps.len());
+                for (j, h) in g.goal.hyps.iter().enumerate() {
+                    hyps.push(enc_c(h, &format!("goals[{i}].hyps[{j}]"))?);
+                }
+                gs.push(json!({
+                    "name": g.goal.name,
+                    "hyps": hyps,
+                    "dag": enc_dag_cert(&g.dag, &mut cols, &format!("goals[{i}].dag"))?,
                 }));
             }
             body.insert("goals".into(), Value::Array(gs));
@@ -2801,6 +2990,7 @@ pub fn to_interchange(cert: &Certificate, meta: Option<Value>) -> Result<Value, 
         }
     }
 
+    let v12 = matches!(cert, Certificate::DagGoals { .. });
     let v11 = match cert {
         Certificate::Liveness { liveness, .. } => {
             liveness.fairness.is_some() || liveness.levels.is_some()
@@ -2815,7 +3005,16 @@ pub fn to_interchange(cert: &Certificate, meta: Option<Value>) -> Result<Value, 
     out.insert("format".into(), Value::String(FORMAT.into()));
     out.insert(
         "version".into(),
-        Value::String(if v11 { "1.1" } else { "1.0" }.into()),
+        Value::String(
+            if v12 {
+                "1.2"
+            } else if v11 {
+                "1.1"
+            } else {
+                "1.0"
+            }
+            .into(),
+        ),
     );
     out.insert("kind".into(), Value::String(cert.kind().into()));
     insert_opt(&mut out, "meta", meta);
@@ -2830,8 +3029,8 @@ pub fn to_interchange(cert: &Certificate, meta: Option<Value>) -> Result<Value, 
     Ok(Value::Object(out))
 }
 
-/// Decodes an interchange JSON document into `(Certificate, version, meta)`, enforcing all v1.0
-/// and v1.1 schema and semantic constraints.
+/// Decodes an interchange JSON document into `(Certificate, version, meta)`, enforcing all v1.0,
+/// v1.1, and v1.2 schema and semantic constraints.
 pub fn from_interchange(
     doc: &Value,
 ) -> Result<(Certificate, String, Option<Value>), FormatError> {
@@ -2867,6 +3066,9 @@ pub fn from_interchange(
                 return fail("measures", "no fold in a 1.0 document (1.1's)");
             }
         }
+    }
+    if version != "1.2" && kind == "dagGoals" {
+        return fail("kind", format!("no dagGoals in a {version} document (1.2's)"));
     }
     let Some((req_kind, opt_kind)) = kind_fields(kind) else {
         return fail("kind", format!("one of {}", KINDS.join(", ")));
@@ -2917,6 +3119,27 @@ pub fn from_interchange(
                 });
             }
             Certificate::Goals { goals }
+        }
+        "dagGoals" => {
+            let raw = dec_arr(&o["goals"], "goals")?;
+            let mut goals = Vec::with_capacity(raw.len());
+            for (i, g) in raw.iter().enumerate() {
+                let q = dec_obj(g, &format!("goals[{i}]"), &["name", "hyps", "dag"], &[])?;
+                let raw_hyps = dec_arr(&q["hyps"], &format!("goals[{i}].hyps"))?;
+                let mut hyps = Vec::with_capacity(raw_hyps.len());
+                for (j, h) in raw_hyps.iter().enumerate() {
+                    hyps.push(dec_c(h, &format!("goals[{i}].hyps[{j}]"))?);
+                }
+                goals.push(DagGoalCert {
+                    goal: Goal {
+                        name: dec_str(&q["name"], &format!("goals[{i}].name"))?.to_string(),
+                        hyps,
+                        word_division: None,
+                    },
+                    dag: dec_dag_cert(&q["dag"], &cols, &format!("goals[{i}].dag"))?,
+                });
+            }
+            Certificate::DagGoals { goals }
         }
         "qgoals" => {
             let raw = dec_arr(&o["goals"], "goals")?;

@@ -1,10 +1,11 @@
 //! Comprehensive unit, schema, tampering, CLI, and cross-language TS-parity tests for
-//! `gdp-wired-interchange` (v1.0 & v1.1).
+//! `gdp-wired-interchange` (v1.0, v1.1 & v1.2).
 
 use gdp_wired_interchange::{
-    Certificate, Columns, FORMAT, FormatError, GoalCert, QGoalCert, Rank, check_certificate,
-    check_document, dec_c, dec_e, dec_lin, decided_by, enc_c, enc_e, enc_law, enc_lin, enc_machine,
-    from_interchange, goals_of, resolved, same_json, to_interchange, try_goals_of,
+    Certificate, Columns, DagGoalCert, FORMAT, FormatError, GoalCert, QGoalCert, Rank,
+    check_certificate, check_document, dec_c, dec_dag_cert, dec_e, dec_lin, decided_by, enc_c,
+    enc_dag_cert, enc_e, enc_law, enc_lin, enc_machine, from_interchange, goals_of, resolved,
+    same_json, to_interchange, try_goals_of,
 };
 use gdp_wired_ir::{
     BigInt, BigRat, C, CInst, CNode, Cyclic, E, Fact, Fairness, FnDef, Fold, GhostDef, Goal,
@@ -14,7 +15,7 @@ use gdp_wired_ir::{
     SAFE_MAX, SomeProof, SomeProofMap, SomeWitness, Step, StepDef, StepLaw, StepProof, StepWhen,
     TermObligation, Tree, Use,
 };
-use gdp_wired_kernel::term_column;
+use gdp_wired_kernel::{DagCert, DagCertNode, DagLit, term_column};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::fs;
@@ -42,6 +43,8 @@ fn load_fixture(name: &str) -> Value {
 fn ts_parity_all_13_kinds_accepted_and_roundtrip() {
     let valid_fixtures = [
         ("goals_column", "goals", "1.0"),
+        ("dag_goals_pebbling_18", "dagGoals", "1.2"),
+        ("dag_goals_column", "dagGoals", "1.2"),
         ("qgoals", "qgoals", "1.0"),
         ("laws_cap", "laws", "1.0"),
         ("step_laws_budget", "stepLaws", "1.0"),
@@ -109,6 +112,8 @@ fn ts_parity_all_13_kinds_accepted_and_roundtrip() {
         assert_eq!(extracted, extracted_again);
         let expected_goal_kind = if matches!(cert, Certificate::QGoals { .. } | Certificate::QMachine { .. }) {
             "qgoals"
+        } else if matches!(cert, Certificate::DagGoals { .. }) {
+            "dagGoals"
         } else {
             "goals"
         };
@@ -126,6 +131,8 @@ fn ts_parity_all_13_kinds_accepted_and_roundtrip() {
 fn ts_parity_all_tampered_twins_refused() {
     let tampered_fixtures = [
         ("goals_column_tampered", "goals"),
+        ("dag_goals_pebbling_18_tampered", "dagGoals"),
+        ("dag_goals_column_tampered", "dagGoals"),
         ("qgoals_tampered", "qgoals"),
         ("laws_cap_tampered", "laws"),
         ("step_laws_budget_tampered", "stepLaws"),
@@ -211,11 +218,37 @@ fn version_1_0_vs_1_1_gating_and_meta_preservation() {
         "expected 1.1 error, got {:?}",
         r.malformed
     );
+
+    // 1.2-stamped 1.0 and 1.1 documents MUST be accepted (forward minor-version compat)
+    let mut laws_v12 = load_fixture("laws_cap");
+    laws_v12["version"] = Value::String("1.2".into());
+    let r = check_document(&laws_v12);
+    assert!(r.malformed.is_none(), "1.2-stamped 1.0 doc malformed: {:?}", r.malformed);
+    assert!(r.accepted);
+    let mut liv_v12 = load_fixture("liveness_1_1_strong");
+    liv_v12["version"] = Value::String("1.2".into());
+    let r = check_document(&liv_v12);
+    assert!(r.malformed.is_none(), "1.2-stamped 1.1 doc malformed: {:?}", r.malformed);
+    assert!(r.accepted);
+
+    // 1.2 dagGoals downgraded to 1.0 or 1.1 MUST be refused as malformed mentioning 1.2
+    for bad_ver in ["1.0", "1.1"] {
+        let mut dag_bad = load_fixture("dag_goals_pebbling_18");
+        dag_bad["version"] = Value::String(bad_ver.into());
+        let r = check_document(&dag_bad);
+        assert!(!r.accepted);
+        assert!(
+            r.malformed.as_deref().unwrap_or("").contains("1.2"),
+            "expected 1.2 error for version {bad_ver}, got {:?}",
+            r.malformed
+        );
+    }
 }
 
 #[test]
-fn decided_by_covers_all_13_kinds() {
+fn decided_by_covers_all_14_kinds() {
     assert_eq!(decided_by("goals"), "kernel.ts check");
+    assert_eq!(decided_by("dagGoals"), "dag-cert.ts checkDagGoal");
     assert_eq!(decided_by("qgoals"), "kernel.ts checkQTree");
     assert_eq!(decided_by("laws"), "kernel.ts checkLaws");
     assert_eq!(decided_by("stepLaws"), "kernel.ts checkStepLaws");
@@ -1233,4 +1266,134 @@ fn cyclic_and_termination_edge_cases_and_format_error_display() {
     let cut_rep = check_document(&cut_doc);
     assert!(cut_rep.malformed.is_none());
     assert!(cut_rep.accepted, "cut goal refused: {cut_rep:?}");
+}
+
+// --- 6. Interchange v1.2 `dagGoals` codec, CLI binary, and tamper coverage -----------------------
+
+#[test]
+fn v12_dag_goals_codec_cli_and_tamper_coverage() {
+    // Direct enc_dag_cert / dec_dag_cert round-trip including empty/explicit products & squares
+    let trivial_goal = Goal::new(
+        "trivial_dag",
+        vec![
+            C::le(E::var("x"), E::konst(0)),
+            C::le(E::konst(1), E::var("x")),
+        ],
+    );
+    let dag = DagCert {
+        nodes: vec![DagCertNode::Leaf {
+            lits: vec![],
+            leaf: vec![
+                Step::Input { index: 0 },
+                Step::Input { index: 1 },
+                Step::Combine {
+                    a: 0,
+                    b: 1,
+                    ma: 1,
+                    mb: 1,
+                },
+            ],
+            products: Some(vec![]),
+            squares: Some(vec![]),
+        }],
+    };
+    let mut wcols = Columns::writer();
+    let jdag = enc_dag_cert(&dag, &mut wcols, "dag").unwrap();
+    let rcols = Columns::reader(vec![]);
+    assert_eq!(dec_dag_cert(&jdag, &rcols, "dag").unwrap(), dag);
+
+    let cert = Certificate::DagGoals {
+        goals: vec![DagGoalCert {
+            goal: trivial_goal,
+            dag: dag.clone(),
+        }],
+    };
+    let doc = to_interchange(&cert, None).unwrap();
+    assert_eq!(doc["version"], "1.2");
+    assert_eq!(doc["kind"], "dagGoals");
+    let r = check_document(&doc);
+    assert!(r.malformed.is_none());
+    assert!(r.accepted);
+
+    // Malformed dag node rejections
+    assert!(dec_dag_cert(&json!({"nodes": [{"kind": "bogus"}]}), &rcols, "dag").is_err());
+    assert!(
+        dec_dag_cert(
+            &json!({"nodes": [{"kind": "res", "yes": -1, "no": 0, "pivot": [null, [1, "x"]]}]}),
+            &rcols,
+            "dag"
+        )
+        .is_err()
+    );
+    assert!(
+        dec_dag_cert(
+            &json!({"nodes": [{"kind": "res", "yes": 0, "no": 0, "pivot": [null, [1, "x"]], "extra": 1}]}),
+            &rcols,
+            "dag"
+        )
+        .is_err()
+    );
+    assert!(
+        dec_dag_cert(
+            &json!({"nodes": [{"kind": "leaf", "lits": [{"lin": [null, [1, "x"]], "holds": "yes"}], "leaf": []}]}),
+            &rcols,
+            "dag"
+        )
+        .is_err()
+    );
+
+    // Standalone `gdp-wired-check` binary accepts TS-emitted pebbling-18 and refuses tampered twin!
+    let bin = env!("CARGO_BIN_EXE_gdp-wired-check");
+    let peb_path = fixtures_dir().join("dag_goals_pebbling_18.json");
+    let peb_tampered_path = fixtures_dir().join("dag_goals_pebbling_18_tampered.json");
+    let col_path = fixtures_dir().join("dag_goals_column.json");
+
+    let out = Command::new(bin).arg(&peb_path).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("accepted (dagGoals, by dag-cert.ts checkDagGoal)"),
+        "unexpected stdout: {stdout}"
+    );
+    assert!(stdout.contains("  accepted  pebbling-18"));
+
+    let out_bad = Command::new(bin)
+        .args(["--json"])
+        .arg(&peb_tampered_path)
+        .output()
+        .unwrap();
+    assert_eq!(out_bad.status.code(), Some(1));
+    let parsed_bad: Value = serde_json::from_slice(&out_bad.stdout).unwrap();
+    assert_eq!(parsed_bad["kind"], "dagGoals");
+    assert_eq!(parsed_bad["accepted"], false);
+    assert!(parsed_bad["malformed"].is_null());
+
+    // `--goals` on a dagGoals file writes a valid dagGoals v1.2 document accepted by gdp-wired-check
+    let goals_out = std::env::temp_dir().join(format!(
+        "gdp_wired_check_dag_goals_{}.json",
+        std::process::id()
+    ));
+    let out_g = Command::new(bin)
+        .arg("--goals")
+        .arg(&goals_out)
+        .arg(&col_path)
+        .output()
+        .unwrap();
+    assert_eq!(out_g.status.code(), Some(0));
+    let out_g2 = Command::new(bin)
+        .args(["--json"])
+        .arg(&goals_out)
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&goals_out);
+    assert_eq!(out_g2.status.code(), Some(0));
+    let parsed_g2: Value = serde_json::from_slice(&out_g2.stdout).unwrap();
+    assert_eq!(parsed_g2["kind"], "dagGoals");
+    assert_eq!(parsed_g2["accepted"], true);
+
+    // Ensure DagLit is exercised cleanly
+    let _lit = DagLit {
+        lin: Lin::v("x"),
+        holds: true,
+    };
 }

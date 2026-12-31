@@ -9,10 +9,10 @@ use crate::format::{
 };
 use gdp_wired_ir::{Cyclic, Goal, Instances, Law, Machine, StepLaw, StepProof, Tree};
 use gdp_wired_kernel::{
-    check, check_k_induction, check_laws, check_q_machine, check_q_tree, check_recur,
-    check_step_laws, descent_goal, fold_obligations, k_induction_start, k_induction_steps,
-    liveness_parts, loop_obligations, main_goal, obligations, premise_goal, progress_obligations,
-    q_obligations, recur_goal, refuse_cyclic, step_law_obligations,
+    check, check_dag_goal, check_k_induction, check_laws, check_q_machine, check_q_tree,
+    check_recur, check_step_laws, descent_goal, fold_obligations, k_induction_start,
+    k_induction_steps, liveness_parts, loop_obligations, main_goal, obligations, premise_goal,
+    progress_obligations, q_obligations, recur_goal, refuse_cyclic, step_law_obligations,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,7 @@ pub struct Report {
 pub fn decided_by(kind: &str) -> &'static str {
     match kind {
         "goals" => "kernel.ts check",
+        "dagGoals" => "dag-cert.ts checkDagGoal",
         "qgoals" => "kernel.ts checkQTree",
         "laws" => "kernel.ts checkLaws",
         "stepLaws" => "kernel.ts checkStepLaws",
@@ -176,6 +177,24 @@ pub fn check_certificate(c: &Certificate) -> Vec<Claim> {
                             r.why
                                 .unwrap_or_else(|| "the tree doesn't refute the goal".to_string()),
                         )
+                    },
+                }
+            })
+            .collect(),
+
+        Certificate::DagGoals { goals } => goals
+            .iter()
+            .map(|g| {
+                let r = attempt_bool(|| Ok(check_dag_goal(&g.goal, &g.dag)));
+                Claim {
+                    name: g.goal.name.clone(),
+                    accepted: r.ok,
+                    why: if r.ok {
+                        None
+                    } else {
+                        Some(r.why.unwrap_or_else(|| {
+                            "the dag certificate doesn't refute the goal".to_string()
+                        }))
                     },
                 }
             })
@@ -586,7 +605,9 @@ fn step_goals(
 /// `goals` or `qgoals` certificate (matching `interchange/check.ts`'s `goalsOf`).
 pub fn try_goals_of(c: &Certificate) -> Result<Certificate, String> {
     match c {
-        Certificate::Goals { .. } | Certificate::QGoals { .. } => Ok(c.clone()),
+        Certificate::Goals { .. } | Certificate::DagGoals { .. } | Certificate::QGoals { .. } => {
+            Ok(c.clone())
+        }
 
         Certificate::QMachine {
             machine,
@@ -727,6 +748,7 @@ pub fn goals_of(c: &Certificate) -> Certificate {
         Certificate::QMachine { .. } | Certificate::QGoals { .. } => {
             Certificate::QGoals { goals: Vec::new() }
         }
+        Certificate::DagGoals { .. } => Certificate::DagGoals { goals: Vec::new() },
         _ => Certificate::Goals { goals: Vec::new() },
     })
 }
