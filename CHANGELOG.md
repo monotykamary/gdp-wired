@@ -3,6 +3,28 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.77.0
+
+### Added
+
+- **Native ISO C23 SDK & FTLC 0.5.9 Compiler Integration (`c/`, `gdp-wired/emit-c`, `gdp-wired/ftlc-facts`, `docs/C_FTLC.md`, `docs/C_SDK_COVERAGE.md`):**
+  - **Zero-dependency ISO C23 trusted kernel & standalone verifier CLI (`c/include/gdp_wired.h`, `c/src/gdp_wired_kernel.c`, `c/src/gdp_wired_check.c`):** Verifies Interchange v1.0/v1.1/v1.2 (`goals`, `dagGoals`, `qgoals`, `laws`, `sos`, `rup`) with bounded arenas, checked 64/128-bit arithmetic, arbitrary-precision bigints, pure-C23 SHA-256, sealed proof tokens (`gdp_proof_t`), and `gdp_policy_shield_t`. Compiles cleanly under `ftlc -std=c23`, `clang -std=c23`, and `gcc -std=c2x` (`-Wall -Wextra -Werror`).
+  - **Full Native C23 Workflow SDK (`c/src/gdp_wired_ffi_bridge.c`, `c/tests/test_sdk_workflows.c`):** Zero-Transport-Trust C23 bridge over `libgdp_wired_ffi` (`-fdlopen`/`-ldl`) or collision-safe `mkstemp`+`fork`/`execvp` static CLI fallback covering multi-rule `check_conflicts`, detailed prove/refutation counterexamples, `infer_laws`, `synthesize_guard`, `audit_machine`, `diff_machines`, `prove_migration`, `prove_step_laws`, `prove_k_induction`, `prove_liveness`, `bounds_of`, and exact 64-bit `prove_bv` (always re-verifying certificates locally in `gdp_wired_kernel.c`).
+  - **Native FTLC compiler plugin (`c/ftlc-plugin/gdp_plugin.cpp`):** Compile-time proof verification (`__load`, `__import`) backed by `gdp_wired_kernel.c`, direct compile-time proving & refutation diagnostics (minimal counterexamples + weakest guard repair hints) on `.gdpspec`/`.gdpspec26`/proof-less `.gdp` with Zero-Cache-Trust SHA-256 caching and spec-binding checks, compile-time multi-rule conflict gating (`.gdpconflicts`/`.gdpcompose`), real whole-program `[[gdp::verified("sha256:...")]]` & `[[gdp::shield("flag")]]` enforcement emitting `gdp_trust_report.json`, C++26 `pre`/`post` contracts, and a surgical FTLC 0.5.9 patch unlocking native strict C23 `__import`.
+  - **Verified C23 emitter & FTLC `--facts` effect auditor:** Added `core/emit-c.ts` + Rust `gdp_wired_workflows::emit_c`, `core/ftlc-facts.ts` + Rust `effect_ftlc`, and opt-in FTLC fast `checkC` replay (preserving Clang ASan fail-closed for memory safety).
+- **Lemma-indexed DAG Proof Certificates & Interchange v1.2 (`DagCert.lean`, `kernel/dag-cert.ts`, `gdp-wired-kernel::dag_cert`, `interchange/`):**
+  - Lean-first `Kern.dag_sound` (zero `sorry`, standard axioms only), TS & Rust kernel twins, Interchange v1.2 `dagGoals` across TS/Rust/Python/C23/Lean `toLean`, and CDCL DAG emission collapsing exponential tree blowup on `pebbling-N`.
+- **Sum-of-Squares Quadratic Kernel & Ordered Book Primitives (`SosLeaf.lean`, `kernel/sos-leaf.ts`, `core/sos-prove.ts`, `core/ordered-book.ts`, Rust twins):**
+  - Lean-first quadratic SOS & S-procedure checker (`SosLeaf.lean`) with TS/Rust kernel twins and untrusted synthesizers, plus `SortedArray`-backed price-time priority order-book primitives.
+- **Zero-Token Proof-Reflex & Heuristic Learning Solver-Tournament (`gdp-wired/proof-reflex`, `research/hl-tuner/`, `examples/verified-hl/`):**
+  - Promoted `reflex-v2-champion` (1:1 TS & Rust SHA-256 parity `bde05878...`), tier-preserving CDCL tie-breaking, and general relational/protocol heuristics proving **8/8 IC3Syn** (including `learning_switch_i4` and `learning_switch`) and **7/10 DuoAI** with 0 false positives.
+- **Sub-Exponential Arithmetic Fallbacks, Orbit Symmetry, Treewidth Views, PB Quorum & Game-Theoretic Liveness:**
+  - Three-tier untrusted arithmetic fallback: deterministic randomized-pivot Simplex (`kernel/simplex.ts`), exact `BigRat` facial-reduction + Carathéodory sparse Farkas LP (`core/facial-lp.ts`), and exact LLL thin-direction integer branching (`core/lll-branch.ts`) with Rust twins.
+  - 1-WL/2-WL orbit-canonical symmetry quotienting (`core/symmetry-canon.ts`), Tarjan/min-fill treewidth-factored views (`core/treewidth-views.ts`), and $O(n)$ Chvátal–Gomory cutting-planes quorum proofs (`core/pb-quorum.ts`).
+  - Quasi-polynomial Jurdziński–Lazić parity games and energy/mean-payoff games with predicate-abstracted mode extraction and CEGAR refinement (`core/game-synth.ts`, Rust `game_synth.rs`).
+- **Zero-Mathlib Lean 4.37.1 Foundations & Handoff Verification (`lean-kernel/foundations/`, `lean-kernel/handoff.ts`, `core/proof-summary.ts`):**
+  - Four pure Lean 4.37.1 foundations (`SortedArray`, `QuadraticForm`, `LatticeBounds`, `PolyHeight` — 53/53 theorems, standard axioms only), deterministic GRH/modular `.fns` (`core/modular-fns.ts`), `lake comparator` + pluggable `extraCheckers` + `PaperLib`/`@[megatheorem]` assumption ledger, Lake sharding, and Anti-Leanslop proof summaries.
+
 ## 0.76.0
 
 ### Added
