@@ -24,6 +24,7 @@ import {checkRefutation} from '../core/check.ts'
 import {completeWorkProfile} from '../core/work-profile.ts'
 import {startWork} from '../core/work-admission.ts'
 import {type Goal, type Path, type Tree, atomOf, canon, canonFlip, isMonomial, leafConstraints} from './kernel.ts'
+import {type DagCert, type DagCertNode, type DagLit, checkDagCert} from './dag-cert.ts'
 import {atPoint, cellPair, tupleCellPairs, growWide, late, leafRowsOf, logged, nearOf, openAt, pairedKeys, queryHook, rowsAt, unitAtoms, wideFor, wideScope, type Outcome} from './prove.ts'
 import {Clausal, Reader, type Row, namesOf} from './reader.ts'
 import {Simplex} from './simplex.ts'
@@ -69,7 +70,7 @@ export const cdclCandHook: {on?: (cands: string[], openCellsLen: number) => void
 const pointLeaf = env.GDP_CDCL_POINT !== '0'
 const lpFill = Number(env.GDP_CDCL_FILL ?? 8), lpGrow = Number(env.GDP_CDCL_GROW ?? 4), lpBase = Number(env.GDP_CDCL_BASE ?? 500), lpGreedy = Number(env.GDP_CDCL_GREEDY ?? 200), useLp = env.GDP_CDCL_LP !== '0', verify = env.GDP_CDCL_VERIFY === '1'
 // Counters research/step reads (times only while `on`).
-export const cdclStats = {on: false, runs: 0, proven: 0, conflicts: 0, decisions: 0, setupMs: 0, propagationMs: 0, firstDecisionMs: 0, firstDecisions: 0, solveMs: 0, rowsMs: 0, coreMs: 0, unfoldMs: 0, leaves: 0, resolved: 0, coreSize: 0, pathSize: 0, lpMisses: 0, resolved2: 0, unfoldWhy: '', orderMs: 0, boundMs: 0, openMisses: 0, lpMs: 0, lpUnknown: 0, fmCalls: 0, pivots: 0, lpRebuilds: 0, lpRows: 0, lpNnz: 0, lpVars: 0, lpLoad: 0, nodes: 0, boundRounds: 0, fmLeafMs: 0, fmOpenMs: 0, fastMs: 0, missMs: 0}
+export const cdclStats = {on: false, runs: 0, proven: 0, dagProven: 0, dagMs: 0, dagNodes: 0, conflicts: 0, decisions: 0, setupMs: 0, propagationMs: 0, firstDecisionMs: 0, firstDecisions: 0, solveMs: 0, rowsMs: 0, coreMs: 0, unfoldMs: 0, leaves: 0, resolved: 0, coreSize: 0, pathSize: 0, lpMisses: 0, resolved2: 0, unfoldWhy: '', orderMs: 0, boundMs: 0, openMisses: 0, lpMs: 0, lpUnknown: 0, fmCalls: 0, pivots: 0, lpRebuilds: 0, lpRows: 0, lpNnz: 0, lpVars: 0, lpLoad: 0, nodes: 0, boundRounds: 0, fmLeafMs: 0, fmOpenMs: 0, fastMs: 0, missMs: 0}
 
 // `opts.model`: only whether the goal has a model is wanted (core/bmc.ts): a refutation isn't unfolded into a tree, its
 // outcome `unknown` with `why` REFUTED; each decision's phase is the simplex's point's (phaseAtPoint; in the tree search too
@@ -78,13 +79,20 @@ export const cdclStats = {on: false, runs: 0, proven: 0, conflicts: 0, decisions
 // goal.hyps): those alone have no model (each leaf's rows are those hypotheses' facts at its decisions, or rows true of
 // any value: the trail's atoms, the naturals, the term columns' definitions), as core/infer.ts's join reads it.
 export const REFUTED = 'refuted, not unfolded'
-export type Refuted = Outcome & {core?: number[], dag?: Dag, assumed?: number[]}
-export type CdclOptions = {maxLeaves?: number, model?: boolean, core?: boolean, dag?: boolean, clausal?: boolean, sideOf?: (hyp: number) => number, quiet?: (name: string) => boolean, point?: boolean}
+export type Refuted = Outcome & {core?: number[], dag?: Dag, assumed?: number[], dagCert?: DagCert}
+export type DagOutcome = {tree: Tree, nodes: number} | {dagCert: DagCert, nodes: number} | {stuck: 'sat' | 'unknown', witness?: Record<string, number>, path: Path, why?: string}
+export type CdclOptions = {maxLeaves?: number, model?: boolean, core?: boolean, dag?: boolean, dagCert?: 'auto' | 'always' | 'never', clausal?: boolean, sideOf?: (hyp: number) => number, quiet?: (name: string) => boolean, point?: boolean}
 export function growCdcl(goal: Goal, root: Path, budget: {nodes: number, until?: number}, opts: CdclOptions & {wall?: number} = {}): Outcome {
   // (a wide goal's model or refutation: over parts first, prove.ts's growWide)
   if (opts.model && !opts.dag && !opts.clausal && !root.size && wideFor(goal)) { const out = growWide(goal, budget, (g, until) => growCdcl(g, root, {nodes: 0, until}, opts)); if (out) return out }
   const go = () => cdclSession(goal, root, opts).run(budget, opts.wall)
   return queryHook.on && !queryHook.depth ? logged(opts.model ? 'model' : 'cdcl', goal, go) : go()
+}
+export function growCdclDag(goal: Goal, root: Path, budget: {nodes: number, until?: number}, opts: CdclOptions & {wall?: number} = {}): DagOutcome {
+  const out = growCdcl(goal, root, budget, {dagCert: 'auto', ...opts}) as Refuted
+  if ('tree' in out) return out
+  if (out.dagCert) return {dagCert: out.dagCert, nodes: budget.nodes}
+  return out
 }
 // A search kept from one run to the next (core/bmc.ts's deeper goals, core/unroll.ts's sessions): its atoms, their
 // activities and phases, its learned clauses and the simplex's tableau. Between runs the caller may add hypotheses to the
@@ -145,7 +153,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
   // (kernel mode's occurrence lists, by literal code 2·id + pos; parallel clause arrays c.vs/c.ps keep addClause order)
   const nodes: DagNode[] = [], clauses: Clause[] = [], occByCode: (number[] | undefined)[] = []
   // (with opts.core: each leaf's hypotheses, by node; the hypothesis each row at this node came from)
-  const leafHyps = new Map<number, number[]>(), wantCore = !!(opts.core && opts.model), wantDag = !!(opts.dag && opts.model)
+  const leafHyps = new Map<number, number[]>(), wantCore = !!(opts.core && opts.model), wantDag = !!(opts.dag && opts.model), recordLeafLits = !opts.model && opts.dagCert !== 'never'
   const hypsOf = (rs: Row[]): number[] => {
     return reader.hypsOf(rs)
   }
@@ -779,7 +787,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
     const lits = new Map<string, boolean>()
     for (const name of w) if (!rootNames.has(name)) lits.set(name, vars.get(name)!.val!)
     if (extra) lits.set(extra[0], extra[1])
-    if (src) (nodes.at(-1) as {lits?: [Lin, boolean][]}).lits = [...lits].map(([name, val]) => [vars.get(name)!.lin, val])
+    if (src || recordLeafLits) (nodes.at(-1) as {lits?: [Lin, boolean][]}).lits = [...lits].map(([name, val]) => [vars.get(name)!.lin, val])
     st.coreSize += lits.size
     return {lits, node: nodes.length - 1}
   }
@@ -1216,8 +1224,19 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
             }
             return {stuck: 'unknown', path: new Map(), why: REFUTED, ...(whole ? {core: [...core].sort((a, b) => a - b)} : {})} as Refuted
           }
+          if (opts.dagCert === 'always') {
+            const dagCert = t(() => emitDagCert(goal, {nodes, top: c.node}, root), ms => { st.dagMs += ms })
+            if (dagCert) { st.dagProven++; st.dagNodes += dagCert.nodes.length; return {...stuck('unknown', 'dagCert'), dagCert} as Refuted }
+            return stuck('unknown', 'dagCert')
+          }
           const tree = t(() => unfold(goal, nodes, c.node, root, opts.maxLeaves ?? 20_000, until), ms => { st.unfoldMs += ms })
-          if (!tree) return stuck('unknown', 'unfold')
+          if (!tree) {
+            if (opts.dagCert !== 'never') {
+              const dagCert = t(() => emitDagCert(goal, {nodes, top: c.node}, root), ms => { st.dagMs += ms })
+              if (dagCert) { st.dagProven++; st.dagNodes += dagCert.nodes.length; return {...stuck('unknown', 'unfold'), dagCert} as Refuted }
+            }
+            return stuck('unknown', 'unfold')
+          }
           st.proven++
           return {tree, nodes: budget.nodes}
         }
@@ -1314,4 +1333,88 @@ function unfold(goal: Goal, nodes: DagNode[], top: number, root: Path, maxLeaves
     return undefined
   }
   return go(top)
+}
+
+// Emits a compact, topologically ordered `DagCert` directly from a CDCL resolution `Dag` (no tree unfolding) and
+// verifies it through the trusted `checkDagCert` before returning.
+export function emitDagCert(goal: Goal, dag: Dag, root: Path = new Map()): DagCert | undefined {
+  const {nodes, top} = dag
+  if (top < 0 || top >= nodes.length) return undefined
+
+  // Iterative post-order reachability from `top` (topological order, pruning dead search branches).
+  const order: number[] = []
+  const state = new Uint8Array(nodes.length)
+  const stack: number[] = [top]
+  while (stack.length) {
+    const u = stack[stack.length - 1]!
+    if (state[u] === 2) { stack.pop(); continue }
+    const nd = nodes[u]
+    if (!nd || 'hyp' in nd) return undefined
+    if ('res' in nd) {
+      if (state[u] === 0) {
+        state[u] = 1
+        const [y, n] = nd.res
+        if (y < 0 || y >= nodes.length || n < 0 || n >= nodes.length) return undefined
+        if (state[y] === 1 || state[n] === 1) return undefined
+        if (state[n] === 0) stack.push(n)
+        if (state[y] === 0) stack.push(y)
+        continue
+      }
+    }
+    stack.pop()
+    state[u] = 2
+    order.push(u)
+  }
+
+  const canonLin = (lin: Lin): Lin => {
+    const out: Lin = Object.create(null)
+    const keys = Object.keys(lin).filter(k => lin[k] !== 0).sort()
+    for (let i = 0; i < keys.length; i++) out[keys[i]!] = lin[keys[i]!]!
+    return out
+  }
+
+  const remap = new Int32Array(nodes.length).fill(-1)
+  const outNodes: DagCertNode[] = []
+  for (let idx = 0; idx < order.length; idx++) {
+    const u = order[idx]!
+    const nd = nodes[u]!
+    remap[u] = idx
+    if ('res' in nd) {
+      const yes = remap[nd.res[0]]!, no = remap[nd.res[1]]!
+      if (yes < 0 || no < 0 || yes >= idx || no >= idx) return undefined
+      outNodes.push({kind: 'res', yes, no, pivot: canonLin(nd.on)})
+      continue
+    }
+    if ('hyp' in nd || nd.lits === undefined) return undefined
+    const lits: DagLit[] = nd.lits.map(([lin, holds]) => ({lin: canonLin(lin), holds}))
+    const leafPath: Path = new Map()
+    let dup = 0
+    for (const a of root.values()) { const id = canon(a.lin); leafPath.set(leafPath.has(id) ? `@${dup++}` : id, a) }
+    for (const lit of lits) { const id = canon(lit.lin); leafPath.set(leafPath.has(id) ? `@${dup++}` : id, {lin: lit.lin, holds: lit.holds}) }
+    const rows = leafConstraints(goal, leafPath)
+    const at = new Map<string, number>()
+    for (let j = 0; j < rows.length; j++) { const key = canon(rows[j]!.lin); if (!at.has(key)) at.set(key, j) }
+    const mapped: Step[] = []
+    for (const s of nd.steps) {
+      if (s.kind !== 'input') { mapped.push(s); continue }
+      const j = at.get(canon(nd.inputs[s.index]!))
+      if (j === undefined) break
+      mapped.push({...s, index: j})
+    }
+    let leafSteps: Step[] | undefined
+    if (mapped.length === nd.steps.length && checkRefutation(rows, mapped)) leafSteps = mapped
+    else {
+      const fast = rows.length > 60 ? refuteFast(rows) : undefined
+      if (fast?.kind === 'refuted' && checkRefutation(rows, fast.steps)) leafSteps = fast.steps
+      else {
+        const out = solve(rows)
+        if (out.kind === 'refuted' && checkRefutation(rows, out.steps)) leafSteps = out.steps
+      }
+    }
+    if (!leafSteps) return undefined
+    outNodes.push({kind: 'leaf', lits, leaf: leafSteps})
+  }
+
+  const cert: DagCert = {nodes: outNodes}
+  return checkDagCert(goal, cert, root) ? cert : undefined
 }

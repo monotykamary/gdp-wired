@@ -2746,3 +2746,5 @@ export function checkStepLawsBig(m: Machine, laws: Law[], stepLaws: StepLaw[], p
       && stepLawObligations(m, laws, inst, sl).every(g => { const t = own(proof.trees, g.name); return t !== undefined && checkBig(g, t) })
   })
 }
+
+export {type DagCert, type DagCertNode, type DagLit, DAG_CERT_FORMAT, DAG_CERT_VERSION, checkDagCert, checkDagCertJson, checkDagGoal, dagLitKey, decodeDagCertJson, encodeDagCertJson, treeToDagCert} from './dag-cert.ts'
