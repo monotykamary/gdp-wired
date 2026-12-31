@@ -9,9 +9,11 @@ import {existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync} from 'n
 import {basename, dirname, relative, resolve} from 'node:path'
 import {
   COMPARISON_SHAPES,
+  DEFAULT_PROTOCOL_TUNING,
   GUARD_TEMPLATES,
   KEY_ARITY_BUCKETS,
   type ProofReflexTable,
+  type ProtocolTuning,
   SPLIT_ATOM_KINDS,
   canonicalTableJson,
   parseProofReflexTable,
@@ -200,10 +202,59 @@ export function proposeMutations(
     })
   }
 
-  // 7. Optional crossover with second dev parent
+  // 7. Protocol & relational engine budget/routing mutation (multi-key Houdini, vacuous-join exit, cube/arity weights)
+  {
+    const pt0: ProtocolTuning = parent.protocolTuning ?? DEFAULT_PROTOCOL_TUNING
+    const round3 = (v: number) => Math.round(v * 1000) / 1000
+    const pt: ProtocolTuning = {
+      houdiniMultiKeyShare: round3(clamp(pt0.houdiniMultiKeyShare <= 0.12 ? pt0.houdiniMultiKeyShare * (rand(2) === 0 ? 0.75 : 1.3) : 0.04, 0.02, 0.15)),
+      engineJoinShare: round3(clamp(pt0.engineJoinShare >= 0.55 ? 0.4 : pt0.engineJoinShare + (rand(3) - 1) * 0.08, 0.2, 0.6)),
+      joinMaxVacuousDrops: clamp(pt0.joinMaxVacuousDrops === 0 ? 3 : pt0.joinMaxVacuousDrops + (rand(3) - 1), 2, 6),
+      tdQueryRatio: round3(clamp(pt0.tdQueryRatio + (rand(3) - 1) * 0.025, 0.08, 0.2)),
+      tdMaxPool: clamp(pt0.tdMaxPool + (rand(3) - 1) * 16, 48, 96),
+      cdclTierMargin: round3(clamp(pt0.cdclTierMargin + (rand(3) - 1) * 0.05, 0.1, 0.45)),
+      cubeNearCallerBonus: clamp(pt0.cubeNearCallerBonus + (rand(3) - 1) * 2, 2, 12),
+      cubeMapReadBonus: clamp(pt0.cubeMapReadBonus + (rand(3) - 1) * 2, 1, 8),
+    }
+    const sh = {...parent.shapeWeights, relational_cube: clamp((parent.shapeWeights.relational_cube || 6) + (rand(3) - 1) * 2, 0, 18)}
+    const ka = {
+      ...parent.keyArityWeights,
+      k1: clamp(parent.keyArityWeights.k1 + (rand(2) ? 2 : 0), -8, 12),
+      k2: clamp(parent.keyArityWeights.k2 + (rand(2) ? 4 : 2), -8, 12),
+      k3p: clamp(parent.keyArityWeights.k3p - (rand(2) ? 2 : 0), -8, 12),
+    }
+    const ct = {
+      ...parent.candidateTuning,
+      cubeLen2Bonus: clamp((parent.candidateTuning.cubeLen2Bonus || 4) + (rand(3) - 1) * 2, 0, 14),
+      cubeLen3Penalty: clamp((parent.candidateTuning.cubeLen3Penalty || 2) + (rand(3) - 1), 0, 10),
+    }
+    out.push({
+      mutationKind: 'perturb_protocol_tuning',
+      parentId,
+      table: {...parent, version: `${sessionTag}-proto-mut`, shapeWeights: sh, keyArityWeights: ka, candidateTuning: ct, protocolTuning: pt},
+    })
+  }
+
+  // 8. Optional crossover with second dev parent
   if (opts.secondParent) {
     const p2 = opts.secondParent
     const avgInt = (a: number, b: number) => Math.round((a + b) / 2)
+    const avg3 = (a: number, b: number) => Math.round(((a + b) / 2) * 1000) / 1000
+    const hasPt = Boolean(parent.protocolTuning || p2.protocolTuning)
+    const pt1 = parent.protocolTuning ?? DEFAULT_PROTOCOL_TUNING
+    const pt2 = p2.protocolTuning ?? DEFAULT_PROTOCOL_TUNING
+    const crossPt: ProtocolTuning | undefined = hasPt
+      ? {
+          houdiniMultiKeyShare: avg3(pt1.houdiniMultiKeyShare, pt2.houdiniMultiKeyShare),
+          engineJoinShare: avg3(pt1.engineJoinShare, pt2.engineJoinShare),
+          joinMaxVacuousDrops: avgInt(pt1.joinMaxVacuousDrops, pt2.joinMaxVacuousDrops),
+          tdQueryRatio: avg3(pt1.tdQueryRatio, pt2.tdQueryRatio),
+          tdMaxPool: avgInt(pt1.tdMaxPool, pt2.tdMaxPool),
+          cdclTierMargin: avg3(pt1.cdclTierMargin, pt2.cdclTierMargin),
+          cubeNearCallerBonus: avgInt(pt1.cubeNearCallerBonus, pt2.cubeNearCallerBonus),
+          cubeMapReadBonus: avgInt(pt1.cubeMapReadBonus, pt2.cubeMapReadBonus),
+        }
+      : undefined
     const cross: ProofReflexTable = {
       ...parent,
       version: `${sessionTag}-cross`,
@@ -214,6 +265,7 @@ export function proposeMutations(
       keyArityWeights: Object.fromEntries(KEY_ARITY_BUCKETS.map(k => [k, avgInt(parent.keyArityWeights[k], p2.keyArityWeights[k])])) as ProofReflexTable['keyArityWeights'],
       guardWeights: Object.fromEntries(GUARD_TEMPLATES.map(k => [k, avgInt(parent.guardWeights[k], p2.guardWeights[k])])) as ProofReflexTable['guardWeights'],
       splitKindWeights: Object.fromEntries(SPLIT_ATOM_KINDS.map(k => [k, avgInt(parent.splitKindWeights[k], p2.splitKindWeights[k])])) as ProofReflexTable['splitKindWeights'],
+      ...(crossPt ? {protocolTuning: crossPt} : {}),
     }
     out.push({mutationKind: 'crossover', parentId, table: cross})
   }
@@ -243,7 +295,7 @@ export function emitSupercomputerJobs(opts: {
   budgetScale?: number
   repoRoot: string
 }): SupercomputerJob[] {
-  const pathPrefix = 'export PATH="$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.elan/bin:/opt/node/bin:/usr/local/bin:$PATH"; command -v bun >/dev/null || (command -v unzip >/dev/null || (sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq unzip >/dev/null); curl -fsSL https://bun.sh/install | bash -s bun-v1.5.0 >/dev/null 2>&1)'
+  const pathPrefix = 'export PATH="$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.elan/bin:/opt/node/bin:/usr/local/bin:$PATH"; command -v bun >/dev/null || (curl -fsSL https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o /tmp/bun-$$.zip && python3 -c "import zipfile; zipfile.ZipFile(\'/tmp/bun-$$.zip\').extractall(\'/tmp/bun-$$\')" && mkdir -p "$HOME/.bun/bin" && mv -f /tmp/bun-$$/bun-linux-x64/bun "$HOME/.bun/bin/bun" && chmod +x "$HOME/.bun/bin/bun")'
   const scaleArg = opts.budgetScale && opts.budgetScale !== 1 ? ` --budget-scale ${opts.budgetScale}` : ''
   return opts.policies.map(p => {
     if (p.policySpec === 'baseline' || p.policySpec === 'default') {

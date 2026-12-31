@@ -25,7 +25,7 @@ import {completeWorkProfile} from '../core/work-profile.ts'
 import {startWork} from '../core/work-admission.ts'
 import {type Goal, type Path, type Tree, atomOf, canon, canonFlip, isMonomial, leafConstraints} from './kernel.ts'
 import {type DagCert, type DagCertNode, type DagLit, checkDagCert} from './dag-cert.ts'
-import {getActiveProofReflexTable, scoreSplitAtom} from '../core/proof-reflex.ts'
+import {getActiveProofReflexTable, getProtocolTuning, scoreSplitAtom} from '../core/proof-reflex.ts'
 import {atPoint, cellPair, tupleCellPairs, growWide, late, leafRowsOf, logged, nearOf, openAt, pairedKeys, queryHook, rowsAt, unitAtoms, wideFor, wideScope, type Outcome} from './prove.ts'
 import {Clausal, Reader, type Row, namesOf} from './reader.ts'
 import {Simplex} from './simplex.ts'
@@ -159,7 +159,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
     return reader.hypsOf(rs)
   }
   let inc = 1
-  const reflexTable = getActiveProofReflexTable(), reflexSplitOn = reflexTable.enabled && reflexTable.splitMaxInitAct > 0
+  const reflexTable = getActiveProofReflexTable(), reflexSplitOn = reflexTable.enabled && reflexTable.splitMaxInitAct > 0, reflexTierMargin = getProtocolTuning(reflexTable).cdclTierMargin
   // An atom as a variable: the stored form is the one whose canonical text is the variable's name (the smaller).
   const ensure = (lin: Lin): string => {
     const key = keyOf(lin)
@@ -1205,7 +1205,7 @@ export function cdclSession(goal: Goal, root: Path, opts: CdclOptions = {}) {
           let pick: string | undefined, best = -1, px: Var | undefined
           for (const x of cands) if (x.val === undefined && x.act > best) { best = x.act; pick = x.name; px = x }
           if (reflexSplitOn && best === 0 && firstTierEnd > 1 && px) {
-            const margin = reflexTable.splitMaxInitAct * 0.25
+            const margin = reflexTable.splitMaxInitAct * reflexTierMargin
             let bestReflex = px.reflex + margin
             for (let ci = 1; ci < firstTierEnd; ci++) {
               const x = cands[ci]!

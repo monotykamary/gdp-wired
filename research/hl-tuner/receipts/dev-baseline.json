@@ -12,9 +12,9 @@
   "refusedCorrect": 3,
   "falsePositives": 0,
   "errorCount": 1,
-  "totalWork": 4563278,
-  "totalFullWork": 8552440,
-  "totalWallMs": 57722,
+  "totalWork": 4439199,
+  "totalFullWork": 8455345,
+  "totalWallMs": 75822,
   "hlScore": 14900,
   "disqualified": false,
   "byFamily": [
@@ -27,7 +27,7 @@
       "falsePositives": 0,
       "totalWork": 956425,
       "totalFullWork": 440527,
-      "totalWallMs": 11483
+      "totalWallMs": 15091
     },
     {
       "family": "ic3syn",
@@ -38,7 +38,7 @@
       "falsePositives": 0,
       "totalWork": 1179431,
       "totalFullWork": 2445371,
-      "totalWallMs": 13450
+      "totalWallMs": 19698
     },
     {
       "family": "chc",
@@ -49,7 +49,7 @@
       "falsePositives": 0,
       "totalWork": 1013644,
       "totalFullWork": 2808573,
-      "totalWallMs": 18566
+      "totalWallMs": 24165
     },
     {
       "family": "termcomp",
@@ -58,9 +58,9 @@
       "refusedTotal": 1,
       "refusedCorrect": 1,
       "falsePositives": 0,
-      "totalWork": 153651,
-      "totalFullWork": 345932,
-      "totalWallMs": 2418
+      "totalWork": 121321,
+      "totalFullWork": 270891,
+      "totalWallMs": 2785
     },
     {
       "family": "realworld",
@@ -69,9 +69,9 @@
       "refusedTotal": 0,
       "refusedCorrect": 0,
       "falsePositives": 0,
-      "totalWork": 1260127,
-      "totalFullWork": 2512037,
-      "totalWallMs": 11805
+      "totalWork": 1168378,
+      "totalFullWork": 2489983,
+      "totalWallMs": 14083
     }
   ],
   "tasks": [
@@ -85,7 +85,7 @@
       "falsePositive": false,
       "workDelta": 351778,
       "fullWorkDelta": 180305,
-      "wallMs": 4064,
+      "wallMs": 4413,
       "foundCount": 0,
       "status": "missed",
       "detail": "counted work exhausted (inference allowance; stage allowance)"
@@ -100,7 +100,7 @@
       "falsePositive": false,
       "workDelta": 297690,
       "fullWorkDelta": 174780,
-      "wallMs": 4553,
+      "wallMs": 6828,
       "foundCount": 6,
       "status": "ok"
     },
@@ -114,7 +114,7 @@
       "falsePositive": false,
       "workDelta": 306957,
       "fullWorkDelta": 85442,
-      "wallMs": 2856,
+      "wallMs": 3834,
       "foundCount": 0,
       "status": "missed",
       "detail": "counted work exhausted (inference allowance; stage allowance)"
@@ -129,7 +129,7 @@
       "falsePositive": false,
       "workDelta": 0,
       "fullWorkDelta": 0,
-      "wallMs": 10,
+      "wallMs": 16,
       "foundCount": 0,
       "status": "ok",
       "detail": "commit and abort agree @step"
@@ -144,7 +144,7 @@
       "falsePositive": false,
       "workDelta": 389010,
       "fullWorkDelta": 590932,
-      "wallMs": 3281,
+      "wallMs": 4766,
       "foundCount": 14,
       "status": "ok"
     },
@@ -158,7 +158,7 @@
       "falsePositive": false,
       "workDelta": 276606,
       "fullWorkDelta": 364832,
-      "wallMs": 2977,
+      "wallMs": 4459,
       "foundCount": 15,
       "status": "ok"
     },
@@ -172,7 +172,7 @@
       "falsePositive": false,
       "workDelta": 513815,
       "fullWorkDelta": 1489607,
-      "wallMs": 7155,
+      "wallMs": 10416,
       "foundCount": 32,
       "status": "ok"
     },
@@ -186,7 +186,7 @@
       "falsePositive": false,
       "workDelta": 0,
       "fullWorkDelta": 0,
-      "wallMs": 37,
+      "wallMs": 57,
       "foundCount": 0,
       "status": "error",
       "detail": "simple election counts: its goals are countedObligations'"
@@ -201,7 +201,7 @@
       "falsePositive": false,
       "workDelta": 119355,
       "fullWorkDelta": 257948,
-      "wallMs": 4267,
+      "wallMs": 5429,
       "foundCount": 0,
       "status": "missed",
       "detail": "counted work exhausted (inference allowance; stage allowance)"
@@ -216,7 +216,7 @@
       "falsePositive": false,
       "workDelta": 145971,
       "fullWorkDelta": 378766,
-      "wallMs": 3902,
+      "wallMs": 5021,
       "foundCount": 0,
       "status": "missed",
       "detail": "counted work exhausted (inference allowance; stage allowance)"
@@ -231,7 +231,7 @@
       "falsePositive": false,
       "workDelta": 145753,
       "fullWorkDelta": 427391,
-      "wallMs": 3975,
+      "wallMs": 5411,
       "foundCount": 8,
       "status": "ok"
     },
@@ -245,7 +245,7 @@
       "falsePositive": false,
       "workDelta": 394322,
       "fullWorkDelta": 1123873,
-      "wallMs": 4202,
+      "wallMs": 5390,
       "foundCount": 0,
       "status": "missed",
       "detail": "counted work exhausted (inference allowance; stage allowance)"
@@ -260,7 +260,7 @@
       "falsePositive": false,
       "workDelta": 208243,
       "fullWorkDelta": 620595,
-      "wallMs": 2220,
+      "wallMs": 2914,
       "foundCount": 0,
       "status": "ok",
       "detail": "counted work exhausted (inference allowance; stage allowance)"
@@ -275,7 +275,7 @@
       "falsePositive": false,
       "workDelta": 76833,
       "fullWorkDelta": 168719,
-      "wallMs": 784,
+      "wallMs": 1042,
       "foundCount": 0,
       "status": "ok"
     },
@@ -289,7 +289,7 @@
       "falsePositive": false,
       "workDelta": 12034,
       "fullWorkDelta": 26157,
-      "wallMs": 239,
+      "wallMs": 240,
       "foundCount": 0,
       "status": "ok"
     },
@@ -303,7 +303,7 @@
       "falsePositive": false,
       "workDelta": 1116,
       "fullWorkDelta": 3978,
-      "wallMs": 11,
+      "wallMs": 16,
       "foundCount": 0,
       "status": "ok"
     },
@@ -317,7 +317,7 @@
       "falsePositive": false,
       "workDelta": 2564,
       "fullWorkDelta": 7860,
-      "wallMs": 29,
+      "wallMs": 43,
       "foundCount": 0,
       "status": "ok"
     },
@@ -329,9 +329,9 @@
       "proven": false,
       "checked": false,
       "falsePositive": false,
-      "workDelta": 61104,
-      "fullWorkDelta": 139218,
-      "wallMs": 1355,
+      "workDelta": 28774,
+      "fullWorkDelta": 64177,
+      "wallMs": 1444,
       "foundCount": 0,
       "status": "ok",
       "detail": "rank (301 − (s0 + s0$n)) from the runs; no invariant found that it needs; the relation: no block of a nested rank per location is strict on any of the 1 paths left (of 1); with 0 invariants: no block of a nested rank per location is strict on any of the 1 paths left (of 1)"
@@ -346,7 +346,7 @@
       "falsePositive": false,
       "workDelta": 980,
       "fullWorkDelta": 3757,
-      "wallMs": 1372,
+      "wallMs": 2097,
       "foundCount": 1,
       "status": "ok"
     },
@@ -360,7 +360,7 @@
       "falsePositive": false,
       "workDelta": 8873,
       "fullWorkDelta": 16485,
-      "wallMs": 1446,
+      "wallMs": 1781,
       "foundCount": 1,
       "status": "ok"
     },
@@ -374,7 +374,7 @@
       "falsePositive": false,
       "workDelta": 3672,
       "fullWorkDelta": 21738,
-      "wallMs": 151,
+      "wallMs": 284,
       "foundCount": 0,
       "status": "ok"
     },
@@ -388,7 +388,7 @@
       "falsePositive": false,
       "workDelta": 19312,
       "fullWorkDelta": 109026,
-      "wallMs": 439,
+      "wallMs": 497,
       "foundCount": 0,
       "status": "ok"
     },
@@ -402,7 +402,7 @@
       "falsePositive": false,
       "workDelta": 18398,
       "fullWorkDelta": 95767,
-      "wallMs": 745,
+      "wallMs": 977,
       "foundCount": 0,
       "status": "ok"
     },
@@ -414,9 +414,9 @@
       "proven": true,
       "checked": true,
       "falsePositive": false,
-      "workDelta": 1208892,
-      "fullWorkDelta": 2265264,
-      "wallMs": 7652,
+      "workDelta": 1117143,
+      "fullWorkDelta": 2243210,
+      "wallMs": 8447,
       "foundCount": 1,
       "status": "ok"
     }

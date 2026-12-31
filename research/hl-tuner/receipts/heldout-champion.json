@@ -2,9 +2,9 @@
   "schema": "gdp-wired/hl-verify-receipt/v1",
   "split": "heldout",
   "splitsSha256": "1b5e51344985b2ecc53c763a52eebb8d9ed40a2808fcc93e5f6dd6e41c29d97c",
-  "policyVersion": "reflex-v1-champion",
-  "policySha256": "c599ea5e352f19a6f13617c548328512e058334ed528bd546846b926199feb2b",
-  "policyCanonicalJson": "{\"schema\":\"gdp-wired/proof-reflex/v1\",\"version\":\"reflex-v1-champion\",\"enabled\":true,\"candidateScale\":1,\"candidateCap\":40,\"splitMaxInitAct\":0.12,\"shapeWeights\":{\"var_le_const\":8,\"var_le_param\":8,\"var_le_var\":18,\"sum2_le_var\":22,\"sum3_plus\":22,\"scaled_linear\":-20,\"cell_bound\":12,\"cell_relation\":10,\"relational_cube\":0,\"mod_remainder\":4,\"unreachable_mode\":4},\"keyArityWeights\":{\"k0\":0,\"k1\":0,\"k2\":0,\"k3p\":0},\"guardWeights\":{\"none\":8,\"mode_eq\":4,\"key_neq\":6,\"written_cell\":2,\"linear_when\":-6,\"compound\":-10},\"cutDivisorWeights\":{\"2\":6,\"4\":4},\"candidateTuning\":{\"unitCoefBonus\":6,\"paramBoundBonus\":2,\"mirrorPairBonus\":4,\"termPenaltyPerExtra\":2,\"cubeLen2Bonus\":0,\"cubeLen3Penalty\":0},\"splitKindWeights\":{\"unary_zero\":24,\"unary_bound\":24,\"binary_diff\":24,\"binary_key_diff\":24,\"binary_sum\":24,\"multi_var\":24,\"scaled_split\":4,\"term_col\":4,\"map_cell\":24,\"monomial\":0},\"splitTuning\":{\"constZeroBonus\":0,\"constOneBonus\":0,\"largeConstPenalty\":4,\"termColPenalty\":6,\"monomialPenalty\":10}}",
+  "policyVersion": "reflex-v2-champion",
+  "policySha256": "bde05878c66277801e0390e3d0efdf380e1a1fd8f5e3ab2633497352357c303f",
+  "policyCanonicalJson": "{\"schema\":\"gdp-wired/proof-reflex/v1\",\"version\":\"reflex-v2-champion\",\"enabled\":true,\"candidateScale\":1,\"candidateCap\":40,\"splitMaxInitAct\":0.14,\"shapeWeights\":{\"var_le_const\":8,\"var_le_param\":8,\"var_le_var\":18,\"sum2_le_var\":22,\"sum3_plus\":22,\"scaled_linear\":-20,\"cell_bound\":12,\"cell_relation\":10,\"relational_cube\":6,\"mod_remainder\":4,\"unreachable_mode\":4},\"keyArityWeights\":{\"k0\":0,\"k1\":0,\"k2\":2,\"k3p\":0},\"guardWeights\":{\"none\":8,\"mode_eq\":4,\"key_neq\":6,\"written_cell\":2,\"linear_when\":-6,\"compound\":-10},\"cutDivisorWeights\":{\"2\":6,\"4\":4},\"candidateTuning\":{\"unitCoefBonus\":6,\"paramBoundBonus\":2,\"mirrorPairBonus\":4,\"termPenaltyPerExtra\":2,\"cubeLen2Bonus\":4,\"cubeLen3Penalty\":2},\"splitKindWeights\":{\"unary_zero\":28,\"unary_bound\":24,\"binary_diff\":26,\"binary_key_diff\":30,\"binary_sum\":24,\"multi_var\":24,\"scaled_split\":2,\"term_col\":2,\"map_cell\":26,\"monomial\":0},\"splitTuning\":{\"constZeroBonus\":2,\"constOneBonus\":0,\"largeConstPenalty\":4,\"termColPenalty\":6,\"monomialPenalty\":10},\"protocolTuning\":{\"houdiniMultiKeyShare\":0.12,\"engineJoinShare\":0.48,\"joinMaxVacuousDrops\":3,\"tdQueryRatio\":0.125,\"tdMaxPool\":64,\"cdclTierMargin\":0.18,\"cubeNearCallerBonus\":4,\"cubeMapReadBonus\":2}}",
   "budgetScale": 1,
   "positiveTotal": 21,
   "provenCount": 8,
@@ -12,9 +12,9 @@
   "refusedCorrect": 3,
   "falsePositives": 0,
   "errorCount": 2,
-  "totalWork": 4055355,
-  "totalFullWork": 5870874,
-  "totalWallMs": 129652,
+  "totalWork": 6461720,
+  "totalFullWork": 5903247,
+  "totalWallMs": 134059,
   "hlScore": 7900,
   "disqualified": false,
   "byFamily": [
@@ -25,9 +25,9 @@
       "refusedTotal": 1,
       "refusedCorrect": 1,
       "falsePositives": 0,
-      "totalWork": 1266875,
-      "totalFullWork": 2098996,
-      "totalWallMs": 68945
+      "totalWork": 1270878,
+      "totalFullWork": 2249588,
+      "totalWallMs": 74996
     },
     {
       "family": "ic3syn",
@@ -38,7 +38,7 @@
       "falsePositives": 0,
       "totalWork": 364903,
       "totalFullWork": 198274,
-      "totalWallMs": 8185
+      "totalWallMs": 5958
     },
     {
       "family": "chc",
@@ -48,8 +48,8 @@
       "refusedCorrect": 1,
       "falsePositives": 0,
       "totalWork": 467188,
-      "totalFullWork": 1338029,
-      "totalWallMs": 25254
+      "totalFullWork": 1338034,
+      "totalWallMs": 25862
     },
     {
       "family": "termcomp",
@@ -58,9 +58,9 @@
       "refusedTotal": 1,
       "refusedCorrect": 1,
       "falsePositives": 0,
-      "totalWork": 182441,
-      "totalFullWork": 416769,
-      "totalWallMs": 2745
+      "totalWork": 121407,
+      "totalFullWork": 285078,
+      "totalWallMs": 2911
     },
     {
       "family": "realworld",
@@ -69,9 +69,9 @@
       "refusedTotal": 0,
       "refusedCorrect": 0,
       "falsePositives": 0,
-      "totalWork": 1773948,
-      "totalFullWork": 1818806,
-      "totalWallMs": 24523
+      "totalWork": 4237344,
+      "totalFullWork": 1832273,
+      "totalWallMs": 24332
     }
   ],
   "tasks": [
@@ -83,9 +83,9 @@
       "proven": false,
       "checked": false,
       "falsePositive": false,
-      "workDelta": 428985,
-      "fullWorkDelta": 1118381,
-      "wallMs": 17006,
+      "workDelta": 441408,
+      "fullWorkDelta": 1252365,
+      "wallMs": 23058,
       "foundCount": 0,
       "status": "missed",
       "detail": "counted work exhausted (inference allowance; stage allowance)"
@@ -98,9 +98,9 @@
       "proven": false,
       "checked": false,
       "falsePositive": false,
-      "workDelta": 309307,
-      "fullWorkDelta": 283473,
-      "wallMs": 10318,
+      "workDelta": 294217,
+      "fullWorkDelta": 283467,
+      "wallMs": 12078,
       "foundCount": 0,
       "status": "missed",
       "detail": "one leader @step"
@@ -113,9 +113,9 @@
       "proven": true,
       "checked": true,
       "falsePositive": false,
-      "workDelta": 494973,
-      "fullWorkDelta": 417704,
-      "wallMs": 35098,
+      "workDelta": 501643,
+      "fullWorkDelta": 434318,
+      "wallMs": 35852,
       "foundCount": 16,
       "status": "ok"
     },
@@ -129,7 +129,7 @@
       "falsePositive": false,
       "workDelta": 33610,
       "fullWorkDelta": 279438,
-      "wallMs": 6523,
+      "wallMs": 4008,
       "foundCount": 0,
       "status": "ok",
       "detail": "one thread in the critical section @step"
@@ -144,7 +144,7 @@
       "falsePositive": false,
       "workDelta": 362814,
       "fullWorkDelta": 189895,
-      "wallMs": 7161,
+      "wallMs": 5299,
       "foundCount": 0,
       "status": "missed",
       "detail": "counted work exhausted (inference allowance; stage allowance)"
@@ -159,7 +159,7 @@
       "falsePositive": false,
       "workDelta": 0,
       "fullWorkDelta": 0,
-      "wallMs": 77,
+      "wallMs": 54,
       "foundCount": 0,
       "status": "error",
       "detail": "naive consensus counts: its goals are countedObligations'"
@@ -174,7 +174,7 @@
       "falsePositive": false,
       "workDelta": 0,
       "fullWorkDelta": 0,
-      "wallMs": 59,
+      "wallMs": 47,
       "foundCount": 0,
       "status": "error",
       "detail": "toy consensus epr counts: its goals are countedObligations'"
@@ -189,7 +189,7 @@
       "falsePositive": false,
       "workDelta": 2089,
       "fullWorkDelta": 8379,
-      "wallMs": 888,
+      "wallMs": 558,
       "foundCount": 0,
       "status": "missed",
       "detail": "a sender to the inside was sent to from the inside @step"
@@ -204,7 +204,7 @@
       "falsePositive": false,
       "workDelta": 70803,
       "fullWorkDelta": 149850,
-      "wallMs": 3433,
+      "wallMs": 2435,
       "foundCount": 3,
       "status": "ok"
     },
@@ -217,8 +217,8 @@
       "checked": false,
       "falsePositive": false,
       "workDelta": 214944,
-      "fullWorkDelta": 794489,
-      "wallMs": 8819,
+      "fullWorkDelta": 794494,
+      "wallMs": 9401,
       "foundCount": 0,
       "status": "missed",
       "detail": "counted work exhausted (inference allowance; stage allowance)"
@@ -233,7 +233,7 @@
       "falsePositive": false,
       "workDelta": 137262,
       "fullWorkDelta": 277854,
-      "wallMs": 7553,
+      "wallMs": 7784,
       "foundCount": 0,
       "status": "missed",
       "detail": "counted work exhausted (inference allowance; stage allowance)"
@@ -248,7 +248,7 @@
       "falsePositive": false,
       "workDelta": 36569,
       "fullWorkDelta": 97110,
-      "wallMs": 2138,
+      "wallMs": 2376,
       "foundCount": 2,
       "status": "ok"
     },
@@ -262,7 +262,7 @@
       "falsePositive": false,
       "workDelta": 7610,
       "fullWorkDelta": 18726,
-      "wallMs": 3311,
+      "wallMs": 3866,
       "foundCount": 0,
       "status": "ok",
       "detail": "counted work exhausted (inference allowance; stage allowance)"
@@ -275,9 +275,9 @@
       "proven": true,
       "checked": true,
       "falsePositive": false,
-      "workDelta": 131139,
-      "fullWorkDelta": 288226,
-      "wallMs": 724,
+      "workDelta": 76259,
+      "fullWorkDelta": 173140,
+      "wallMs": 713,
       "foundCount": 0,
       "status": "ok"
     },
@@ -291,7 +291,7 @@
       "falsePositive": false,
       "workDelta": 24260,
       "fullWorkDelta": 58671,
-      "wallMs": 208,
+      "wallMs": 315,
       "foundCount": 0,
       "status": "ok"
     },
@@ -305,7 +305,7 @@
       "falsePositive": false,
       "workDelta": 1869,
       "fullWorkDelta": 5513,
-      "wallMs": 19,
+      "wallMs": 25,
       "foundCount": 0,
       "status": "ok"
     },
@@ -319,7 +319,7 @@
       "falsePositive": false,
       "workDelta": 7440,
       "fullWorkDelta": 21628,
-      "wallMs": 303,
+      "wallMs": 86,
       "foundCount": 0,
       "status": "ok"
     },
@@ -331,9 +331,9 @@
       "proven": false,
       "checked": false,
       "falsePositive": false,
-      "workDelta": 17733,
-      "fullWorkDelta": 42731,
-      "wallMs": 1491,
+      "workDelta": 11579,
+      "fullWorkDelta": 26126,
+      "wallMs": 1772,
       "foundCount": 0,
       "status": "ok",
       "detail": "rank (601 + s0 − (a1$n + s1)) from the runs; no invariant found that it needs; the relation: no block of a nested rank per location is strict on any of the 1 paths left (of 1); with 0 invariants: no block of a nested rank per location is strict on any of the 1 paths left (of 1)"
@@ -348,7 +348,7 @@
       "falsePositive": false,
       "workDelta": 4061,
       "fullWorkDelta": 11556,
-      "wallMs": 3071,
+      "wallMs": 3470,
       "foundCount": 1,
       "status": "ok"
     },
@@ -360,9 +360,9 @@
       "proven": false,
       "checked": false,
       "falsePositive": false,
-      "workDelta": 1596817,
-      "fullWorkDelta": 1347013,
-      "wallMs": 14483,
+      "workDelta": 4038011,
+      "fullWorkDelta": 1327457,
+      "wallMs": 14085,
       "foundCount": 0,
       "status": "missed",
       "detail": "wall deadline reached (search result)"
@@ -377,7 +377,7 @@
       "falsePositive": false,
       "workDelta": 4366,
       "fullWorkDelta": 10041,
-      "wallMs": 62,
+      "wallMs": 92,
       "foundCount": 0,
       "status": "missed",
       "detail": "refunds never exceed the payment amount @step"
@@ -392,7 +392,7 @@
       "falsePositive": false,
       "workDelta": 0,
       "fullWorkDelta": 0,
-      "wallMs": 12,
+      "wallMs": 16,
       "foundCount": 0,
       "status": "missed",
       "detail": "the stock's allocated count is the sum of its allocations @step"
@@ -405,9 +405,9 @@
       "proven": false,
       "checked": false,
       "falsePositive": false,
-      "workDelta": 168704,
-      "fullWorkDelta": 450196,
-      "wallMs": 6893,
+      "workDelta": 190906,
+      "fullWorkDelta": 483219,
+      "wallMs": 6667,
       "foundCount": 0,
       "status": "missed",
       "detail": "counted work exhausted (inference allowance; stage allowance)"

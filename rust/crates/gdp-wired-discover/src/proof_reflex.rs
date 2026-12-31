@@ -240,6 +240,34 @@ impl CandidateTuning {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtocolTuning {
+    pub houdini_multi_key_share: f64,
+    pub engine_join_share: f64,
+    pub join_max_vacuous_drops: f64,
+    pub td_query_ratio: f64,
+    pub td_max_pool: f64,
+    pub cdcl_tier_margin: f64,
+    pub cube_near_caller_bonus: f64,
+    pub cube_map_read_bonus: f64,
+}
+
+impl ProtocolTuning {
+    pub fn default_neutral() -> Self {
+        Self {
+            houdini_multi_key_share: 0.25,
+            engine_join_share: 0.6,
+            join_max_vacuous_drops: 0.0,
+            td_query_ratio: 0.125,
+            td_max_pool: 64.0,
+            cdcl_tier_margin: 0.25,
+            cube_near_caller_bonus: 4.0,
+            cube_map_read_bonus: 2.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ProofReflexProvenance {
@@ -275,6 +303,8 @@ pub struct ProofReflexTable {
     pub split_kind_weights: SplitKindWeights,
     pub split_tuning: SplitTuning,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_tuning: Option<ProtocolTuning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<ProofReflexProvenance>,
 }
 
@@ -294,6 +324,7 @@ impl ProofReflexTable {
             candidate_tuning: CandidateTuning::zero(),
             split_kind_weights: SplitKindWeights::zero(),
             split_tuning: SplitTuning::zero(),
+            protocol_tuning: None,
             provenance: None,
         }
     }
@@ -306,7 +337,7 @@ impl ProofReflexTable {
         let split_prior = SplitReflexConfig::default_prior();
         Self {
             schema: PROOF_REFLEX_SCHEMA.to_string(),
-            version: "reflex-v1-champion".to_string(),
+            version: "reflex-v2-champion".to_string(),
             enabled: true,
             candidate_scale: 1.0,
             candidate_cap: 40.0,
@@ -320,14 +351,14 @@ impl ProofReflexTable {
                 scaled_linear: -20.0,
                 cell_bound: 12.0,
                 cell_relation: 10.0,
-                relational_cube: 0.0,
+                relational_cube: 6.0,
                 mod_remainder: 4.0,
                 unreachable_mode: 4.0,
             },
             key_arity_weights: KeyArityWeights {
                 k0: 0.0,
                 k1: 0.0,
-                k2: 0.0,
+                k2: 2.0,
                 k3p: 0.0,
             },
             guard_weights: GuardWeights {
@@ -344,11 +375,21 @@ impl ProofReflexTable {
                 param_bound_bonus: 2.0,
                 mirror_pair_bonus: 4.0,
                 term_penalty_per_extra: 2.0,
-                cube_len2_bonus: 0.0,
-                cube_len3_penalty: 0.0,
+                cube_len2_bonus: 4.0,
+                cube_len3_penalty: 2.0,
             },
             split_kind_weights: split_prior.split_kind_weights,
             split_tuning: split_prior.split_tuning,
+            protocol_tuning: Some(ProtocolTuning {
+                houdini_multi_key_share: 0.12,
+                engine_join_share: 0.48,
+                join_max_vacuous_drops: 3.0,
+                td_query_ratio: 0.125,
+                td_max_pool: 64.0,
+                cdcl_tier_margin: 0.18,
+                cube_near_caller_bonus: 4.0,
+                cube_map_read_bonus: 2.0,
+            }),
             provenance: None,
         }
     }
@@ -469,6 +510,21 @@ pub fn canonical_table_json(t: &ProofReflexTable) -> String {
         .map(|(k, v)| format!("{}:{}", serde_json::to_string(k).unwrap(), fmt_js_num(*v)))
         .collect();
 
+    let proto_suffix = match &t.protocol_tuning {
+        Some(pt) => format!(
+            ",\"protocolTuning\":{{\"houdiniMultiKeyShare\":{},\"engineJoinShare\":{},\"joinMaxVacuousDrops\":{},\"tdQueryRatio\":{},\"tdMaxPool\":{},\"cdclTierMargin\":{},\"cubeNearCallerBonus\":{},\"cubeMapReadBonus\":{}}}",
+            fmt_js_num(pt.houdini_multi_key_share),
+            fmt_js_num(pt.engine_join_share),
+            fmt_js_num(pt.join_max_vacuous_drops),
+            fmt_js_num(pt.td_query_ratio),
+            fmt_js_num(pt.td_max_pool),
+            fmt_js_num(pt.cdcl_tier_margin),
+            fmt_js_num(pt.cube_near_caller_bonus),
+            fmt_js_num(pt.cube_map_read_bonus),
+        ),
+        None => String::new(),
+    };
+
     format!(
         concat!(
             "{{\"schema\":{},\"version\":{},\"enabled\":{},\"candidateScale\":{},\"candidateCap\":{},\"splitMaxInitAct\":{},",
@@ -478,7 +534,7 @@ pub fn canonical_table_json(t: &ProofReflexTable) -> String {
             "\"cutDivisorWeights\":{{{}}},",
             "\"candidateTuning\":{{\"unitCoefBonus\":{},\"paramBoundBonus\":{},\"mirrorPairBonus\":{},\"termPenaltyPerExtra\":{},\"cubeLen2Bonus\":{},\"cubeLen3Penalty\":{}}},",
             "\"splitKindWeights\":{{\"unary_zero\":{},\"unary_bound\":{},\"binary_diff\":{},\"binary_key_diff\":{},\"binary_sum\":{},\"multi_var\":{},\"scaled_split\":{},\"term_col\":{},\"map_cell\":{},\"monomial\":{}}},",
-            "\"splitTuning\":{{\"constZeroBonus\":{},\"constOneBonus\":{},\"largeConstPenalty\":{},\"termColPenalty\":{},\"monomialPenalty\":{}}}}}"
+            "\"splitTuning\":{{\"constZeroBonus\":{},\"constOneBonus\":{},\"largeConstPenalty\":{},\"termColPenalty\":{},\"monomialPenalty\":{}}}{}}}"
         ),
         serde_json::to_string(&t.schema).unwrap(),
         serde_json::to_string(&t.version).unwrap(),
@@ -529,6 +585,7 @@ pub fn canonical_table_json(t: &ProofReflexTable) -> String {
         fmt_js_num(t.split_tuning.large_const_penalty),
         fmt_js_num(t.split_tuning.term_col_penalty),
         fmt_js_num(t.split_tuning.monomial_penalty),
+        proto_suffix,
     )
 }
 
@@ -549,6 +606,17 @@ pub fn parse_proof_reflex_table(json_text: &str) -> Result<ProofReflexTable, Str
     table.candidate_scale = table.candidate_scale.clamp(0.0, 5.0);
     table.candidate_cap = table.candidate_cap.clamp(0.0, 200.0);
     table.split_max_init_act = table.split_max_init_act.clamp(0.0, 0.49);
+    if let Some(ref mut pt) = table.protocol_tuning {
+        let round3 = |v: f64| (v * 1000.0).round() / 1000.0;
+        pt.houdini_multi_key_share = round3(pt.houdini_multi_key_share.clamp(0.01, 0.35));
+        pt.engine_join_share = round3(pt.engine_join_share.clamp(0.05, 0.75));
+        pt.join_max_vacuous_drops = pt.join_max_vacuous_drops.clamp(0.0, 32.0).round();
+        pt.td_query_ratio = round3(pt.td_query_ratio.clamp(0.04, 0.5));
+        pt.td_max_pool = pt.td_max_pool.clamp(24.0, 160.0).round();
+        pt.cdcl_tier_margin = round3(pt.cdcl_tier_margin.clamp(0.05, 0.9));
+        pt.cube_near_caller_bonus = pt.cube_near_caller_bonus.clamp(0.0, 20.0).round();
+        pt.cube_map_read_bonus = pt.cube_map_read_bonus.clamp(0.0, 20.0).round();
+    }
     Ok(table)
 }
 
@@ -1469,6 +1537,7 @@ pub fn distill_proof_reflex_table(
                 14.0,
             ),
         },
+        protocol_tuning: None,
         provenance: Some(ProofReflexProvenance {
             fit_split_sha256: opts.fit_split_sha256.clone(),
             traces_used: Some(traces.len()),
@@ -1549,7 +1618,12 @@ mod tests {
         // Pinned 1:1 cross-language SHA-256 matching core/proof-reflex.ts::DEFAULT_PROOF_REFLEX_TABLE
         assert_eq!(
             proof_reflex_table_hash(&t),
-            "c599ea5e352f19a6f13617c548328512e058334ed528bd546846b926199feb2b"
+            "bde05878c66277801e0390e3d0efdf380e1a1fd8f5e3ab2633497352357c303f"
+        );
+        // Baseline SHA-256 stays immutable for continuous lineage.csv compatibility
+        assert_eq!(
+            proof_reflex_table_hash(&ProofReflexTable::baseline()),
+            "fc3d1def353226b02f461866b77ce96e8997d5030f9e044ba9cd9c832e953065"
         );
         assert_eq!(score_candidate_features(&CandidateFeatures {
             shape: ComparisonShape::Sum2LeVar,

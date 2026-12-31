@@ -104,6 +104,36 @@ export type SplitTuning = Readonly<{
   monomialPenalty: number
 }>
 
+export type ProtocolTuning = Readonly<{
+  /** Multi-key scalar Houdini budget share of remaining time (legacy default: 0.25). */
+  houdiniMultiKeyShare: number
+  /** Scalar join budget share when the protocol/relational engine follows (legacy default: 0.60). */
+  engineJoinShare: number
+  /** Consecutive vacuous non-caller form drops before exiting scalar join early when engine follows (0 = off). */
+  joinMaxVacuousDrops: number
+  /** Top-down Houdini initial query budget fraction of `joinQueryMs` (legacy default: 0.125). */
+  tdQueryRatio: number
+  /** Maximum minimal pool size eligible for top-down Houdini (legacy default: 64). */
+  tdMaxPool: number
+  /** CDCL zero-activity first-tier reflex promotion margin fraction of `splitMaxInitAct` (legacy default: 0.25). */
+  cdclTierMargin: number
+  /** Score bonus in `scoreCubeCandidate` for cubes reading a map referenced in the caller's safety law (legacy default: 4). */
+  cubeNearCallerBonus: number
+  /** Score bonus in `scoreCubeCandidate` for cubes reading at least one map cell (legacy default: 2). */
+  cubeMapReadBonus: number
+}>
+
+export const DEFAULT_PROTOCOL_TUNING: ProtocolTuning = {
+  houdiniMultiKeyShare: 0.25,
+  engineJoinShare: 0.6,
+  joinMaxVacuousDrops: 0,
+  tdQueryRatio: 0.125,
+  tdMaxPool: 64,
+  cdclTierMargin: 0.25,
+  cubeNearCallerBonus: 4,
+  cubeMapReadBonus: 2,
+}
+
 export type ProofReflexProvenance = Readonly<{
   fitSplitSha256?: string
   tracesUsed?: number
@@ -127,6 +157,7 @@ export type ProofReflexTable = Readonly<{
   candidateTuning: CandidateTuning
   splitKindWeights: Readonly<Record<SplitAtomKind, number>>
   splitTuning: SplitTuning
+  protocolTuning?: ProtocolTuning
   provenance?: ProofReflexProvenance
 }>
 
@@ -308,6 +339,20 @@ export function canonicalTableJson(table: ProofReflexTable): string {
       termColPenalty: table.splitTuning.termColPenalty,
       monomialPenalty: table.splitTuning.monomialPenalty,
     },
+    ...(table.protocolTuning
+      ? {
+          protocolTuning: {
+            houdiniMultiKeyShare: table.protocolTuning.houdiniMultiKeyShare,
+            engineJoinShare: table.protocolTuning.engineJoinShare,
+            joinMaxVacuousDrops: table.protocolTuning.joinMaxVacuousDrops,
+            tdQueryRatio: table.protocolTuning.tdQueryRatio,
+            tdMaxPool: table.protocolTuning.tdMaxPool,
+            cdclTierMargin: table.protocolTuning.cdclTierMargin,
+            cubeNearCallerBonus: table.protocolTuning.cubeNearCallerBonus,
+            cubeMapReadBonus: table.protocolTuning.cubeMapReadBonus,
+          },
+        }
+      : {}),
   }
   return JSON.stringify(canonical)
 }
@@ -377,15 +422,15 @@ export const BASELINE_PROOF_REFLEX_TABLE: ProofReflexTable = {
   },
 }
 
-// Empirically distilled zero-token Proof-Reflex champion selected across Sessions 0–5 on the
+// Empirically distilled zero-token Proof-Reflex champion selected across Sessions 0–9 on the
 // stratified `dev` split (fit-extracted traces, zero held-out leakage; see `research/hl-tuner/lineage.csv`).
 export const DEFAULT_PROOF_REFLEX_TABLE: ProofReflexTable = {
   schema: PROOF_REFLEX_SCHEMA,
-  version: 'reflex-v1-champion',
+  version: 'reflex-v2-champion',
   enabled: true,
   candidateScale: 1,
   candidateCap: 40,
-  splitMaxInitAct: 0.12,
+  splitMaxInitAct: 0.14,
   shapeWeights: {
     var_le_const: 8,
     var_le_param: 8,
@@ -395,14 +440,14 @@ export const DEFAULT_PROOF_REFLEX_TABLE: ProofReflexTable = {
     scaled_linear: -20,
     cell_bound: 12,
     cell_relation: 10,
-    relational_cube: 0,
+    relational_cube: 6,
     mod_remainder: 4,
     unreachable_mode: 4,
   },
   keyArityWeights: {
     k0: 0,
     k1: 0,
-    k2: 0,
+    k2: 2,
     k3p: 0,
   },
   guardWeights: {
@@ -422,27 +467,37 @@ export const DEFAULT_PROOF_REFLEX_TABLE: ProofReflexTable = {
     paramBoundBonus: 2,
     mirrorPairBonus: 4,
     termPenaltyPerExtra: 2,
-    cubeLen2Bonus: 0,
-    cubeLen3Penalty: 0,
+    cubeLen2Bonus: 4,
+    cubeLen3Penalty: 2,
   },
   splitKindWeights: {
-    unary_zero: 24,
+    unary_zero: 28,
     unary_bound: 24,
-    binary_diff: 24,
-    binary_key_diff: 24,
+    binary_diff: 26,
+    binary_key_diff: 30,
     binary_sum: 24,
     multi_var: 24,
-    scaled_split: 4,
-    term_col: 4,
-    map_cell: 24,
+    scaled_split: 2,
+    term_col: 2,
+    map_cell: 26,
     monomial: 0,
   },
   splitTuning: {
-    constZeroBonus: 0,
+    constZeroBonus: 2,
     constOneBonus: 0,
     largeConstPenalty: 4,
     termColPenalty: 6,
     monomialPenalty: 10,
+  },
+  protocolTuning: {
+    houdiniMultiKeyShare: 0.12,
+    engineJoinShare: 0.48,
+    joinMaxVacuousDrops: 3,
+    tdQueryRatio: 0.125,
+    tdMaxPool: 64,
+    cdclTierMargin: 0.18,
+    cubeNearCallerBonus: 4,
+    cubeMapReadBonus: 2,
   },
 }
 
@@ -1336,6 +1391,22 @@ export function parseProofReflexTable(raw: unknown): ProofReflexTable {
   const st = (obj.splitTuning && typeof obj.splitTuning === 'object'
     ? obj.splitTuning
     : {}) as Record<string, unknown>
+  const round3 = (v: number) => Math.round(v * 1000) / 1000
+  let protocolTuning: ProtocolTuning | undefined
+  if (obj.protocolTuning && typeof obj.protocolTuning === 'object') {
+    const pt = obj.protocolTuning as Record<string, unknown>
+    const dpt = DEFAULT_PROTOCOL_TUNING
+    protocolTuning = {
+      houdiniMultiKeyShare: round3(finiteNum(pt.houdiniMultiKeyShare, dpt.houdiniMultiKeyShare, 0.01, 0.35)),
+      engineJoinShare: round3(finiteNum(pt.engineJoinShare, dpt.engineJoinShare, 0.05, 0.75)),
+      joinMaxVacuousDrops: Math.round(finiteNum(pt.joinMaxVacuousDrops, dpt.joinMaxVacuousDrops, 0, 32)),
+      tdQueryRatio: round3(finiteNum(pt.tdQueryRatio, dpt.tdQueryRatio, 0.04, 0.5)),
+      tdMaxPool: Math.round(finiteNum(pt.tdMaxPool, dpt.tdMaxPool, 24, 160)),
+      cdclTierMargin: round3(finiteNum(pt.cdclTierMargin, dpt.cdclTierMargin, 0.05, 0.9)),
+      cubeNearCallerBonus: Math.round(finiteNum(pt.cubeNearCallerBonus, dpt.cubeNearCallerBonus, 0, 20)),
+      cubeMapReadBonus: Math.round(finiteNum(pt.cubeMapReadBonus, dpt.cubeMapReadBonus, 0, 20)),
+    }
+  }
 
   const parsed: ProofReflexTable = {
     schema: PROOF_REFLEX_SCHEMA,
@@ -1364,6 +1435,7 @@ export function parseProofReflexTable(raw: unknown): ProofReflexTable {
       termColPenalty: finiteNum(st.termColPenalty, base.splitTuning.termColPenalty, -20, 20),
       monomialPenalty: finiteNum(st.monomialPenalty, base.splitTuning.monomialPenalty, -20, 20),
     },
+    ...(protocolTuning ? {protocolTuning} : {}),
   }
   return parsed
 }
@@ -1437,6 +1509,11 @@ export function scoreLawCandidate(
   return scoreCandidateFeatures(extractLawCandidateFeatures(law, machine), table)
 }
 
+export function getProtocolTuning(table: ProofReflexTable = getActiveProofReflexTable()): ProtocolTuning {
+  if (!table.enabled || !table.protocolTuning) return DEFAULT_PROTOCOL_TUNING
+  return table.protocolTuning
+}
+
 /** Scores a relational/protocol cube candidate for `core/infer.ts`'s `blockers` and `relevant` tie-breaking. */
 export function scoreCubeCandidate(
   cubeLen: number,
@@ -1446,14 +1523,15 @@ export function scoreCubeCandidate(
   table: ProofReflexTable = getActiveProofReflexTable(),
 ): number {
   if (!table.enabled || table.candidateScale <= 0 || table.candidateCap <= 0) return 0
+  const pt = getProtocolTuning(table)
   let s =
     table.shapeWeights.relational_cube +
     table.keyArityWeights[keyArityBucketOf(keyArity)] +
     table.guardWeights.none
   if (cubeLen <= 2) s += table.candidateTuning.cubeLen2Bonus
   else s -= (cubeLen - 2) * table.candidateTuning.cubeLen3Penalty
-  if (hasMapRead) s += 2
-  if (nearCaller) s += 4
+  if (hasMapRead) s += pt.cubeMapReadBonus
+  if (nearCaller) s += pt.cubeNearCallerBonus
   const scaled = Math.round(s * table.candidateScale)
   return Math.max(-table.candidateCap, Math.min(table.candidateCap, scaled))
 }

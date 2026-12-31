@@ -1,10 +1,10 @@
 {
   "schema": "gdp-wired/proof-reflex/v1",
-  "version": "reflex-v1-champion",
+  "version": "reflex-v2-champion",
   "enabled": true,
   "candidateScale": 1,
   "candidateCap": 40,
-  "splitMaxInitAct": 0.12,
+  "splitMaxInitAct": 0.14,
   "shapeWeights": {
     "var_le_const": 8,
     "var_le_param": 8,
@@ -14,14 +14,14 @@
     "scaled_linear": -20,
     "cell_bound": 12,
     "cell_relation": 10,
-    "relational_cube": 0,
+    "relational_cube": 6,
     "mod_remainder": 4,
     "unreachable_mode": 4
   },
   "keyArityWeights": {
     "k0": 0,
     "k1": 0,
-    "k2": 0,
+    "k2": 2,
     "k3p": 0
   },
   "guardWeights": {
@@ -41,26 +41,36 @@
     "paramBoundBonus": 2,
     "mirrorPairBonus": 4,
     "termPenaltyPerExtra": 2,
-    "cubeLen2Bonus": 0,
-    "cubeLen3Penalty": 0
+    "cubeLen2Bonus": 4,
+    "cubeLen3Penalty": 2
   },
   "splitKindWeights": {
-    "unary_zero": 24,
+    "unary_zero": 28,
     "unary_bound": 24,
-    "binary_diff": 24,
-    "binary_key_diff": 24,
+    "binary_diff": 26,
+    "binary_key_diff": 30,
     "binary_sum": 24,
     "multi_var": 24,
-    "scaled_split": 4,
-    "term_col": 4,
-    "map_cell": 24,
+    "scaled_split": 2,
+    "term_col": 2,
+    "map_cell": 26,
     "monomial": 0
   },
   "splitTuning": {
-    "constZeroBonus": 0,
+    "constZeroBonus": 2,
     "constOneBonus": 0,
     "largeConstPenalty": 4,
     "termColPenalty": 6,
     "monomialPenalty": 10
+  },
+  "protocolTuning": {
+    "houdiniMultiKeyShare": 0.12,
+    "engineJoinShare": 0.48,
+    "joinMaxVacuousDrops": 3,
+    "tdQueryRatio": 0.125,
+    "tdMaxPool": 64,
+    "cdclTierMargin": 0.18,
+    "cubeNearCallerBonus": 4,
+    "cubeMapReadBonus": 2
   }
 }

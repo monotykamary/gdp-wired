@@ -56,7 +56,7 @@ import {eprMeter, withEprCap} from '../kernel/epr.ts'
 import {type EverystateHook, falsifyMachineWithEverystate, sampleStatesWithEverystate} from './tla.ts'
 import {type CubeLiteralSpec, analyzeMachineSymmetry, canonicalStateKey, canonicalizeCube} from './symmetry-canon.ts'
 import {enumerateFactoredCubes, planFactoredSubViews} from './treewidth-views.ts'
-import {classifyInferCandidate, getActiveProofReflexTable, scoreCandidateFeatures, scoreCubeCandidate} from './proof-reflex.ts'
+import {classifyInferCandidate, getActiveProofReflexTable, getProtocolTuning, scoreCandidateFeatures, scoreCubeCandidate} from './proof-reflex.ts'
 
 type AnyRule = Parameters<typeof proveRule>[0]
 type Env = Record<string, number>
@@ -1579,7 +1579,9 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
     return broke
   }
   const hasRelations = !!Object.keys(m.relations ?? {}).length
-  const houdiniUntil = opts.cubes || relStep || hasRelations ? 0 : Math.min(until, now() + Math.max(500, (until - now()) / 4))
+  const protoTune = getProtocolTuning(reflexTable)
+  const houdiniShare = laws.some(l => l.keys?.length) ? protoTune.houdiniMultiKeyShare : 0.25
+  const houdiniUntil = opts.cubes || relStep || hasRelations ? 0 : Math.min(until, now() + Math.max(250, (until - now()) * houdiniShare))
   for (let quiet = 0; samples.length && now() < houdiniUntil && !stop() && quiet < 3;) {
     const killed = new Set<Form>()
     for (let tries = 0; tries < 400 && now() < houdiniUntil && !stop(); tries++) {
@@ -1714,7 +1716,8 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
   if (joinOn && NS) try {
     // (a rule of relations: no round of the join, whose hulls and bounds state no law of a relation's tuples; the engine's)
     const noJoin = opts.join === 0 || hasRelations
-    const jT0 = countedSearchNow(), jUntil = Math.min(until, now() + (until - now()) * (noJoin ? 0 : opts.join ?? joinShare))
+    const jT0 = countedSearchNow()
+    let jUntil = Math.min(until, now() + (until - now()) * (noJoin ? 0 : opts.join ?? joinShare))
     // The control state: the choice (loc) and, where they are few, the yes/nos (a program counter in bits), each of its
     // values reached a part of its own.
     const jChoice = modes.find(mo => mo.choice && !atoms[mo.atom]!.cell), bits = modes.filter(mo => mo.bool && !atoms[mo.atom]!.cell && !atoms[mo.atom]!.param)
@@ -2378,6 +2381,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
     const known = new Map<number, {R: Float64Array[], lits: Lit[]}>()
     // (each enumerated view's keys' sorts: minimal implication's renamings)
     const viewSorts = new Map<number, string[]>()
+    const viewPats = new Map<number, (number[] | undefined)[]>()
     // (order literals that can't hold together, p ≤ q + d around a cycle summing below 0: a cube nothing is in)
     const contradicts = (c: Lit[]) => {
       const e = c.flatMap(l => ('lin' in l && l.lin.coef.length === 2 && l.lin.coef[0]![1] === 1 && l.lin.coef[1]![1] === -1 ? [[l.lin.coef[0]![0], l.lin.coef[1]![0], l.lin.d] as const] : []))
@@ -2434,17 +2438,28 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
     }) && atomsIn(f).some(i => m.relations?.[atoms[i]!.parts[0]?.[0].split(AT)[2] ?? ''])
     // Basic setup/range support first, then connected implications. Derived
     // copies must not crowd the simpler facts out of the fixed-size frontier.
+    const diagonalUnit = (f: Form): boolean => {
+      if (f.cube!.length !== 1) return false
+      const is = atomsIn(f)
+      if (is.length !== 1) return false
+      const pl = atoms[is[0]!]!.place
+      if (pl === undefined) return false
+      const pat = (viewPats.get(f.view!)?.[pl] ?? []).filter(k => k >= 0)
+      return pat.length > new Set(pat).size
+    }
     const supportOrder = (f: Form): number => {
       if (controlOf(f)) return views[f.view!]!.defs ? 1 : 0
       if (readySupport(f) || f.cube!.some(l => atomsIn(formOf([l])).some(i => atoms[i]!.name.includes(' in range')))) return 0
-      if (fieldSupport(f) || views[f.view!]!.defs && f.cube!.length === 1 && views[f.view!]!.vars.length <= 2) return 1
+      if (diagonalUnit(f)) return views[f.view!]!.defs ? 1 : 0
+      if (fieldSupport(f) || (views[f.view!]!.defs && f.cube!.length === 1 && views[f.view!]!.vars.length <= 2)) return 1
       const bridge = bridges.get(f)
       return bridge ? bridge.observed || f.cube!.length === 3 ? 1 : 2 : 3
     }
     const diagonalCost = (f: Form) => atomsIn(f).filter(i => { const t=atoms[i]!.term; if(t?.op!=='if'||t.c.op!=='=')return false; return [[t.c.a,t.c.b],[t.c.b,t.c.a]].some(([a,b])=>a!.op==='get'&&a!.key.op==='var'&&b!.op==='var'&&a!.key.name===b!.name) }).length
     const diverse = (fs: Form[]): Form[] => {
       const groups = new Map<string, Form[]>()
-      for (const f of [...fs].sort((a,b) => supportOrder(a)-supportOrder(b) || a.cube!.length-b.cube!.length || (readySupport(a) && readySupport(b) ? diagonalCost(a)-diagonalCost(b) : 0) || (bridges.get(a)?.cost ?? 0)-(bridges.get(b)?.cost ?? 0) || Number(!!views[a.view!]!.defs)-Number(!!views[b.view!]!.defs) || (controlOf(a) || readySupport(a) ? views[a.view!]!.vars.length-views[b.view!]!.vars.length : views[b.view!]!.vars.length-views[a.view!]!.vars.length))) { const k = familyOf(f); if (!groups.has(k)) groups.set(k, []); groups.get(k)!.push(f) }
+      const rScore = (f: Form) => reflexCandOn ? scoreCubeCandidate(f.cube!.length, views[f.view!]!.vars.length, semanticMaps(f).length > 0, false, reflexTable) : 0
+      for (const f of [...fs].sort((a,b) => supportOrder(a)-supportOrder(b) || a.cube!.length-b.cube!.length || (readySupport(a) && readySupport(b) ? diagonalCost(a)-diagonalCost(b) : 0) || (bridges.get(a)?.cost ?? 0)-(bridges.get(b)?.cost ?? 0) || Number(!!views[a.view!]!.defs)-Number(!!views[b.view!]!.defs) || (controlOf(a) || readySupport(a) ? views[a.view!]!.vars.length-views[b.view!]!.vars.length : views[b.view!]!.vars.length-views[a.view!]!.vars.length) || rScore(b)-rScore(a))) { const k = familyOf(f); if (!groups.has(k)) groups.set(k, []); groups.get(k)!.push(f) }
       const out: Form[] = [], kinds = [...groups.values()].sort((a,b) => supportOrder(a[0]!)-supportOrder(b[0]!))
       for (let i=0; i<3; i++) for (const fs of kinds) if (fs[i] && supportOrder(fs[i]!) < 3) out.push(fs[i]!)
       out.sort((a,b) => supportOrder(a)-supportOrder(b))
@@ -2991,7 +3006,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         const extra: {name: string, term: E, eq?: number[]}[] = [...keys.flatMap((q, i) => (ordered(q) ? [{name: names[i]!, term: x(vars[i]!)}] : [])), ...fns.flatMap(f => keys.flatMap((q, i) => (q === ks.find(`F:${f}`) ? [{name: `${f}(${names[i]})`, term: get(f, x(vars[i]!))}] : [])))]
         // (on a rule of relations, a map's value at a key that is a key of a sort the view holds, beside each such key: is
         // it that key (Link(x) = x, Src(q) = y), a 0 or a 1)
-        if (Object.keys(m.relations ?? {}).length) keys0.forEach((s0, i) => { for (const mp of ks.plainMaps(s0)) { const sv = ks.find(`V:${mp}`); if (sv !== s0 && !ss.includes(sv)) continue; slot.forEach((s1, j) => { if (s1 === sv && (j !== keys0.length || der?.src !== i || der?.mp !== mp)) extra.push({name: `${mp}(${names[i]})=${names[j]}`, term: {op: 'if', c: same(get(mp, x(vars[i]!)), x(vars[j]!)), then: n(1), else: n(0)}, eq: [...new Set([i, j, ...(j === keys0.length && der ? [der.src] : [])])]}) }) } })
+        if (Object.keys(m.relations ?? {}).length) keys0.forEach((s0, i) => { for (const mp of ks.plainMaps(s0)) { const sv = ks.find(`V:${mp}`); if (sv !== s0 && !ss.includes(sv)) continue; slot.forEach((s1, j) => { if (s1 === sv && !(der?.src === i && der?.mp === mp && (j === keys0.length || keys0[j] === der.sort))) extra.push({name: `${mp}(${names[i]})=${names[j]}`, term: {op: 'if', c: same(get(mp, x(vars[i]!)), x(vars[j]!)), then: n(1), else: n(0)}, eq: [...new Set([i, j, ...(j === keys0.length && der ? [der.src] : [])])]}) }) } })
         if (relationalSupport) keys0.forEach((s, i) => { for (const mp of ks.plainMaps(s)) {
           const sv = ks.find(`V:${mp}`), gs = bounds.get(sv)
           if (gs?.length) extra.push({name: `${mp}(${names[i]}) in range`, term: {op: 'if', c: substC(all(...gs), {vars: {[KEY]: get(mp, x(vars[i]!))}, maps: {}, flags: {}}), then: n(1), else: n(0)}, eq: [i]})
@@ -3014,6 +3029,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         // (the rows: every small state's, distinct, at most 20,000; the view's own rows stop at its first states, the shallow
         // ones, so a deep state's (a leader's) would be left out)
         viewSorts.set(vi, keys)
+        viewPats.set(vi, pats)
         const v = views[vi]!, R: Float64Array[] = [], seenRows = new Set<string>()
         // Deduplicate by the atoms this view's literals can read, not by the
         // growing zero-filled columns of every previously enumerated view.
@@ -3126,6 +3142,9 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
           ? (ls: readonly number[]) => canonicalizeCube(keys, ls.map(l => lits[l]!.spec))
           : (ls: readonly number[]) => getPerms().map(ren => ls.map(l => lits[l]!.name(ren)).sort().join('&')).sort()[0]!
         const seen = new Set<string>(), found: number[][] = []
+        // A derived key adds frame disequalities `der != key_i` only when `keys0` contains at least one key of `der.sort`;
+        // otherwise a cube that does not directly read `keys0.length` is a pure duplicate of the base view.
+        const derConstrains = !!der && keys0.some(s => s === der.sort)
         const dfs = (from: number, chosen: number[], size: number, bits?: Uint32Array, most = 400) => {
           for (let j = from; j < lits.length && found.length < most; j++) {
             if (chosen.some(c => lits[c]!.id === lits[j]!.id)) continue
@@ -3137,7 +3156,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
             // (a cube reading no state (keys and functions alone) is a fact of the functions' tables, or false: none)
             if (contradicts(now2.map(l => lits[l]!.lit)) || !now2.some(l => lits[l]!.state) || oneSided(now2.map(l => lits[l]!.lit), vi)) continue
             const read = new Set(now2.flatMap(l => lits[l]!.reads)), k2 = canon(now2)
-            if (der && read.has(der.src)) read.add(keys0.length)
+            if (der && derConstrains && read.has(der.src)) read.add(keys0.length)
             if (read.size === keys.length && !seen.has(k2)) { seen.add(k2); found.push(now2) }
           }
         }
@@ -3148,9 +3167,10 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         if (relationalSupport) {
           const mapAt = (j: number) => { const is = atomsIn(formOf([lits[j]!.lit])); return is.length === 1 && atoms[is[0]!]!.place !== undefined ? atoms[is[0]!]!.parts[0]![0].split(AT)[2] : undefined }
           const pos = lits.flatMap((l,j) => 'lin' in l.lit && l.lit.lin.d === -1 && l.lit.lin.coef.length === 1 && l.lit.lin.coef[0]![1] === -1 && mapAt(j) ? [j] : [])
-          const neg = lits.flatMap((l,j) => 'at' in l.lit && l.lit.at.value === 0 && m.relations?.[mapAt(j) ?? ''] ? [j] : [])
+          const neg = lits.flatMap((l,j) => 'at' in l.lit && l.lit.at.value === 0 && m.relations?.[mapAt(j) ?? ''] && ones(l.bits) < R.length ? [j] : [])
           const controls = lits.flatMap((l,j) => atomsIn(formOf([l.lit])).some(i => atoms[i]!.place === undefined && !atoms[i]!.cell && !atoms[i]!.term && !atoms[i]!.param) ? [j] : [])
           const keep = (js: number[], p: number) => {
+            if (der && !derConstrains && !js.some(j => lits[j]!.reads.includes(keys0.length))) return
             if (new Set(js.flatMap(j => lits[j]!.reads)).size !== keys.length || !none(js) || contradicts(js.map(j => lits[j]!.lit))) return
             const f = formOf(js.map(j => lits[j]!.lit), vi)
             const posAtom = atomsIn(formOf([lits[p]!.lit]))[0]!, pattern = pats[atoms[posAtom]!.place!] ?? []
@@ -3162,7 +3182,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
             bridges.set(f, {observed: !empty(lits[p]!.bits), premise: `${mapAt(p)}:${js.length}`, cost: excess * 100 + wrongRole * 20 + missingImage * 10 + (pattern.includes(keys0.length) ? 5 : 0) + repeated * 2 + keys0.length}); out.push(f)
           }
           for (const p of pos) {
-            for (const c of controls) keep([p,c], p)
+            if (!empty(lits[p]!.bits)) for (const c of controls) keep([p,c], p)
             for (const a of neg) if (mapAt(a) !== mapAt(p) && lits[a]!.reads.some(k => lits[p]!.reads.includes(k))) {
               keep([p,a], p)
               if (der && (opts.cubes ?? 3) >= 3) for (const b of neg) if (b > a && mapAt(b) !== mapAt(a) && mapAt(b) !== mapAt(p)) keep([p,a,b], p)
@@ -3185,7 +3205,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
             lits,
             sizes,
             maxCubes: 400,
-            ...(der ? {derivedKey: {src: der.src, target: keys0.length}} : {}),
+            ...(der && derConstrains ? {derivedKey: {src: der.src, target: keys0.length}} : {}),
             canonicalKey: canon,
             isValidCube: ls => !contradicts(ls.map(l => lits[l]!.lit)) && !oneSided(ls.map(l => lits[l]!.lit), vi),
             seenKeys: seen,
@@ -3379,7 +3399,8 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
       const mapsOfCube = (f: Form) => relationalSupport ? familyOf(f) : [...new Set(f.cube!.flatMap(l => atomsIn(formOf([l])).map(i => atoms[i]!.parts[0]![0].split(AT)[2] ?? '')))].sort().join()
       const byMaps = new Map<string, Form[]>()
       const width2 = (f: Form) => views[f.view!]!.vars.length
-      for (const f of [...made].sort((a, b) => near(a) - near(b) || a.cube!.length - b.cube!.length || width2(b) - width2(a))) { const k2 = mapsOfCube(f); byMaps.set(k2, [...(byMaps.get(k2) ?? []), f]) }
+      const cubeReflex = (g: Form) => reflexCandOn ? scoreCubeCandidate(g.cube!.length, width2(g), mapsOfCube(g).length > 0, near(g) === 0, reflexTable) : 0
+      for (const f of [...made].sort((a, b) => near(a) - near(b) || a.cube!.length - b.cube!.length || width2(b) - width2(a) || cubeReflex(b) - cubeReflex(a))) { const k2 = mapsOfCube(f); byMaps.set(k2, [...(byMaps.get(k2) ?? []), f]) }
       // (each turn the kinds in order of their own first cube: its fewer literals, then whether it reads the caller's maps)
       const kinds2 = [...byMaps.values()].sort((a, b) => a[0]!.cube!.length - b[0]!.cube!.length || near(a[0]!) - near(b[0]!)), turns: Form[] = []
       for (let i = 0; turns.length < made.length; i++) for (const fs of kinds2) if (fs[i]) turns.push(fs[i]!)
@@ -3566,7 +3587,6 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
       const seenCtis: Pre[] = []
       // (every cube ranked in the top eight at some counterexample: the pool a fixpoint's Houdini runs over)
       const pool = new Set<Form>()
-      const cubeReflex = (g: Form) => reflexCandOn ? scoreCubeCandidate(g.cube!.length, width2(g), mapsOfCube(g).length > 0, near(g) === 0, reflexTable) : 0
       const blockers = (pre: Pre): Form[] => {
         const pt = ptOf(pre), pts = (seenCtis.push(pre), seenCtis.slice(-16).map(ptOf)), bs: Form[] = []
         const scored = made.filter(g => !dead.has(textOf(g)) && !pending.has(g)).map(g => ({g, f: !holdsAt(g, pt) ? 2 : mayFail(g, pt) ? 1 : 0})).filter(q => q.f).map(({g, f}) => ({g, k: f * 1024 + pts.filter(p2 => !holdsAt(g, p2)).length}))
@@ -3605,7 +3625,13 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         const sortsOf = (f: Form) => viewSorts.get(f.view!) ?? []
         const maps2 = (sa: string[], sb: string[]): number[][] => sa.reduce<number[][]>((acc, s2) => acc.flatMap(r => sb.flatMap((t2, j) => (t2 === s2 && !r.includes(j) ? [[...r, j]] : []))), [[]])
         const own = new Map(pool.map(f => [f, litsOf(f, sortsOf(f).map((_, i) => i))]))
-        const implies = (a: Form, b: Form) => a !== b && (!relationalSupport || familyOf(a) === familyOf(b)) && maps2(sortsOf(a), sortsOf(b)).some(ren => { const la = litsOf(a, ren), lb = own.get(b)!; return la.every(x2 => lb.some(y2 => entails(y2, x2))) })
+        const sameFamilyOrDer = (a: Form, b: Form) =>
+          familyOf(a) === familyOf(b) ||
+          (!views[a.view!]!.defs && !!views[b.view!]!.defs &&
+            semanticMaps(a).join() === semanticMaps(b).join() &&
+            controlOf(a) === controlOf(b) &&
+            (bridges.get(a)?.premise ?? '') === (bridges.get(b)?.premise ?? ''))
+        const implies = (a: Form, b: Form) => a !== b && (!relationalSupport || sameFamilyOrDer(a, b)) && maps2(sortsOf(a), sortsOf(b)).some(ren => { const la = litsOf(a, ren), lb = own.get(b)!; return la.every(x2 => lb.some(y2 => entails(y2, x2))) })
         // (ties: the cube with more free parts first, the weaker one, so the particular ones it implies go)
         const frees = (f: Form) => f.cube!.reduce((k, l) => k + atomsIn(formOf([l])).filter(i => atoms[i]!.name.includes('_')).length, 0)
         const order = [...pool].sort((p2, q2) => p2.cube!.length - q2.cube!.length || sortsOf(p2).length - sortsOf(q2).length || frees(q2) - frees(p2))
@@ -3623,9 +3649,9 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
       // the fixpoint's cubes false there), and prove() of the cone. A fixpoint that doesn't prove leaves the rounds below.
       // (by default where the pool is past what the rounds' first round takes, 24, and Houdini can afford it, 64: GDP_TD=1
       // always, GDP_TD=0 never)
-      if ((env.GDP_TD === '1' || (env.GDP_TD !== '0' && made.length > 24 && made.length <= 64)) && !stop()) withTrees(() => withStrict(() => {
+      if ((env.GDP_TD === '1' || (env.GDP_TD !== '0' && made.length > 24 && made.length <= protoTune.tdMaxPool)) && !stop()) withTrees(() => withStrict(() => {
         const T0 = vnow(), ph = (o: Record<string, unknown>) => opts.progress?.('join td', {...o, td: Math.round(vnow() - T0), ...meters()})
-        const by = minPool.by, q1 = Number(env.GDP_TD_Q1 ?? joinQueryMs / 8), q2 = Number(env.GDP_TD_Q2 ?? q1)
+        const by = minPool.by, q1 = Number(env.GDP_TD_Q1 ?? joinQueryMs * protoTune.tdQueryRatio), q2 = Number(env.GDP_TD_Q2 ?? q1)
         ph({phase: 'start', made: made.length, before: Math.round(tEngine - t0)})
         const fresh = (f: Form) => !names.has(textOf(f)) && !dead.has(textOf(f)) && !implied(f) && !atStart(f)
         let hs = made.filter(fresh)
@@ -3647,7 +3673,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
           // (the goals with the most near misses in the larger instances first, and a failure dropped at
           // once, the round's later goals asked with the smaller set)
           if (env.GDP_TD_ORDER !== '0') {
-            todo = [...todo].sort((a2, b2) => (nearMiss.get(b2) ?? 0) - (nearMiss.get(a2) ?? 0))
+            todo = [...todo].sort((a2, b2) => (nearMiss.get(b2) ?? 0) - (nearMiss.get(a2) ?? 0) || cubeReflex(b2) - cubeReflex(a2))
             let cur = hs.filter(f => !failed.has(f))
             for (const f of todo) {
               if (vnow() > eUntil) { undecided.add(f); continue }
@@ -3658,8 +3684,8 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
             }
           } else for (const f of todo) ask(f, q1)
           let second = 0
-          // (each once: one still undecided then is kept, the cone's proof deciding)
-          if (!failed.size && undecided.size) for (const f of hs.filter(g => undecided.has(g) && !reasked.has(g))) { second++; reasked.add(f); ask(f, Math.max(q1, q2)) }
+          // (each once: only re-ask undecided cubes when a longer cap `q2 > q1` is configured or `r > 0` where `hs` shrank)
+          if (!failed.size && undecided.size && (q2 > q1 || r > 0)) for (const f of hs.filter(g => undecided.has(g) && !reasked.has(g))) { second++; reasked.add(f); ask(f, Math.max(q1, q2)) }
           ph({phase: 'round', round: r, cubes: hs.length, asked: todo.length, second, failed: failed.size, undecided: undecided.size, ms: Math.round(vnow() - tr)})
           if (!failed.size) break
           for (const f of failed) dead.add(textOf(f))
@@ -3762,7 +3788,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         // decision for the round's goals after it. GDP_IC3_CONE=0 off)
         const tryCone = (): boolean => {
           const t1 = vnow(), out2 = new Set<Form>()
-          for (let it = 0; it < 6; it++) {
+          for (let it = 0; it < (relationalSupport ? 8 : 6); it++) {
             const cs = cubes.filter(c => !out2.has(c)), ls2 = it ? [...given, ...cs.map(lawFor), ...(ghost ? [ghost.plain] : [])] : lsAll, mm2 = it ? withGhost(forLaws(ls2).m) : mmRound
             const byName = new Map(cs.map(c => [textOf(c), c])), at3 = new Map(cs.map((c, i) => [c, given.length + i])), need = new Set<string>(), todo: string[] = []
             const ask = (i: number) => (vnow() > kUntil() || stop() ? undefined : within(Math.min(kUntil(), vnow() + (i < given.length ? joinQueryMs : joinQueryMs / 8)), () => decideLaw(mm2, ls2, i)))
@@ -3950,10 +3976,14 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
     }
     // (the cubes alone: the engine's enumeration on the small instance and the data filter, then out)
     if (opts.cubes) { engine(); return {...first, proven: false, found: (cubesOut ?? []).filter(f => f.cube!.length <= opts.cubes!).map(f => ({law: lawFor(f), text: textOf(f)})), stats: stats(0, 0, 0)} }
+    if (opts.join === undefined && !noJoin && engineFollows()) {
+      jUntil = Math.min(jUntil, now() + (until - now()) * protoTune.engineJoinShare)
+    }
+    let vacuousDrops = 0
+    const vacuousLimit = protoTune.joinMaxVacuousDrops > 0 && engineFollows() ? protoTune.joinMaxVacuousDrops : 0
     for (;;) {
       // (`join` 0: no round, the engine's alone)
-      if (now() > jUntil || noJoin || stop()) { why = 'time'; break }
-      rounds++
+      if (noJoin) { why = 'time'; break }
       set = [...formsNow(), ...extras].filter(f => !blocked.has(textOf(f)))
       const byText = new Map(set.map(f => [textOf(f), f]))
       for (const [t, used] of stood) if (used.some(u => !byText.has(u))) stood.delete(t)
@@ -3965,6 +3995,8 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         for (const u of used) if (!inOrder.has(u)) { inOrder.add(u); order.push(u) }
       }
       if (todo === undefined) { why = 'inductive'; cone = order.filter(t => !callers.has(t)).map(t => byText.get(t)!); break }
+      if (now() > jUntil || stop()) { why = 'time'; break }
+      rounds++
       // The goal with as little of the set assumed as will do (relative induction, as IC3 has it): first none of it; a
       // counterexample the set rules out adds to what is assumed the forms that rule it out that the cone already has
       // (else those proven before, else the smallest), a few at a time; past a few tries, or stuck, the whole set. A
@@ -4000,11 +4032,13 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         if (!ruling.length) { witness = w; break }
         ctx = [...ctx, ...ruling.slice(0, joinAdd)]
       }
-      if (settled) continue
+      if (settled) { vacuousDrops = 0; continue }
       if (!witness) {
         opts.progress?.('join', {round: rounds, set: set.length, ms: qms, result: lastStuck, goal: todo.slice(0, 60)})
         if (callers.has(todo)) { why = `stuck ${lastStuck}`; break }
-        blocked.add(todo); continue
+        blocked.add(todo)
+        if (vacuousLimit && ++vacuousDrops >= vacuousLimit) { why = 'vacuous'; break }
+        continue
       }
       const w = witness, {params, st} = stateOf(w)
       if (todoForm?.nevers) neversBroken++
@@ -4015,7 +4049,11 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
       // A model the interpreter reads otherwise (a remainder's term the kernel left free, a value past what doubles hold):
       // for a form, its goal is set aside; for a caller's law, the state is still one to rule out.
       const outside = !post || set.some(f => !holdsAt(f, pre))
-      if (outside && !callers.has(todo)) { blocked.add(todo); opts.progress?.('join', {round: rounds, set: set.length, ms: qms, result: 'outside', goal: todo.slice(0, 60)}); continue }
+      if (outside && !callers.has(todo)) {
+        blocked.add(todo); opts.progress?.('join', {round: rounds, set: set.length, ms: qms, result: 'outside', goal: todo.slice(0, 60)})
+        if (vacuousLimit && ++vacuousDrops >= vacuousLimit) { why = 'vacuous'; break }
+        continue
+      }
       if (outside || breaks(params, post!, st, input)) {
         // the caller's law broken from a state the set allows: a candidate false there and at every state reached, the
         // one false at the most such states (then the smallest), or one made from it (fromCti); else its cube blocked,
@@ -4029,27 +4067,31 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
           cubed += fresh.length; extras.push(...fresh)
           return fresh.length > 0
         }
-        if (alone && cube()) continue
+        if (alone && cube()) { vacuousDrops = 0; continue }
         // (the control refined first, where a level leaves the state out: the samples then say what holds there)
-        if (!outside && refine(pre)) { opts.progress?.('join', {round: rounds, refined: spaces.map(sp => sp.control()).join('; ')}); continue }
+        if (!outside && refine(pre)) { vacuousDrops = 0; opts.progress?.('join', {round: rounds, refined: spaces.map(sp => sp.control()).join('; ')}); continue }
         const pick = (fs: Form[]) => { let bestF: Form | undefined, score = -Infinity; for (const f of fs) { if (f.cells || f.cong || extras.includes(f) || blocked.has(textOf(f)) || holdsAt(f, pre) || !reached.every(p2 => holdsAt(f, p2))) continue; const sc = negs.reduce((k2, c) => k2 + (holdsAt(f, c) ? 0 : 1), 0) * 1000 - f.size + reflexBonus(f); if (sc > score) (bestF = f, score = sc) } return bestF }
         const room = extras.length < joinExtras && tried < joinTries
         let next = room ? pick(pool) : undefined
         if (!next && room) { const made = fromCti(pre); pool.push(...made); next = pick(made) }
         if (next) tried++
         opts.progress?.('join', {round: rounds, set: set.length, ms: qms, target: next ? textOf(next).slice(0, 60) : 'none', ...(next ? {} : {outside: outside ? 1 : 0, goal: todo.slice(0, 120)})})
-        if (!next && !alone && cube()) continue
+        if (!next && !alone && cube()) { vacuousDrops = 0; continue }
         // (where the state's cube isn't blocked, a view's)
         if (!next && joinCubes && !outside && cubed < joinCubeMax && views.length) {
           const made = viewCube(pre).filter(f => !set.some(g2 => textOf(g2) === textOf(f)))
           opts.progress?.('join', {round: rounds, set: set.length, viewCubes: made.map(f => textOf(f).slice(0, 120)).join('; ') || 'none'})
-          if (made.length) { cubed += made.length; extras.push(...made); continue }
+          if (made.length) { cubed += made.length; extras.push(...made); vacuousDrops = 0; continue }
         }
         // (a found form nothing strengthens is dropped, as Houdini drops one: the cone finds its way round it or fails on
         // a caller's law)
-        if (!next && !callers.has(todo)) { blocked.add(todo); continue }
+        if (!next && !callers.has(todo)) {
+          blocked.add(todo)
+          if (vacuousLimit && ++vacuousDrops >= vacuousLimit) { why = 'vacuous'; break }
+          continue
+        }
         if (!next) { why = 'target'; break }
-        extras.push(next); continue
+        extras.push(next); vacuousDrops = 0; continue
       }
       const after = post!, postP = pointOf(params, after)
       // (a model the interpreter reads otherwise, a quotient's term the kernel left free, say: nothing to join, and the
@@ -4057,13 +4099,15 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
       if (!set.some(f => !holdsAt(f, postP))) {
         // (a caller's goal: asked again, as before; the same counterexample again, a counted search's, has nothing to teach)
         if (callers.has(todo)) { const wk = JSON.stringify(w); if (sameAgain.get(todo) === wk) { why = 'no violation'; break } sameAgain.set(todo, wk) }
-        blocked.add(todo); opts.progress?.('join', {round: rounds, set: set.length, ms: qms, result: 'no violation', goal: todo.slice(0, 60)}); continue }
+        blocked.add(todo); opts.progress?.('join', {round: rounds, set: set.length, ms: qms, result: 'no violation', goal: todo.slice(0, 60)})
+        if (!callers.has(todo) && vacuousLimit && ++vacuousDrops >= vacuousLimit) { why = 'vacuous'; break }
+        continue }
       // (a form's counterexample: its own preimage's directions first, bounded by the states, where they leave the
       // state out; else the state it steps to is joined in)
       if (todoForm && !deepened.has(todo)) {
         deepened.add(todo)
         const more = spaces.map(sp => sp.deepen(preimages(m, [lawFor(todoForm)], [], atoms, sp.coords), reached, pre)).some(Boolean)
-        if (more && formsNow().some(f => !holdsAt(f, pre))) { stood.clear(); opts.progress?.('join', {round: rounds, deepened: todo.slice(0, 60)}); continue }
+        if (more && formsNow().some(f => !holdsAt(f, pre))) { stood.clear(); vacuousDrops = 0; opts.progress?.('join', {round: rounds, deepened: todo.slice(0, 60)}); continue }
       }
       const j0 = joins, d0 = dropped
       reach(postP)
@@ -4077,6 +4121,7 @@ function inferLawsSearchIn(target: AnyRule | Machine, laws: Law[], stepLaws: Ste
         if (breaks(params, next, at, inp)) break
         reach(pointOf(params, next)); at = next; walked++
       }
+      if (joins > j0 || walked > 0) vacuousDrops = 0
       opts.progress?.('join', {round: rounds, set: set.length, ms: qms, goal: todo.slice(0, 60), joins: joins - j0, walked, dropped: dropped - d0})
     }
     // (a rule whose scalars the runs held at a few values each: no counter, the engine's shape)

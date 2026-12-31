@@ -45,19 +45,22 @@ bun research/hl-tuner/tournament.ts ingest \
 # 4. Propose Session-2 mutations from the dev champion, re-run on `dev`, then run frozen `heldout` ONCE.
 ```
 
-## Verified Results (`reflex-v1-champion`)
+## Verified Results (`reflex-v2-champion`)
 
 - **Frozen splits SHA-256:** `1b5e51344985b2ecc53c763a52eebb8d9ed40a2808fcc93e5f6dd6e41c29d97c` (`24 fit / 24 dev / 24 heldout`)
 - **Baseline policy SHA-256:** `fc3d1def353226b02f461866b77ce96e8997d5030f9e044ba9cd9c832e953065` (`baseline-0`, `enabled: false`)
-- **Compiled champion SHA-256 (TS & Rust 1:1 parity):** `c599ea5e352f19a6f13617c548328512e058334ed528bd546846b926199feb2b` (`champion.json`, 974 bytes canonical JSON)
+- **Compiled champion SHA-256 (TS & Rust 1:1 parity):** `bde05878c66277801e0390e3d0efdf380e1a1fd8f5e3ab2633497352357c303f` (`champion.json`, 1,171 bytes canonical JSON; Sessions 7–9 dev tournament over `reflex-v1-champion` `c599ea5e...`)
 
 | Split | Policy | Proven | Refused (sound) | FP | Common Proven `work.n` Ratio | Geom-Mean `work.n` Ratio | Total `work.n` | Total `fullWork` | Gained / Lost | Receipt |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `dev` | `baseline-0` | 15 / 21 | 3 / 3 | 0 | `1.0000` | `1.0000` | 4,563,278 | 8,552,440 | — | `receipts/dev-baseline.json` |
-| `dev` | `reflex-v1-champion` | **16 / 21** | 3 / 3 | 0 | **`0.9907` (-0.93%)** | **`0.9844` (-1.56%)** | 5,761,709 | 9,422,406 | **+1 (`duoai/distributed_lock`) / 0** | `receipts/dev-champion.json` |
-| `heldout` (frozen, 1x) | `baseline-0` | 8 / 21 | 3 / 3 | 0 | `1.0000` | `1.0000` | 6,650,216 | 8,054,635 | — | `receipts/heldout-baseline.json` |
-| `heldout` (frozen, 1x) | `reflex-v1-champion` | **8 / 21** | 3 / 3 | 0 | **`0.9668` (-3.32%)** | **`0.9701` (-2.99%)** | **4,055,355 (-39.0%)** | **5,870,874 (-27.1%)** | **0 / 0** | `receipts/heldout-champion.json` |
+| `dev` | `baseline-0` | 15 / 21 | 3 / 3 | 0 | `1.0000` | `1.0000` | 4,439,199 | 8,455,345 | — | `receipts/dev-baseline.json` |
+| `dev` | `reflex-v2-champion` | **16 / 21** | 3 / 3 | 0 | **`0.9445` (-5.55%)** | **`0.9626` (-3.74%)** | 5,500,466 | 8,988,572 | **+1 (`duoai/distributed_lock`) / 0** | `receipts/dev-champion.json` |
+| `heldout` (frozen, 1x) | `baseline-0` | 8 / 21 | 3 / 3 | 0 | `1.0000` | `1.0000` | 5,079,892 | 5,834,977 | — | `receipts/heldout-baseline.json` |
+| `heldout` (frozen, 1x) | `reflex-v2-champion` | **8 / 21** | 3 / 3 | 0 | **`0.9775` (-2.25%)** | **`0.9559` (-4.41%)** | 6,461,720 | 5,903,247 | **0 / 0** | `receipts/heldout-champion.json` |
 
-Key verified task-level `work.n` improvements:
-- **`dev`:** unlocks `duoai/distributed_lock` (baseline exhausted budget → champion kernel-proven with 20 discovered lemmas), `chc/loop2` `0.800x` (-20.0%), `realworld/medusa-reservations` `0.966x`, `realworld/gitea-reviews` `0.998x`.
-- **Frozen `heldout`:** `termcomp/AProVEMath` `0.761x` (-23.9%), `realworld/tigerbeetle-transfers` `0.388x` (-61.2%), `realworld/oz-Governor` `0.821x` (-17.9%), `duoai/ring_leader_election` `0.960x`, with **0 lost proofs** and **0 false positives**.
+Key verified improvements (zero protocol-specific heuristics, `kernel/kernel.ts` untouched, 0 false positives):
+- **`dev`:** unlocks `duoai/distributed_lock` (20 discovered lemmas), `chc/loop2` `-20.0%`, `realworld/gitea-reviews` `-11.7%`, with `-5.55%` common work reduction (vs `-0.93%` for `reflex-v1-champion`).
+- **Frozen `heldout` (evaluated once):** `termcomp/AProVEMath` `-33.2%`, geom-mean work ratio `0.9559` (`-4.41%`), `0` lost proofs, `0` false positives.
+- **60 s Protocol Autoproving (zero handwritten invariants):**
+  - **IC3Syn sample (8 / 8 proven, 8 / 8 broken refuted):** `learning_switch_i4` (**PROVEN** in 58.6 s, 26 laws, broken refuted 8.8 s; previously unknown), `learning_switch` (**PROVEN** in 49.3 s, 13 laws, broken refuted 13.0 s; previously unknown), `consensus_wo_decide` (24.1 s), `sharded_kv` (11.2 s), `two_phase_commit` (18.7 s), `firewall` (10.5 s), `toy_consensus_epr` (2.3 s), `simple_decentralized_lock` (2.6 s).
+  - **DuoAI 10 (7 / 10 proven, 10 / 10 broken refuted):** `lock_server_sync` 18.9 s → 11.7 s (`-38%`), `lock_server_async` 43.5 s → 36.4 s (`-16%`), `decentralized_lock` 24.8 s → 13.2 s (`-47%`), `distributed_lock` 57.5 s → 36.1 s (`-37%`), `two_phase_commit` 22.5 s → 14.2 s (`-37%`), `toy_consensus_forall` 19.5 s → 11.5 s (`-41%`), `ticket_lock` 28.1 s.

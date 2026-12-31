@@ -3,6 +3,7 @@ import {expect, test} from 'bun:test'
 import {
   BASELINE_PROOF_REFLEX_TABLE,
   DEFAULT_PROOF_REFLEX_TABLE,
+  DEFAULT_PROTOCOL_TUNING,
   PROOF_REFLEX_SCHEMA,
   type SplitAtomKind,
   canonicalTableJson,
@@ -12,9 +13,11 @@ import {
   extractLawCandidateFeatures,
   extractProofTrace,
   extractTreeFeatures,
+  getProtocolTuning,
   parseProofReflexTable,
   proofReflexTableHash,
   scoreCandidateFeatures,
+  scoreCubeCandidate,
   scoreLawCandidate,
   scoreSplitAtom,
   sha256Hex,
@@ -43,8 +46,18 @@ test('canonical JSON round-trip and table hash stability (1:1 TS/Rust SHA-256 tw
   expect(proofReflexTableHash(parsed)).toBe(proofReflexTableHash(DEFAULT_PROOF_REFLEX_TABLE))
   // Pinned cross-language SHA-256 also asserted in rust/crates/gdp-wired-discover/src/proof_reflex.rs
   expect(proofReflexTableHash(DEFAULT_PROOF_REFLEX_TABLE)).toBe(
-    'c599ea5e352f19a6f13617c548328512e058334ed528bd546846b926199feb2b',
+    'bde05878c66277801e0390e3d0efdf380e1a1fd8f5e3ab2633497352357c303f',
   )
+  // Baseline SHA-256 must stay immutable across generations for continuous lineage.csv compatibility.
+  expect(proofReflexTableHash(BASELINE_PROOF_REFLEX_TABLE)).toBe(
+    'fc3d1def353226b02f461866b77ce96e8997d5030f9e044ba9cd9c832e953065',
+  )
+  expect(getProtocolTuning(BASELINE_PROOF_REFLEX_TABLE)).toEqual(DEFAULT_PROTOCOL_TUNING)
+  expect(parsed.protocolTuning).toEqual(DEFAULT_PROOF_REFLEX_TABLE.protocolTuning)
+  expect(scoreCubeCandidate(2, 2, true, true, DEFAULT_PROOF_REFLEX_TABLE)).toBeGreaterThan(
+    scoreCubeCandidate(3, 3, false, false, DEFAULT_PROOF_REFLEX_TABLE),
+  )
+  expect(scoreCubeCandidate(2, 2, true, true, BASELINE_PROOF_REFLEX_TABLE)).toBe(0)
   expect(scoreSplitAtom({x: 1}, [['x', 1]], false, false, BASELINE_PROOF_REFLEX_TABLE)).toBe(0)
   expect(() => parseProofReflexTable(JSON.stringify({schema: 'bogus'}))).toThrow()
 })
