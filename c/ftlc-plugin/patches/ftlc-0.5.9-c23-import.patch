@@ -1,0 +1,117 @@
+diff --git a/src/driver/main.cpp b/src/driver/main.cpp
+--- a/src/driver/main.cpp
++++ b/src/driver/main.cpp
+@@ -2565,6 +2565,7 @@
+     bool errors = false;
+     u32 sym_import = 0, sym_type = 0, sym_done = 0, sym_tu_end = 0;
+     u32 unit = 0;
++    bool unit_cxx = true;
+ 
+     static void run(void* self, Ftl::LexResult& lx, usize base) { static_cast<ProviderPass*>(self)->pass(lx, base); }
+ 
+@@ -2615,23 +2616,21 @@
+             usize ue = ub;
+             while (ue < t.size() && !(t[ue].kind == Tok::Ident && t[ue].sym == sym_tu_end)) ++ue;
+             if (ue < t.size()) ++ue;
+-            if (units && unit < units->size() && !(*units)[unit].cxx) {
+-                res.insert(res.end(), t.begin() + ub, t.begin() + ue);
+-                ub = ue;
+-                continue;
+-            }
++            unit_cxx = units && unit < units->size() ? (*units)[unit].cxx : Ftl::lex_options.cxx;
+             dirs = units && unit < units->size() ? &(*units)[unit].include_dirs : &x->dirs;
+             unit_plugins.clear();
+             usize lits = l.plugin_uses.size();
+             Vec<Ftl::Token> head, body;
+             Vec<Pair<usize, String>> named;
+-            for (usize k = ub; k < ue; ++k)
+-                if (call_at(t, k, ue, sym_type)) {
+-                    scope.clear();
+-                    named.push_back({k, provide(path_at(t, k), t[k + 2].loc(), nullptr, true, head)});
+-                }
++            if (unit_cxx) {
++                for (usize k = ub; k < ue; ++k)
++                    if (call_at(t, k, ue, sym_type)) {
++                        scope.clear();
++                        named.push_back({k, provide(path_at(t, k), t[k + 2].loc(), nullptr, true, head)});
++                    }
++            }
+             scope.clear();
+-            emit(t, ub, ue, nullptr, body, &named);
++            emit(t, ub, ue, nullptr, body, unit_cxx ? &named : nullptr);
+             for (usize u = lits; u < l.plugin_uses.size(); ++u)
+                 if (!contains(unit_plugins, l.plugin_uses[u].plugin))
+                     unit_plugins.push_back(l.plugin_uses[u].plugin);
+@@ -2752,19 +2751,20 @@
+             }
+         }
+         bool hdr = main_lines && !main_line(at.line);
+-        String rest = "\n" + (type ? ns : scope) + "\n" + fid;
++        String lang = unit_cxx ? "x" : "c";
++        String rest = "\n" + lang + "\n" + (type ? ns : scope) + "\n" + fid;
+         String hkey = "h" + rest, ukey = std::to_string(unit) + rest, key = hdr ? hkey : ukey;
+         usize first = SIZE_MAX;
+         for (const String* k : {&hkey, &ukey})
+             if (auto it = provided_at.find(*k); it != provided_at.end()) first = min(first, it->second);
+         if (first != SIZE_MAX) {
+-            if (auto o = outs.find("h" + fid); hdr && o != outs.end()) foreign_reads.push_back({o->second.first, at.line});
++            if (auto o = outs.find(lang + "h" + fid); hdr && o != outs.end()) foreign_reads.push_back({o->second.first, at.line});
+             return provided[first].failed ? String() : provided[first].name;
+         }
+         usize me = provided.size();
+         provided.push_back({});
+         provided_at.emplace(key, me);
+-        auto [fo, run] = outs.try_emplace(hdr ? "h" + fid : fid);
++        auto [fo, run] = outs.try_emplace(lang + (hdr ? "h" : "m") + fid);
+         if (run) produce(found, fid, at, pl, !hdr, fo->second);
+         if (hdr) foreign_reads.push_back({fo->second.first, at.line});
+         if (fo->second.failed) {
+@@ -2815,7 +2815,7 @@
+         StringView bytes = cached->second;
+         Out o;
+         o.plugin = pl;
+-        Ftl::Plugin::FileIn in{.path = found, .bytes = bytes, .diags = &o, .plugin = pl};
++        Ftl::Plugin::FileIn in{.path = found, .bytes = bytes, .cxx = unit_cxx, .diags = &o, .plugin = pl};
+         pl->provide(in, o);
+         if (Ftl::lex_options.plugin_trace) {
+             String tr;
+@@ -2874,6 +2874,8 @@
+         Ftl::diag_add_expansion({first, 0}, {first + u32(starts.size()) - 1, ~0u}, "provider", pl->name,
+                                 at);
+         Vec<Ftl::Token>& sub = out.sub;
++        bool saved_cxx = Ftl::lex_options.cxx;
++        Ftl::lex_options.cxx = unit_cxx;
+         for (const Out::Piece& pc : o.pieces) {
+             Ftl::SrcLoc p = pos(pc.at);
+             if (pc.kind == Out::Kind::Code) {
+@@ -2909,6 +2911,7 @@
+                 sub.push_back(s);
+             }
+         }
++        Ftl::lex_options.cxx = saved_cxx;
+         out.type = std::move(o.type);
+     }
+ };
+diff --git a/src/front/lexer.cpp b/src/front/lexer.cpp
+--- a/src/front/lexer.cpp
++++ b/src/front/lexer.cpp
+@@ -977,7 +977,7 @@
+     } else {
+         out.tokens.insert(out.tokens.end(), in.p, in.p + in.size());
+     }
+-    if (out.providers && lex_options.cxx && (interner().find("__import") >= 0 || interner().find("__import_type") >= 0))
++    if (out.providers && (interner().find("__import") >= 0 || (lex_options.cxx && interner().find("__import_type") >= 0)))
+         out.providers(out.providers_arg, out, base), have_marks = false;
+     if (out.preprocessed && out.preprocessed(out.preprocessed_arg, out, base)) return;
+     finish_tokens(out.tokens, out, base, true, have_marks ? &marked : nullptr);
+diff --git a/src/front/parse_decls.cpp b/src/front/parse_decls.cpp
+--- a/src/front/parse_decls.cpp
++++ b/src/front/parse_decls.cpp
+@@ -5777,7 +5777,6 @@
+ bool Parser::import_decl() {
+     if (peek(1).kind != Tok::LParen) return false;
+     SrcLoc at = peek().loc();
+-    if (!cxx()) fatal(at, "'__import' is C++ only");
+     if (class_body_depth_) fatal(at, "'__import' can only appear at namespace scope");
+     if (peek().sym == sym_import_)
+         fatal(at, "'__import' takes one string literal: the file's path");
