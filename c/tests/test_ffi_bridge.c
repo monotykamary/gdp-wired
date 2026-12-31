@@ -1,5 +1,5 @@
 /*
- * test_ffi_bridge.c — End-to-end Zero-Transport-Trust FFI Bridge Test.
+ * test_ffi_bridge.c — End-to-end Zero-Transport-Trust FFI Bridge & CLI Hygiene Test.
  *
  * Tests:
  *   1. Real dlopen (`-fdlopen` under FTLC, or standard `-ldl` under Clang/GCC) calling Rust
@@ -9,10 +9,13 @@
  *      sealing `gdp_proof_t`, and running `gdp_policy_shield_t`!
  *   3. Zero-transport-trust refusal: tampering with a valid certificate returned by FFI MUST be
  *      rejected by `gdp_bridge_verify_document` / `gdp_seal_interchange_proof`!
- *   4. Static CLI fallback mode (when passed `--cli <path>` or compiled with `-DGDP_WIRED_NO_DLOPEN`).
+ *   4. Static CLI fallback mode (`--static-only` or `-DGDP_WIRED_NO_DLOPEN`):
+ *      - Verifies shell-metacharacter rejection in `gdp_bridge_open_cli`
+ *      - Verifies collision-safe POSIX `mkstemp` + `fork`/`execvp` + `unlink` round-trip
+ *      - Verifies Zero-Transport-Trust refusal against a dishonest CLI transport!
  *
  * Usage:
- *   ./test_ffi_bridge <path-to-libgdp_wired_ffi.so>
+ *   ./test_ffi_bridge <path-to-libgdp_wired_ffi.so | --static-only>
  */
 
 #include "gdp_wired.h"
@@ -44,6 +47,69 @@ static bool b_step(const void *p, void *s, const void *in) {
     return true;
 }
 
+static bool test_cli_hygiene(void) {
+    char err[512];
+
+    /* 1. Shell metacharacter injection MUST be rejected defensively */
+    gdp_bridge_t *bad_cli = gdp_bridge_open_cli("/bin/cat; echo pwned", err, sizeof(err));
+    if (bad_cli != NULL) {
+        gdp_bridge_close(bad_cli);
+        fprintf(stderr, "FAIL: expected shell metacharacter rejection in gdp_bridge_open_cli\n");
+        return false;
+    }
+
+    /* 2. Valid POSIX fork/execvp + mkstemp round-trip using /bin/cat */
+    gdp_bridge_t *cat_cli = gdp_bridge_open_cli("/bin/cat", err, sizeof(err));
+    if (!cat_cli) {
+        fprintf(stderr, "FAIL: gdp_bridge_open_cli(/bin/cat) failed: %s\n", err);
+        return false;
+    }
+    if (gdp_bridge_mode(cat_cli) != GDP_BRIDGE_MODE_STATIC_CLI) {
+        gdp_bridge_close(cat_cli);
+        fprintf(stderr, "FAIL: expected GDP_BRIDGE_MODE_STATIC_CLI\n");
+        return false;
+    }
+
+    const char *echo_payload = "{\"ok\":true,\"result\":{\"echo\":\"mkstemp_fork_execvp\"}}";
+    size_t out_len = 0;
+    char *resp = gdp_bridge_raw_call(cat_cli, echo_payload, strlen(echo_payload), &out_len, err, sizeof(err));
+    if (!resp || out_len != strlen(echo_payload) || strcmp(resp, echo_payload) != 0) {
+        fprintf(stderr, "FAIL: CLI fallback /bin/cat round-trip mismatch: resp=%s err=%s\n",
+                resp ? resp : "(null)", err);
+        free(resp);
+        gdp_bridge_close(cat_cli);
+        return false;
+    }
+    free(resp);
+
+    /* 3. Dishonest CLI transport (returns request without certificate) MUST fail closed! */
+    gdp_arena_t arena;
+    gdp_arena_init_heap(&arena, 1024u * 1024u);
+    gdp_rule_builder_t rb;
+    gdp_rb_init(&rb, &arena, "cli_ztt");
+    gdp_rb_add_param(&rb, "cap");
+    gdp_rb_add_state(&rb, "x", gdp_e_const(&arena, 0), gdp_e_var(&arena, "x"));
+    gdp_rb_add_law(&rb, "ok", gdp_c_le(&arena, gdp_e_var(&arena, "x"), gdp_e_var(&arena, "cap")));
+
+    gdp_proof_t bogus_proof;
+    if (gdp_bridge_prove_and_verify_rule(cat_cli, &rb, &bogus_proof, err, sizeof(err))) {
+        fprintf(stderr, "FAIL: dishonest CLI transport unexpectedly sealed a proof!\n");
+        gdp_arena_destroy(&arena);
+        gdp_bridge_close(cat_cli);
+        return false;
+    }
+    if (gdp_proof_is_valid(&bogus_proof)) {
+        fprintf(stderr, "FAIL: rejected CLI proof token unexpectedly valid!\n");
+        gdp_arena_destroy(&arena);
+        gdp_bridge_close(cat_cli);
+        return false;
+    }
+
+    gdp_arena_destroy(&arena);
+    gdp_bridge_close(cat_cli);
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: %s <libgdp_wired_ffi.so | --static-only>\n", argv[0]);
@@ -72,8 +138,15 @@ int main(int argc, char **argv) {
             fprintf(stderr, "FAIL: static verify_document failed: %s\n", err);
             return 1;
         }
-        printf("test_ffi_bridge (static-only): PASS (sha256=%s)\n", proof.sha256);
+        if (!test_cli_hygiene()) {
+            return 1;
+        }
+        printf("test_ffi_bridge (static-only + cli-hygiene): PASS (sha256=%s)\n", proof.sha256);
         return 0;
+    }
+
+    if (!test_cli_hygiene()) {
+        return 1;
     }
 
     const char *lib_path = argv[1];
@@ -175,6 +248,6 @@ int main(int argc, char **argv) {
 
     gdp_arena_destroy(&arena);
     gdp_bridge_close(bridge);
-    printf("test_ffi_bridge (dlopen + zero-transport-trust): ALL PASSED\n");
+    printf("test_ffi_bridge (dlopen + cli-hygiene + zero-transport-trust): ALL PASSED\n");
     return 0;
 }
