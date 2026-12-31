@@ -12,6 +12,7 @@ pub mod chart;
 pub mod conflicts;
 pub mod contracts;
 pub mod effect_mir;
+pub mod emit_c;
 pub mod emit_rs;
 pub mod evolve;
 pub mod fast_domain;
@@ -54,6 +55,7 @@ pub use effect_mir::{
     analyze_mir_effects, analyze_rust_effects, analyze_rust_effects_with_policy,
     effect_mir_assumptions,
 };
+pub use emit_c::{EmitCOptions, EmitCResult, emit_c, emit_c_with_laws};
 pub use emit_rs::{
     EmitRsOptions, EmitRsResult, GDP_WIRED_VERSION, emit_rust, machine_digest, sha256_hex,
 };

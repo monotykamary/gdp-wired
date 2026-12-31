@@ -49,6 +49,10 @@
       "types": "./dist/core/emit.d.ts",
       "default": "./dist/core/emit.js"
     },
+    "./emit-c": {
+      "types": "./dist/core/emit-c.d.ts",
+      "default": "./dist/core/emit-c.js"
+    },
     "./machine": {
       "types": "./dist/core/machine.d.ts",
       "default": "./dist/core/machine.js"
