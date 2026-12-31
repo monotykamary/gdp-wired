@@ -10,6 +10,7 @@ pub mod kernel;
 pub mod obligations;
 pub mod qkernel;
 pub mod rup;
+pub mod sos_leaf;
 pub mod word_division;
 
 pub use gdp_wired_ir::*;
@@ -63,6 +64,12 @@ pub use qkernel::{
     LF, QObligations, QRow, check_q_machine, check_q_tree, check_q_tree_at, q_dec, q_dif, q_facts,
     q_leaf_rows, q_lin, q_linear, q_obligations, q_occurs_c, q_occurs_e, q_subst_c, q_subst_e,
     q_true, q_truth, rat_norm, try_q_facts, try_q_leaf_rows, try_q_linear, try_q_truth,
+};
+pub use sos_leaf::{
+    AffineForm, QuadImpliesCert, QuadPoly, SosCert, SosLeafData, SosTerm, SosTree, canon_poly,
+    check_quad_implies, check_sos, check_sos_goal, check_sos_refute, check_sos_tree_at,
+    combine_hyps, eval_affine, eval_quad, expand_sos_terms, mul_affine, quad_add, quad_scale,
+    square_affine,
 };
 pub use word_division::{
     WordDivisionPart, WordDivisionSpec, has_word_division, has_word_division_c,

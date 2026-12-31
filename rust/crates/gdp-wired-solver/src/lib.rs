@@ -16,6 +16,7 @@ pub mod qprove;
 pub mod reader;
 pub mod simplex;
 pub mod solver;
+pub mod sos_prove;
 pub mod word_division_cuts;
 
 pub use bv::*;
@@ -79,6 +80,10 @@ pub use solver::{
     refute_fast, refute_fast_big, refute_fast_big_with_opts, refute_fast_with_opts,
     replay_refutation, replay_refutation_big, replay_witness, replay_witness_big,
     replay_witness_rat, solve, solve_big, solve_big_with_max_rows, solve_with_max_rows, subst_lin,
+};
+pub use sos_prove::{
+    QuadExpr, QuadImpliesProveResult, SosGoalProveResult, SosProveResult, prove_quad_implies,
+    prove_sos, prove_sos_goal, prove_sos_refute,
 };
 pub use word_division_cuts::word_division_cuts;
 
