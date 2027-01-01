@@ -3,6 +3,15 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.77.1
+
+### Changed
+
+- **Version-agnostic FTLC compiler plugin build & FTLC `0.6.1` support (`c/ftlc-plugin/build.sh`, `c/ftlc-plugin/patch_ftlc.py`, `docs/C_FTLC.md`):**
+  - Replaced line-number-fragile `git apply` invocations with semantic, feature-probing patching (`c/ftlc-plugin/patch_ftlc.py`) that detects when upstream FTLC already supports compound loaders or C23 `__import`, applies line-offset-independent anchors atomically, and degrades gracefully to stock FTLC mode if upstream internals change (pass `--require-patches` to fail closed, or `--no-patch` for stock FTLC).
+  - Updated `c/ftlc-plugin/build.sh` to validate `ftlc --version` via semver (`>= 0.5.9`), fetch the official FTLC release source tarball matching the installed host `ftlc` version (with `--ftlc-ref` override), dynamically discover upstream stock plugins for `ftlc_plugins.inc`, optionally support upstream `--rtmemo` training, and silence mixed C++/C TU warnings observed on FTLC `0.6.1`.
+  - Synced `GDP_SDK_VERSION` in `c/include/gdp_wired.h` via `scripts/version.ts`.
+
 ## 0.77.0
 
 ### Added

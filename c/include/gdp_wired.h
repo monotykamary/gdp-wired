@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define GDP_SDK_VERSION "0.76.0"
+#define GDP_SDK_VERSION "0.77.1"
 #define GDP_INTERCHANGE_FORMAT "gdp-wired-interchange"
 #define GDP_SAFE_MAX ((int64_t)9007199254740991LL)
 #define GDP_SAFE_MIN (-GDP_SAFE_MAX)

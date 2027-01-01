@@ -12,7 +12,7 @@ Every C23 source file compiles cleanly with `-Wall -Wextra -Werror` across **FTL
 |---|---|---|
 | **1. Pure ISO C23 Kernel & CLI** | [`c/include/gdp_wired.h`](../c/include/gdp_wired.h), [`c/src/gdp_wired_kernel.c`](../c/src/gdp_wired_kernel.c), [`c/src/gdp_wired_check.c`](../c/src/gdp_wired_check.c), [`c/tests/test_kernel.c`](../c/tests/test_kernel.c) | Zero-dep, thread-safe, arena-bounded trusted checker (linear/cutting-plane, split-tree, v1.2 `DagCert`, rational `QGoal`, BigInt `SosLeaf`, 2-WL `RUP/DRAT`, canonical `same_json` guard), sealed `gdp_proof_t`, `gdp_policy_shield_t`, `_Generic` gates, `gdp_rule_builder_t`, and standalone static `gdp-wired-check`. |
 | **2. C23 Emitter & FFI Bridge** | [`core/emit-c.ts`](../core/emit-c.ts), [`core/emit-c.test.ts`](../core/emit-c.test.ts), [`rust/crates/gdp-wired-workflows/src/emit_c.rs`](../rust/crates/gdp-wired-workflows/src/emit_c.rs), [`c/src/gdp_wired_ffi_bridge.c`](../c/src/gdp_wired_ffi_bridge.c), [`c/tests/test_ffi_bridge.c`](../c/tests/test_ffi_bridge.c) | Allocation-free, UB-free ISO C23 codegen for proven `Machine` rules (TS + Rust 1:1 twins with SHA-256 provenance) + optional `-fdlopen` / pure-static CLI fallback FFI bridge that **always re-verifies** solver output in `gdp_wired_kernel.c`. |
-| **3. FTLC Native Compiler Plugin** | [`c/ftlc-plugin/gdp_plugin.cpp`](../c/ftlc-plugin/gdp_plugin.cpp), [`c/ftlc-plugin/build.sh`](../c/ftlc-plugin/build.sh), [`c/ftlc-plugin/test.sh`](../c/ftlc-plugin/test.sh), [`c/ftlc-plugin/patches/ftlc-0.5.9-compound-loader.patch`](../c/ftlc-plugin/patches/ftlc-0.5.9-compound-loader.patch), [`c/ftlc-plugin/patches/ftlc-0.5.9-c23-import.patch`](../c/ftlc-plugin/patches/ftlc-0.5.9-c23-import.patch) | In-compiler kernel verification (`__load`), **direct compile-time proving** of raw `.gdpspec` / `.gdpspec26` / proof-less `.gdp` specs with content-addressed disk caching (zero cache trust), **refutation counterexamples + weakest guard repair hints**, **multi-rule `.gdpconflicts` / `.gdpcompose` Owicki–Gries gating**, **native strict C23 `__import`**, C++26 P2900 contract generation, and real whole-program `[[gdp::verified]]` / `[[gdp::shield]]` enforcement emitting `<out>.out/gdp_trust_report.json`. |
+| **3. FTLC Native Compiler Plugin** | [`c/ftlc-plugin/gdp_plugin.cpp`](../c/ftlc-plugin/gdp_plugin.cpp), [`c/ftlc-plugin/build.sh`](../c/ftlc-plugin/build.sh), [`c/ftlc-plugin/patch_ftlc.py`](../c/ftlc-plugin/patch_ftlc.py), [`c/ftlc-plugin/test.sh`](../c/ftlc-plugin/test.sh), [`c/ftlc-plugin/patches/`](../c/ftlc-plugin/patches/) | In-compiler kernel verification (`__load`), **direct compile-time proving** of raw `.gdpspec` / `.gdpspec26` / proof-less `.gdp` specs with content-addressed disk caching (zero cache trust), **refutation counterexamples + weakest guard repair hints**, **multi-rule `.gdpconflicts` / `.gdpcompose` Owicki–Gries gating**, **native strict C23 `__import`**, C++26 P2900 contract generation, and real whole-program `[[gdp::verified]]` / `[[gdp::shield]]` enforcement emitting `<out>.out/gdp_trust_report.json`. |
 | **4. `--facts` Auditor & Fast C Replay** | [`core/ftlc-facts.ts`](../core/ftlc-facts.ts), [`core/ftlc-facts.test.ts`](../core/ftlc-facts.test.ts), [`rust/crates/gdp-wired-workflows/src/effect_ftlc.rs`](../rust/crates/gdp-wired-workflows/src/effect_ftlc.rs), [`core/extract-c.ts`](../core/extract-c.ts), [`core/c/safety.ts`](../core/c/safety.ts) | Whole-program transitive C/C++ effect inference (`Alloc`, `Syscall`, `MayThrow`, `UnknownCall`) with shortest call-chain witnesses and policy budgets (`no-alloc`, `no-syscall`, `no-throw`, `pure`), plus opt-in fast FTLC `checkC` replay while strictly keeping Clang ASan fail-closed for `safety: true`. |
 
 ---
@@ -160,10 +160,13 @@ ftlc -O3 -DGDP_WIRED_NO_DLOPEN -Wall -Wextra -Werror -Ic/include \
 # 1. Build libgdp_wired_ffi.so (only needed for direct compile-time proving of raw .gdpspec/.gdpconflicts)
 cargo build --release -p gdp-wired-ffi --manifest-path rust/Cargo.toml
 
-# 2. Clone upstream rysana-os/ftlc outside the repo and build ftlc-plugins
-#    (applies compound-loader + C23 __import patches and enables -fdlopen on Linux by default;
-#     pass --no-patch for unmodified FTLC 0.5.9, or --static for a pure-static CLI-only compiler)
-sh c/ftlc-plugin/build.sh --ftlc-src /tmp/ftlc-src --out /tmp/ftlc-plugins
+# 2. Fetch upstream rysana-os/ftlc matching the installed host `ftlc` version (0.5.9+, tested on 0.6.1)
+#    and build ftlc-plugins outside the repo:
+#    - Uses version-agnostic semantic feature probing (`patch_ftlc.py`) for compound-loader + C23 __import
+#      with graceful fallback to stock FTLC if upstream internals change (pass --require-patches to fail
+#      closed, --no-patch for unmodified stock FTLC, --ftlc-ref <tag> to pick a specific release,
+#      --static for a pure-static CLI-only compiler, or --rtmemo to enable runtime memo training)
+sh c/ftlc-plugin/build.sh --out /tmp/ftlc-plugins
 
 # 3. Run all 19 positive & negative compile/runtime tests (C23, C++23, C++26, direct proving,
 #    disk cache & Zero-Cache-Trust, refutation + guard repair, multi-rule conflicts, CLI fallback,
@@ -277,18 +280,18 @@ const safe = extractC('src/meter.c', {entry: 'meter', safety: true})
 
 ---
 
-## Stock FTLC 0.5.9 vs Surgical Patches Matrix
+## Stock FTLC (`0.5.9+` / `0.6.1`) vs Version-Agnostic Semantic Patches Matrix
 
-`c/ftlc-plugin/build.sh` applies two tiny, optional surgical patches to `/tmp/ftlc-src` (skip both with `--no-patch`):
+`c/ftlc-plugin/build.sh` runs [`c/ftlc-plugin/patch_ftlc.py`](../c/ftlc-plugin/patch_ftlc.py) to probe whether upstream FTLC already supports each capability and applies line-number-independent semantic anchors when needed (skip both with `--no-patch`, or fail closed on drift with `--require-patches`). Reference unified diffs remain in `c/ftlc-plugin/patches/`.
 
-| Capability | Stock FTLC 0.5.9 (`--no-patch`) | Patched FTLC 0.5.9 (default `build.sh`) |
+| Capability | Stock FTLC (`--no-patch`) | Patched FTLC (default `build.sh`) |
 |---|---|---|
 | `__load("*.gdpcert")` / `__load("*.gdpspec")` / `__load("*.gdpconflicts")` (C23 & C++23/26) | Works | Works |
-| `__load("*.gdp.json")` compound suffix coexisting with `json.cpp` | Routes to `json.cpp` (`rfind('.')`) | **Works** (`ftlc-0.5.9-compound-loader.patch`, 15 lines) |
+| `__load("*.gdp.json")` compound suffix coexisting with `json.cpp` | Routes to `json.cpp` (`rfind('.')`) | **Works** (`patch_ftlc.py` `compound-loader`) |
 | `__import("*.gdp" / "*.gdpspec" / "*.gdp26" / "*.gdpspec26" / "*.gdpconflicts")` in **C++23 / C++26** | Works | Works |
-| `__import("*.gdp" / "*.gdpspec" / "*.gdpconflicts")` in **strict ISO C23 (`-std=c23`)** | Blocked (`'__import' is C++ only`) | **Works** (`ftlc-0.5.9-c23-import.patch`, ~25 lines across `main.cpp`, `lexer.cpp`, `parse_decls.cpp`, setting `FileIn.cxx = unit_cxx`) |
+| `__import("*.gdp" / "*.gdpspec" / "*.gdpconflicts")` in **strict ISO C23 (`-std=c23`)** | Blocked (`'__import' is C++ only`) | **Works** (`patch_ftlc.py` `c23-import`, setting `FileIn.cxx = unit_cxx`) |
 | `gdp_trust_report.json` artifact provenance in strict C23 (`__import`) | — | **Works** (`artifacts` emitted) |
-| Whole-program `[[gdp::verified]]` / `[[gdp::shield]]` attribute enforcement (`check_program`) | Works in C++23/26 TUs | Works in C++23/26 TUs (FTLC 0.5.9's lexer only populates `lx.plugin_attrs` for C++ TUs) |
+| Whole-program `[[gdp::verified]]` / `[[gdp::shield]]` attribute enforcement (`check_program`) | Works in C++23/26 TUs | Works in C++23/26 TUs (FTLC's lexer currently populates `lx.plugin_attrs` for C++ TUs) |
 | Direct proving via `GDP_PROVER_LIB` (`dlopen`) vs `GDP_PROVER_CLI` | Both work (default build uses `-fdlopen`; `--static` uses `GDP_PROVER_CLI`) | Both work (default build uses `-fdlopen`; `--static` uses `GDP_PROVER_CLI`) |
 
 ---
