@@ -47,3 +47,8 @@ modules = ["Cert", "Kernel", "Cyclic", "Progress", "StepLaw", "Steps", "Sets", "
 inputs = "{m}.lean"
 outputs = "{m}.olean"
 salt = "leanprover/lean4:v4.37.1\n"
+
+# Persistent per-box Cargo target cache for fast incremental Rust builds across warm-pool runs (supercomputer >= 1.2.0)
+[[cache]]
+name = "cargo"
+env = "CARGO_TARGET_DIR"

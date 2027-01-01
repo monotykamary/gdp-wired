@@ -13,6 +13,7 @@ import {spawnSync} from 'node:child_process'
 import {readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {assertTestRoster, coreKernelTests, longSuiteTests} from './test-roster.ts'
+import {changedFiles, selectAffectedUnits} from './test-affected.ts'
 
 type UnitConfig = {rootCwd?: boolean, isolated?: boolean, env?: Record<string, string | undefined>, timeoutMs?: number}
 type Unit = {name: string, dir: string, args: string[], test: boolean, file?: string} & UnitConfig
@@ -232,11 +233,19 @@ function shards(n: number): Unit[][] {
 const estimate = (us: Unit[]) => us.reduce((t, u) => t + (seconds[u.name] ?? 0), 0)
 const argv = process.argv.slice(2)
 const flag = (f: string) => { const i = argv.indexOf(f); return i < 0 ? undefined : argv[i + 1] }
-const shard = flag('--shard'), set = flag('--set')
+const shard = flag('--shard'), set = flag('--set'), base = flag('--base')
+const changedMode = argv.includes('--changed') || base !== undefined
 if (set !== undefined && set !== 'native' && set !== 'portable') throw new Error(`--set native or portable: ${JSON.stringify(set)}`)
 // (the set before the shards: each set is balanced over its own shards; `units` stays in the suite's order)
 if (set !== undefined) units.splice(0, units.length, ...units.filter(u => native.has(u.name) === (set === 'native')))
 let mine = units
+if (changedMode) {
+  const files = changedFiles(root, base)
+  const {affected, reason} = selectAffectedUnits(root, mine, files)
+  console.error(`[test-shards --changed] ${reason} (~${Math.round(estimate(affected))} s vs ~${Math.round(estimate(mine))} s full)`)
+  mine = affected
+  if (mine.length === 0 && !argv.includes('--list')) process.exit(0)
+}
 if (shard !== undefined) {
   const m = /^(\d+)\/(\d+)$/.exec(shard)
   const [i, n] = m ? [Number(m[1]), Number(m[2])] : [0, 0]
