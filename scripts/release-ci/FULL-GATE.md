@@ -5,21 +5,23 @@ run once at the exact commit being published, each answering 0 or failing exactl
 Coverage is derived from the committed suite, never a hard-coded count: adding a job adds a release obligation.
 
 `publish.yml`'s `full-gate` job runs it, in the same workflow run as the publish. The job is only a client, on
-GitHub's runner; the suite runs as one supercomputer batch on instabox boxes of gdp-wired's snapshot
+GitHub's runner; the suite runs as one supercomputer batch on GCP Compute Engine VMs of gdp-wired's image
 (`supercomputer.toml`):
 
 1. `full-suite.ts source` refuses a checkout that is not the run's commit, has a submodule off its gitlink, or has
    any change or untracked file; `identity` then writes `VALIDATION-SOURCE.json` (that commit) at the root, which the
    tree carries in place of `.git` (supercomputer ships no Git administration files).
-2. supercomputer 1.0 (`v1.0.5` of github.com/monotykamary/supercomputer, `./install.sh`) and instabox's CLI.
+2. supercomputer 1.1 (`v1.1.0` of github.com/monotykamary/supercomputer, `./install.sh`) with keyless GCP OIDC auth
+   (Workload Identity Federation).
 3. `full-suite.ts jobs` writes the batch's jobs file: each suite job with its resources, image and env, its command
    run through `full-suite.ts box NAME`, which on the box installs the pinned dependencies
    (`bun install --frozen-lockfile`, as the release gate always has), runs the job's own command in its cwd under its
    own timeout, records the selected `lean`'s complete output, and writes `.gate/RESULT.json` (exit code, job
    definition hash, batch, failure signature) beside the job's outputs. `full-suite.ts tree` gives the hash
    supercomputer packs this checkout as.
-4. `supercomputer run --strict-once` (one attempt, a lost job is not tried again), with the repository secret
-   `INSTABOX_API_KEY` in that step's environment only. supercomputer packs the checkout, places the jobs on up to 14
+4. `supercomputer run --provider gcp --strict-once` (one attempt, a lost job is not tried again), authenticated via
+   keyless GCP Workload Identity Federation (`google-github-actions/auth@v2`). supercomputer packs the checkout, places
+   the jobs on up to 14 GCP VMs, and fetches each job's log and `$SUPERCOMPUTER_OUTPUT_DIR`.
    boxes, waits up to an hour for capacity before starting a box, fetches every job's log and outputs and their sha256, and writes `batch.json` (the jobs and the log of
    requests its batch rule accepted) and `summary.tsv`.
 5. Every box of this run is deleted, whatever happened (an `always()` step, also after a cancel).

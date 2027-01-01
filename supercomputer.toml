@@ -1,40 +1,43 @@
-# gdp-wired on the supercomputer (github.com/monotykamary/supercomputer): what a job here needs on an instabox box.
+# gdp-wired on the supercomputer (github.com/monotykamary/supercomputer): what a job here needs on GCP Compute Engine.
 # supercomputer/ holds the image's setup script and the job lists (suite.json is also the CI shards' roster).
 name = "gdp-wired"
+provider = "gcp"
 
 [run]
 pre = "export GDP_CYCLIC_LOG=1; "
 
-[instabox]
-# (instabox's ci template: Ubuntu 24.04 with GitHub's runner image, as the native CI shards run on; setup.sh adds what
-# the boat image had: bun, Lean, Node 24.22.1, clang 19, JDK 21 and Temurin 17, kotlinc, Swift, Rust, solc, anvil)
-template = "ci"
+[gcp]
+# GCP project is resolved dynamically from env (SUPERCOMPUTER_GCP_PROJECT / GCP_PROJECT) or gcloud config; never hardcoded.
+zone = "us-central1-a"
+machine_family = "n2"
+spot = false
+iap = "auto"
+auto_stop = "15m"
+disk_size_gb = 60
 setup = "supercomputer/setup.sh"
-snapshot = "sc-gdp-wired-c83ffd1d29c5"
+image = "sc-gdp-wired-c8a7b38782c2"
 size = "large"
-# (the image's toolchains first: pinned Node 24.22.1, Temurin 17 before the system's JDK, solc and anvil, swift)
-path = ["/opt/node/bin", "~/.bun/bin", "~/.elan/bin", "/usr/lib/jvm/temurin-17/bin", "/opt/sol", "/opt/foundry", "/opt/swift/usr/bin"]
-env = { JAVA_HOME = "/usr/lib/jvm/temurin-17" }
+# (the image's toolchains first: pinned Node 24.22.1, Bun 1.5.0, Lean 4.37.1, Go 1.27.1, FTLC, Temurin 17, solc/anvil, swift)
+path = ["/opt/node/bin", "/opt/bun/bin", "/opt/elan/bin", "/opt/go/bin", "/opt/ftlc/bin", "/usr/lib/jvm/temurin-17/bin", "/opt/sol", "/opt/foundry", "/opt/swift/usr/bin"]
+env = { JAVA_HOME = "/usr/lib/jvm/temurin-17", ELAN_HOME = "/opt/elan", BUN_INSTALL = "/opt/bun", RUSTUP_HOME = "/opt/rustup", CARGO_HOME = "/opt/cargo" }
 ignore = [".pi/**", ".native-cache/**", "vendor/handwired/lab/recovery-*/**", "**/*.olean", "**/*.ilean", "lean-kernel/**/*.c", "**/.lake/**", "**/node_modules/**", "**/runs/**", "runs/**",
           "private/**", "rust/target/**", "rust/.target-*/**", "vendor/handwired/lab/ui-exploration/**", "vendor/handwired/lab/knuth-plass/**", "vendor/handwired/assets/**", "vendor/handwired/tests/**",
           "vendor/gdp-ts/examples/**", "**/__pycache__/**"]
 
 # "image": "runner" (GitHub's ubuntu-24.04 runner's toolchains): clang 18 and Temurin 17 first
-[instabox.images.runner]
+[gcp.images.runner]
 path = ["/usr/lib/llvm-18/bin", "/usr/lib/jvm/temurin-17/bin"]
 env = { JAVA_HOME = "/usr/lib/jvm/temurin-17" }
 
 # "image": "chc": the CHC-COMP'26 LIA-Lin benchmarks at /chc and /bench, z3, cvc5, Golem and Eldarica, and the research
 # jobs' inputs (`supercomputer image build chc`; the data is the main checkout's runs/, restored from the runs archive)
-[instabox.images.chc]
+[gcp.images.chc]
 setup = "supercomputer/chc.sh"
-snapshot = "sc-gdp-wired-chc-0ae36e4aac50"
 data = { "/goals" = "runs/modal/dag/goals", "/goals223" = "runs/step/goals223", "/data/spacer-models.jsonl" = "runs/modal/chc2/spacer-models-sat/models.jsonl" }
 
 # "image": "term": TermComp's integer transition systems at /its and /bench, LoAT and KoAT2 (`supercomputer image build term`)
-[instabox.images.term]
+[gcp.images.term]
 setup = "supercomputer/term.sh"
-snapshot = "sc-gdp-wired-term-4c882c608d2f"
 
 # The Lean twin's library, compiled once per version of its sources (the key hashes the toolchain and every source)
 [[cache]]
