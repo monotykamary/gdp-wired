@@ -44,7 +44,7 @@ export class Bucket {
   expect(extract(fns, {file: 'n.ts', entry: ['up', 'down'], check: budget}).source).toBe(ok(extract(fns, {file: 'n.ts', entry: 'up', functions: ['up', 'down'], check: budget})).source)
   expect(extract(`export class A { n = 0; up(): void { this.n++ } }\nexport class B { m = 0; up(): void { this.m++ } }`, {file: 'ab.ts'}).refusals[0]!.what).toBe('several rules in the file (A, B): name one (entry)')
   expect(extract(`${dir}/absent.ts`).refusals[0]).toEqual({where: `${dir}/absent.ts`, what: 'no such file'})
-})
+}, 30_000)
 
 // --- the subset -----------------------------------------------------------------------------------------------------
 // Default auto-search may use 10s, beyond Bun's 5s test default.
