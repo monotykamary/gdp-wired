@@ -28,8 +28,10 @@ pub enum CmpOp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValKind {
     Nat,
+    Int,
     Bool,
     Opt,
+    Variant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +71,7 @@ pub enum Expr {
         span: Span,
     },
     UnaryNot(Box<Expr>, Span),
+    UnaryNeg(Box<Expr>, Span),
     BinArith {
         op: ArithOp,
         lhs: Box<Expr>,
@@ -111,6 +114,16 @@ pub enum Expr {
     OptIsNone(Box<Expr>, Span),
     OptUnwrapOr(Box<Expr>, Box<Expr>, Span),
     OptValue(Box<Expr>, Span),
+    IntAbs(Box<Expr>, Span),
+    IntClamped(Box<Expr>, Span),
+    IntIsNegative(Box<Expr>, Span),
+    VariantCtor {
+        path: Path,
+        payload: Box<Expr>,
+        span: Span,
+    },
+    VariantTag(Box<Expr>, Span),
+    VariantPayload(Box<Expr>, Span),
 }
 
 impl Expr {
@@ -123,6 +136,7 @@ impl Expr {
             | Self::Index { span: s, .. }
             | Self::InState { span: s, .. }
             | Self::UnaryNot(_, s)
+            | Self::UnaryNeg(_, s)
             | Self::BinArith { span: s, .. }
             | Self::DivMod { span: s, .. }
             | Self::MinMax { span: s, .. }
@@ -135,7 +149,13 @@ impl Expr {
             | Self::OptIsSome(_, s)
             | Self::OptIsNone(_, s)
             | Self::OptUnwrapOr(_, _, s)
-            | Self::OptValue(_, s) => *s,
+            | Self::OptValue(_, s)
+            | Self::IntAbs(_, s)
+            | Self::IntClamped(_, s)
+            | Self::IntIsNegative(_, s)
+            | Self::VariantCtor { span: s, .. }
+            | Self::VariantTag(_, s)
+            | Self::VariantPayload(_, s) => *s,
             Self::Ident(i)
             | Self::Flag(i)
             | Self::Before(i)
@@ -357,7 +377,7 @@ fn parse_positive_const_divisor(input: ParseStream<'_>) -> Result<u64> {
     Ok(k)
 }
 
-/// Precedence 8: unary `!`
+/// Precedence 8: unary `!`, unary `-` (for signed `Int`/`Decimal` expressions)
 fn parse_unary(input: ParseStream<'_>) -> Result<Expr> {
     if input.peek(Token![!]) {
         let bang: Token![!] = input.parse()?;
@@ -366,10 +386,8 @@ fn parse_unary(input: ParseStream<'_>) -> Result<Expr> {
     }
     if input.peek(Token![-]) {
         let minus: Token![-] = input.parse()?;
-        return Err(Error::new(
-            minus.span(),
-            "`gdp-wired` arithmetic is over natural numbers (`Nat >= 0`); negative unary `-` is not supported",
-        ));
+        let inner = parse_unary(input)?;
+        return Ok(Expr::UnaryNeg(Box::new(inner), minus.span()));
     }
     parse_postfix(input)
 }
@@ -485,6 +503,51 @@ fn parse_postfix(input: ParseStream<'_>) -> Result<Expr> {
                         }
                         expr = Expr::OptValue(Box::new(expr), member.span());
                     }
+                    "abs" => {
+                        if !args_buf.is_empty() {
+                            return Err(Error::new(
+                                args_buf.span(),
+                                "`.abs()` takes no arguments",
+                            ));
+                        }
+                        expr = Expr::IntAbs(Box::new(expr), member.span());
+                    }
+                    "clamped" => {
+                        if !args_buf.is_empty() {
+                            return Err(Error::new(
+                                args_buf.span(),
+                                "`.clamped()` takes no arguments",
+                            ));
+                        }
+                        expr = Expr::IntClamped(Box::new(expr), member.span());
+                    }
+                    "is_negative" => {
+                        if !args_buf.is_empty() {
+                            return Err(Error::new(
+                                args_buf.span(),
+                                "`.is_negative()` takes no arguments",
+                            ));
+                        }
+                        expr = Expr::IntIsNegative(Box::new(expr), member.span());
+                    }
+                    "tag" => {
+                        if !args_buf.is_empty() {
+                            return Err(Error::new(
+                                args_buf.span(),
+                                "`.tag()` takes no arguments",
+                            ));
+                        }
+                        expr = Expr::VariantTag(Box::new(expr), member.span());
+                    }
+                    "payload" => {
+                        if !args_buf.is_empty() {
+                            return Err(Error::new(
+                                args_buf.span(),
+                                "`.payload()` takes no arguments",
+                            ));
+                        }
+                        expr = Expr::VariantPayload(Box::new(expr), member.span());
+                    }
                     "in_state" => {
                         let is_after = match &expr {
                             Expr::Ident(base) if base == "after" || base == "next" => true,
@@ -513,7 +576,7 @@ fn parse_postfix(input: ParseStream<'_>) -> Result<Expr> {
                         return Err(Error::new(
                             member.span(),
                             format!(
-                                "unsupported method `.{other}(...)`; supported methods are `div_by`, `mod_by`, `min`, `max`, `is_some`, `is_none`, `unwrap_or`, `unwrap_or_default`, `value`"
+                                "unsupported method `.{other}(...)`; supported methods are `div_by`, `mod_by`, `min`, `max`, `is_some`, `is_none`, `unwrap_or`, `unwrap_or_default`, `value`, `abs`, `clamped`, `is_negative`, `tag`, `payload`"
                             ),
                         ));
                     }
@@ -719,6 +782,25 @@ fn parse_primary(input: ParseStream<'_>) -> Result<Expr> {
             }
         }
 
+        // Tagged variant constructor: `Action::Deposit(amt)`
+        if input.peek(syn::token::Paren) {
+            let args_buf;
+            let _paren = parenthesized!(args_buf in input);
+            let args = parse_expr_args(&args_buf)?;
+            if args.len() != 1 {
+                return Err(Error::new(
+                    path.span(),
+                    "tagged variant constructor requires exactly 1 `Nat` payload argument",
+                ));
+            }
+            let span = path.span();
+            return Ok(Expr::VariantCtor {
+                path,
+                payload: Box::new(args.into_iter().next().unwrap()),
+                span,
+            });
+        }
+
         return Ok(Expr::EnumVariant(path));
     }
 
@@ -833,9 +915,13 @@ impl Scope {
 
     pub fn field_val_kind(ty: &FieldType) -> ValKind {
         match ty {
-            FieldType::Nat | FieldType::UpTo(_) | FieldType::Choice(_) => ValKind::Nat,
+            FieldType::Nat | FieldType::UpTo(_) | FieldType::FixedWord(_) | FieldType::Choice(_) => {
+                ValKind::Nat
+            }
+            FieldType::Int | FieldType::Decimal(_) => ValKind::Int,
             FieldType::Bool => ValKind::Bool,
             FieldType::OptionNat => ValKind::Opt,
+            FieldType::Variant(_) => ValKind::Variant,
         }
     }
 }
@@ -900,6 +986,53 @@ impl ResolvedRef {
             }
             Self::Output(n, FieldType::OptionNat) => {
                 Some((format!("out.{n}$some"), format!("out.{n}")))
+            }
+            _ => None,
+        }
+    }
+
+    fn ir_int_names(&self) -> Option<(String, String)> {
+        match self {
+            Self::Param(n, FieldType::Int | FieldType::Decimal(_))
+            | Self::Input(n, FieldType::Int | FieldType::Decimal(_)) => {
+                Some((n.clone(), format!("{n}$neg")))
+            }
+            Self::State {
+                name,
+                ty: FieldType::Int | FieldType::Decimal(_),
+                after,
+            } => {
+                if *after {
+                    Some((format!("{name}'"), format!("{name}$neg'")))
+                } else {
+                    Some((name.clone(), format!("{name}$neg")))
+                }
+            }
+            Self::Output(n, FieldType::Int | FieldType::Decimal(_)) => {
+                Some((format!("out.{n}"), format!("out.{n}$neg")))
+            }
+            _ => None,
+        }
+    }
+
+    fn ir_variant_names(&self) -> Option<(String, String)> {
+        match self {
+            Self::Param(n, FieldType::Variant(_)) | Self::Input(n, FieldType::Variant(_)) => {
+                Some((format!("{n}$tag"), format!("{n}$val")))
+            }
+            Self::State {
+                name,
+                ty: FieldType::Variant(_),
+                after,
+            } => {
+                if *after {
+                    Some((format!("{name}$tag'"), format!("{name}$val'")))
+                } else {
+                    Some((format!("{name}$tag"), format!("{name}$val")))
+                }
+            }
+            Self::Output(n, FieldType::Variant(_)) => {
+                Some((format!("out.{n}$tag"), format!("out.{n}$val")))
             }
             _ => None,
         }
@@ -1339,33 +1472,56 @@ fn validate_rec(
             }
             Ok(ValKind::Bool)
         }
+        Expr::UnaryNeg(inner, _) => {
+            let k = validate_rec(inner, scope, ctx, bound, divisors)?;
+            if !matches!(k, ValKind::Int | ValKind::Nat) {
+                return Err(Error::new(
+                    inner.span(),
+                    "unary `-` requires an `Int`, `Decimal`, or `Nat` expression",
+                ));
+            }
+            Ok(ValKind::Int)
+        }
         Expr::BinArith { lhs, rhs, .. } | Expr::MinMax { lhs, rhs, .. } => {
             let lk = validate_rec(lhs, scope, ctx, bound, divisors)?;
             let rk = validate_rec(rhs, scope, ctx, bound, divisors)?;
-            if lk == ValKind::Opt {
+            if lk == ValKind::Opt || lk == ValKind::Variant {
                 return Err(Error::new(
                     lhs.span(),
-                    "`Option<Nat>` cannot be used directly in arithmetic; use `.unwrap_or(default)` or `.value()`",
+                    "`Option`/`Variant` cannot be used directly in arithmetic",
                 ));
             }
-            if rk == ValKind::Opt {
+            if rk == ValKind::Opt || rk == ValKind::Variant {
                 return Err(Error::new(
                     rhs.span(),
-                    "`Option<Nat>` cannot be used directly in arithmetic; use `.unwrap_or(default)` or `.value()`",
+                    "`Option`/`Variant` cannot be used directly in arithmetic",
                 ));
             }
-            Ok(ValKind::Nat)
+            if lk == ValKind::Int || rk == ValKind::Int {
+                Ok(ValKind::Int)
+            } else {
+                Ok(ValKind::Nat)
+            }
         }
-        Expr::DivMod { lhs, divisor, .. } => {
+        Expr::DivMod {
+            is_mod,
+            lhs,
+            divisor,
+            ..
+        } => {
             let lk = validate_rec(lhs, scope, ctx, bound, divisors)?;
-            if lk == ValKind::Opt {
+            if lk == ValKind::Opt || lk == ValKind::Variant {
                 return Err(Error::new(
                     lhs.span(),
-                    "`Option<Nat>` cannot be used with `div_by`/`mod_by`; use `.unwrap_or(default)` or `.value()`",
+                    "`Option`/`Variant` cannot be used with `div_by`/`mod_by`",
                 ));
             }
             divisors.insert(*divisor);
-            Ok(ValKind::Nat)
+            if lk == ValKind::Int && !*is_mod {
+                Ok(ValKind::Int)
+            } else {
+                Ok(ValKind::Nat)
+            }
         }
         Expr::Cmp { op, lhs, rhs, span } => {
             let lk = validate_rec(lhs, scope, ctx, bound, divisors)?;
@@ -1378,12 +1534,22 @@ fn validate_rec(
                             "cannot compare `Option<Nat>` with a non-Option value (compare against `None` or `Some(...)`)",
                         ));
                     }
-                }
-                CmpOp::Lt | CmpOp::Le | CmpOp::Gt | CmpOp::Ge => {
-                    if lk == ValKind::Opt || rk == ValKind::Opt {
+                    if (lk == ValKind::Variant) != (rk == ValKind::Variant) {
                         return Err(Error::new(
                             *span,
-                            "ordering comparison (`<`, `<=`, `>`, `>=`) is not supported on `Option<Nat>`",
+                            "cannot compare `Variant` directly with a non-Variant value (use `.tag()` / `.payload()`)",
+                        ));
+                    }
+                }
+                CmpOp::Lt | CmpOp::Le | CmpOp::Gt | CmpOp::Ge => {
+                    if lk == ValKind::Opt
+                        || rk == ValKind::Opt
+                        || lk == ValKind::Variant
+                        || rk == ValKind::Variant
+                    {
+                        return Err(Error::new(
+                            *span,
+                            "ordering comparison (`<`, `<=`, `>`, `>=`) is not supported on `Option`/`Variant`",
                         ));
                     }
                 }
@@ -1448,6 +1614,17 @@ fn validate_rec(
                     *span,
                     "`if` and `else` branches have incompatible types (`Option<Nat>` vs non-Option)",
                 )),
+                (ValKind::Variant, ValKind::Variant) => Ok(ValKind::Variant),
+                (ValKind::Variant, ValKind::Nat) | (ValKind::Nat, ValKind::Variant) => {
+                    Ok(ValKind::Variant)
+                }
+                (ValKind::Variant, _) | (_, ValKind::Variant) => Err(Error::new(
+                    *span,
+                    "`if` and `else` branches have incompatible types (`Variant` vs non-Variant)",
+                )),
+                (ValKind::Int, ValKind::Int)
+                | (ValKind::Int, ValKind::Nat)
+                | (ValKind::Nat, ValKind::Int) => Ok(ValKind::Int),
                 (ValKind::Bool, ValKind::Bool) => Ok(ValKind::Bool),
                 _ => Ok(ValKind::Nat),
             }
@@ -1489,6 +1666,46 @@ fn validate_rec(
             }
             Ok(ValKind::Nat)
         }
+        Expr::IntAbs(inner, _) | Expr::IntClamped(inner, _) => {
+            let k = validate_rec(inner, scope, ctx, bound, divisors)?;
+            if !matches!(k, ValKind::Int | ValKind::Nat) {
+                return Err(Error::new(
+                    inner.span(),
+                    "`.abs()` / `.clamped()` requires an `Int`, `Decimal`, or `Nat` expression",
+                ));
+            }
+            Ok(ValKind::Nat)
+        }
+        Expr::IntIsNegative(inner, _) => {
+            let k = validate_rec(inner, scope, ctx, bound, divisors)?;
+            if !matches!(k, ValKind::Int | ValKind::Nat) {
+                return Err(Error::new(
+                    inner.span(),
+                    "`.is_negative()` requires an `Int`, `Decimal`, or `Nat` expression",
+                ));
+            }
+            Ok(ValKind::Bool)
+        }
+        Expr::VariantCtor { payload, .. } => {
+            let k = validate_rec(payload, scope, ctx, bound, divisors)?;
+            if k != ValKind::Nat {
+                return Err(Error::new(
+                    payload.span(),
+                    "tagged variant constructor payload must be a `Nat` expression",
+                ));
+            }
+            Ok(ValKind::Variant)
+        }
+        Expr::VariantTag(inner, _) | Expr::VariantPayload(inner, _) => {
+            let k = validate_rec(inner, scope, ctx, bound, divisors)?;
+            if k != ValKind::Variant {
+                return Err(Error::new(
+                    inner.span(),
+                    "`.tag()` / `.payload()` can only be called on `Variant<...>` expressions",
+                ));
+            }
+            Ok(ValKind::Nat)
+        }
     }
 }
 
@@ -1503,11 +1720,29 @@ fn infer_kind(
         Expr::IntLit(_, _)
         | Expr::EnumVariant(_)
         | Expr::Index { .. }
-        | Expr::BinArith { .. }
-        | Expr::DivMod { .. }
-        | Expr::MinMax { .. }
         | Expr::OptUnwrapOr(_, _, _)
-        | Expr::OptValue(_, _) => ValKind::Nat,
+        | Expr::OptValue(_, _)
+        | Expr::IntAbs(_, _)
+        | Expr::IntClamped(_, _)
+        | Expr::VariantTag(_, _)
+        | Expr::VariantPayload(_, _) => ValKind::Nat,
+        Expr::UnaryNeg(_, _) => ValKind::Int,
+        Expr::BinArith { lhs, rhs, .. } | Expr::MinMax { lhs, rhs, .. } => {
+            if infer_kind(lhs, scope, ctx, bound) == ValKind::Int
+                || infer_kind(rhs, scope, ctx, bound) == ValKind::Int
+            {
+                ValKind::Int
+            } else {
+                ValKind::Nat
+            }
+        }
+        Expr::DivMod { is_mod, lhs, .. } => {
+            if !*is_mod && infer_kind(lhs, scope, ctx, bound) == ValKind::Int {
+                ValKind::Int
+            } else {
+                ValKind::Nat
+            }
+        }
         Expr::BoolLit(_, _)
         | Expr::Flag(_)
         | Expr::InState { .. }
@@ -1518,8 +1753,10 @@ fn infer_kind(
         | Expr::Implies(_, _, _)
         | Expr::Forall { .. }
         | Expr::OptIsSome(_, _)
-        | Expr::OptIsNone(_, _) => ValKind::Bool,
+        | Expr::OptIsNone(_, _)
+        | Expr::IntIsNegative(_, _) => ValKind::Bool,
         Expr::OptNone(_) | Expr::OptSome(_, _) => ValKind::Opt,
+        Expr::VariantCtor { .. } => ValKind::Variant,
         Expr::Ident(id) => resolve_ident(id, scope, ctx, bound)
             .map(|r| r.val_kind())
             .unwrap_or(ValKind::Nat),
@@ -1539,6 +1776,8 @@ fn infer_kind(
             infer_kind(else_br, scope, ctx, bound),
         ) {
             (ValKind::Opt, ValKind::Opt) => ValKind::Opt,
+            (ValKind::Variant, _) | (_, ValKind::Variant) => ValKind::Variant,
+            (ValKind::Int, _) | (_, ValKind::Int) => ValKind::Int,
             (ValKind::Bool, ValKind::Bool) => ValKind::Bool,
             _ => ValKind::Nat,
         },
@@ -1590,6 +1829,202 @@ pub fn emit_ir_opt(
         .map(|id| (id.to_string(), id.clone()))
         .collect();
     emit_opt_rec(ir, expr, scope, ctx, &mut bound)
+}
+
+/// Emit `(pos_E, neg_E)` for a signed `Int` / `Decimal` expression (or promoted `Nat`).
+pub fn emit_ir_int(
+    ir: &Path,
+    expr: &Expr,
+    scope: &Scope,
+    ctx: ContextKind,
+    initial_bound: &[Ident],
+) -> (TokenStream, TokenStream) {
+    let mut bound: Vec<(String, Ident)> = initial_bound
+        .iter()
+        .map(|id| (id.to_string(), id.clone()))
+        .collect();
+    emit_int_rec(ir, expr, scope, ctx, &mut bound)
+}
+
+/// Emit `(tag_E, payload_E)` for a `Variant<...>` expression.
+pub fn emit_ir_variant(
+    ir: &Path,
+    expr: &Expr,
+    scope: &Scope,
+    ctx: ContextKind,
+    initial_bound: &[Ident],
+) -> (TokenStream, TokenStream) {
+    let mut bound: Vec<(String, Ident)> = initial_bound
+        .iter()
+        .map(|id| (id.to_string(), id.clone()))
+        .collect();
+    emit_variant_rec(ir, expr, scope, ctx, &mut bound)
+}
+
+fn emit_int_rec(
+    ir: &Path,
+    expr: &Expr,
+    scope: &Scope,
+    ctx: ContextKind,
+    bound: &mut Vec<(String, Ident)>,
+) -> (TokenStream, TokenStream) {
+    if infer_kind(expr, scope, ctx, bound) != ValKind::Int {
+        let e = emit_e_rec(ir, expr, scope, ctx, bound);
+        return (e, quote!(#ir::E::konst(0u64)));
+    }
+    match expr {
+        Expr::UnaryNeg(inner, _) => {
+            let (p, n) = emit_int_rec(ir, inner, scope, ctx, bound);
+            (n, p)
+        }
+        Expr::Ident(id) => {
+            let r = resolve_ident(id, scope, ctx, bound).expect("validated");
+            let (p, n) = r.ir_int_names().expect("validated Int");
+            (quote!(#ir::E::var(#p)), quote!(#ir::E::var(#n)))
+        }
+        Expr::Before(id) => {
+            let r = resolve_before(id, scope, ctx).expect("validated");
+            let (p, n) = r.ir_int_names().expect("validated Int");
+            (quote!(#ir::E::var(#p)), quote!(#ir::E::var(#n)))
+        }
+        Expr::After(id) => {
+            let r = resolve_after(id, scope, ctx).expect("validated");
+            let (p, n) = r.ir_int_names().expect("validated Int");
+            (quote!(#ir::E::var(#p)), quote!(#ir::E::var(#n)))
+        }
+        Expr::Out(id) => {
+            let r = resolve_out(id, scope, ctx).expect("validated");
+            let (p, n) = r.ir_int_names().expect("validated Int");
+            (quote!(#ir::E::var(#p)), quote!(#ir::E::var(#n)))
+        }
+        Expr::BinArith { op, lhs, rhs, .. } => match op {
+            ArithOp::Add => {
+                let (ap, an) = emit_int_rec(ir, lhs, scope, ctx, bound);
+                let (bp, bn) = emit_int_rec(ir, rhs, scope, ctx, bound);
+                (quote!(#ir::E::add(#ap, #bp)), quote!(#ir::E::add(#an, #bn)))
+            }
+            ArithOp::Sub => {
+                let (ap, an) = emit_int_rec(ir, lhs, scope, ctx, bound);
+                let (bp, bn) = emit_int_rec(ir, rhs, scope, ctx, bound);
+                (quote!(#ir::E::add(#ap, #bn)), quote!(#ir::E::add(#an, #bp)))
+            }
+            ArithOp::Mul => {
+                if let Expr::IntLit(k, _) = lhs.as_ref() {
+                    let (ap, an) = emit_int_rec(ir, rhs, scope, ctx, bound);
+                    (quote!(#ir::E::mul(#k, #ap)), quote!(#ir::E::mul(#k, #an)))
+                } else if let Expr::IntLit(k, _) = rhs.as_ref() {
+                    let (ap, an) = emit_int_rec(ir, lhs, scope, ctx, bound);
+                    (quote!(#ir::E::mul(#k, #ap)), quote!(#ir::E::mul(#k, #an)))
+                } else {
+                    let (ap, an) = emit_int_rec(ir, lhs, scope, ctx, bound);
+                    let (bp, bn) = emit_int_rec(ir, rhs, scope, ctx, bound);
+                    (
+                        quote!(#ir::E::add(#ir::E::prod(#ap.clone(), #bp.clone()), #ir::E::prod(#an.clone(), #bn.clone()))),
+                        quote!(#ir::E::add(#ir::E::prod(#ap, #bn), #ir::E::prod(#an, #bp))),
+                    )
+                }
+            }
+        },
+        Expr::DivMod {
+            is_mod: false,
+            lhs,
+            divisor,
+            ..
+        } => {
+            let (ap, an) = emit_int_rec(ir, lhs, scope, ctx, bound);
+            let km1 = *divisor - 1;
+            let fn_name = format!("div${divisor}");
+            let num = quote!(#ir::E::add(#ap, #ir::E::mul(#km1, #an.clone())));
+            (quote!(#ir::E::get(#fn_name, #num)), an)
+        }
+        Expr::MinMax {
+            is_max, lhs, rhs, ..
+        } => {
+            let (ap, an) = emit_int_rec(ir, lhs, scope, ctx, bound);
+            let (bp, bn) = emit_int_rec(ir, rhs, scope, ctx, bound);
+            let c = if *is_max {
+                quote!(#ir::C::le(#ir::E::add(#bp.clone(), #an.clone()), #ir::E::add(#ap.clone(), #bn.clone())))
+            } else {
+                quote!(#ir::C::le(#ir::E::add(#ap.clone(), #bn.clone()), #ir::E::add(#bp.clone(), #an.clone())))
+            };
+            (
+                quote!(#ir::E::ite(#c.clone(), #ap, #bp)),
+                quote!(#ir::E::ite(#c, #an, #bn)),
+            )
+        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
+            let c = emit_c_rec(ir, cond, scope, ctx, bound);
+            let (tp, tn) = emit_int_rec(ir, then_br, scope, ctx, bound);
+            let (ep, en) = emit_int_rec(ir, else_br, scope, ctx, bound);
+            (
+                quote!(#ir::E::ite(#c.clone(), #tp, #ep)),
+                quote!(#ir::E::ite(#c, #tn, #en)),
+            )
+        }
+        _ => {
+            let e = emit_e_rec(ir, expr, scope, ctx, bound);
+            (e, quote!(#ir::E::konst(0u64)))
+        }
+    }
+}
+
+fn emit_variant_rec(
+    ir: &Path,
+    expr: &Expr,
+    scope: &Scope,
+    ctx: ContextKind,
+    bound: &mut Vec<(String, Ident)>,
+) -> (TokenStream, TokenStream) {
+    match expr {
+        Expr::VariantCtor { path, payload, .. } => {
+            let v = emit_e_rec(ir, payload, scope, ctx, bound);
+            (quote!(#ir::E::konst((#path(0u64)).tag())), v)
+        }
+        Expr::EnumVariant(path) => (
+            quote!(#ir::E::konst((#path).tag())),
+            quote!(#ir::E::konst(0u64)),
+        ),
+        Expr::Ident(id) => {
+            let r = resolve_ident(id, scope, ctx, bound).expect("validated");
+            let (t, v) = r.ir_variant_names().expect("validated Variant");
+            (quote!(#ir::E::var(#t)), quote!(#ir::E::var(#v)))
+        }
+        Expr::Before(id) => {
+            let r = resolve_before(id, scope, ctx).expect("validated");
+            let (t, v) = r.ir_variant_names().expect("validated Variant");
+            (quote!(#ir::E::var(#t)), quote!(#ir::E::var(#v)))
+        }
+        Expr::After(id) => {
+            let r = resolve_after(id, scope, ctx).expect("validated");
+            let (t, v) = r.ir_variant_names().expect("validated Variant");
+            (quote!(#ir::E::var(#t)), quote!(#ir::E::var(#v)))
+        }
+        Expr::Out(id) => {
+            let r = resolve_out(id, scope, ctx).expect("validated");
+            let (t, v) = r.ir_variant_names().expect("validated Variant");
+            (quote!(#ir::E::var(#t)), quote!(#ir::E::var(#v)))
+        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
+            let c = emit_c_rec(ir, cond, scope, ctx, bound);
+            let (tt, tv) = emit_variant_rec(ir, then_br, scope, ctx, bound);
+            let (et, ev) = emit_variant_rec(ir, else_br, scope, ctx, bound);
+            (
+                quote!(#ir::E::ite(#c.clone(), #tt, #et)),
+                quote!(#ir::E::ite(#c, #tv, #ev)),
+            )
+        }
+        _ => unreachable!("validated Variant expression"),
+    }
 }
 
 fn emit_opt_rec(
@@ -1656,7 +2091,17 @@ fn emit_e_rec(
             let v = u64::from(*b);
             quote!(#ir::E::konst(#v))
         }
-        Expr::EnumVariant(path) => quote!(#ir::E::konst((#path).as_u64())),
+        Expr::EnumVariant(path) => {
+            let is_tag_const = path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident.to_string().starts_with("TAG_"));
+            if is_tag_const {
+                quote!(#ir::E::konst(#path))
+            } else {
+                quote!(#ir::E::konst((#path).as_u64()))
+            }
+        }
         Expr::Ident(id) => {
             let r = resolve_ident(id, scope, ctx, bound).expect("validated");
             match r {
@@ -1742,8 +2187,15 @@ fn emit_e_rec(
             } else {
                 format!("div${divisor}")
             };
-            let a = emit_e_rec(ir, lhs, scope, ctx, bound);
-            quote!(#ir::E::get(#fn_name, #a))
+            if infer_kind(lhs, scope, ctx, bound) == ValKind::Int {
+                let (ap, an) = emit_int_rec(ir, lhs, scope, ctx, bound);
+                let km1 = *divisor - 1;
+                let num = quote!(#ir::E::add(#ap, #ir::E::mul(#km1, #an)));
+                quote!(#ir::E::get(#fn_name, #num))
+            } else {
+                let a = emit_e_rec(ir, lhs, scope, ctx, bound);
+                quote!(#ir::E::get(#fn_name, #a))
+            }
         }
         Expr::MinMax {
             is_max, lhs, rhs, ..
@@ -1776,6 +2228,22 @@ fn emit_e_rec(
             let (_, v) = emit_opt_rec(ir, inner, scope, ctx, bound);
             v
         }
+        Expr::IntAbs(inner, _) => {
+            let (p, n) = emit_int_rec(ir, inner, scope, ctx, bound);
+            quote!(#ir::E::add(#ir::E::sub(#p.clone(), #n.clone()), #ir::E::sub(#n, #p)))
+        }
+        Expr::IntClamped(inner, _) => {
+            let (p, n) = emit_int_rec(ir, inner, scope, ctx, bound);
+            quote!(#ir::E::sub(#p, #n))
+        }
+        Expr::VariantTag(inner, _) => {
+            let (t, _) = emit_variant_rec(ir, inner, scope, ctx, bound);
+            t
+        }
+        Expr::VariantPayload(inner, _) => {
+            let (_, v) = emit_variant_rec(ir, inner, scope, ctx, bound);
+            v
+        }
         // Boolean expressions coerced to 0/1 term
         Expr::UnaryNot(_, _)
         | Expr::Cmp { .. }
@@ -1785,12 +2253,16 @@ fn emit_e_rec(
         | Expr::Forall { .. }
         | Expr::OptIsSome(_, _)
         | Expr::OptIsNone(_, _)
+        | Expr::IntIsNegative(_, _)
         | Expr::InState { .. } => {
             let c = emit_c_rec(ir, expr, scope, ctx, bound);
             quote!(#ir::E::ite(#c, #ir::E::konst(1u64), #ir::E::konst(0u64)))
         }
-        Expr::OptNone(_) | Expr::OptSome(_, _) => {
-            unreachable!("Option<Nat> cannot be emitted directly as scalar E")
+        Expr::OptNone(_)
+        | Expr::OptSome(_, _)
+        | Expr::UnaryNeg(_, _)
+        | Expr::VariantCtor { .. } => {
+            unreachable!("Option/Int/Variant cannot be emitted directly as scalar E")
         }
     }
 }
@@ -1924,11 +2396,39 @@ fn emit_c_rec(
             let (p, _) = emit_opt_rec(ir, inner, scope, ctx, bound);
             quote!(#ir::C::eq(#p, #ir::E::konst(0u64)))
         }
+        Expr::IntIsNegative(inner, _) => {
+            let (p, n) = emit_int_rec(ir, inner, scope, ctx, bound);
+            quote!(#ir::C::lt(#p, #n))
+        }
         Expr::Cmp { op, lhs, rhs, .. } => {
             let lk = infer_kind(lhs, scope, ctx, bound);
             let rk = infer_kind(rhs, scope, ctx, bound);
             if lk == ValKind::Opt && rk == ValKind::Opt {
                 return emit_ir_opt_cmp(ir, *op, lhs, rhs, scope, ctx, bound);
+            }
+            if lk == ValKind::Variant && rk == ValKind::Variant {
+                let (at, av) = emit_variant_rec(ir, lhs, scope, ctx, bound);
+                let (bt, bv) = emit_variant_rec(ir, rhs, scope, ctx, bound);
+                let eq = quote!(#ir::C::and(::std::vec![#ir::C::eq(#at, #bt), #ir::C::eq(#av, #bv)]));
+                return match op {
+                    CmpOp::Eq => eq,
+                    CmpOp::Ne => quote!(#ir::C::not(#eq)),
+                    _ => unreachable!(),
+                };
+            }
+            if lk == ValKind::Int || rk == ValKind::Int {
+                let (ap, an) = emit_int_rec(ir, lhs, scope, ctx, bound);
+                let (bp, bn) = emit_int_rec(ir, rhs, scope, ctx, bound);
+                let a = quote!(#ir::E::add(#ap, #bn));
+                let b = quote!(#ir::E::add(#bp, #an));
+                return match op {
+                    CmpOp::Lt => quote!(#ir::C::lt(#a, #b)),
+                    CmpOp::Le => quote!(#ir::C::le(#a, #b)),
+                    CmpOp::Gt => quote!(#ir::C::lt(#b, #a)),
+                    CmpOp::Ge => quote!(#ir::C::le(#b, #a)),
+                    CmpOp::Eq => quote!(#ir::C::eq(#a, #b)),
+                    CmpOp::Ne => quote!(#ir::C::not(#ir::C::eq(#a, #b))),
+                };
             }
             if lk == ValKind::Bool && rk == ValKind::Bool {
                 match (lhs.as_ref(), rhs.as_ref(), op) {
@@ -2090,6 +2590,125 @@ pub fn emit_rust_opt(
     emit_rust_opt_rec(expr, scope, ctx, &mut bound)
 }
 
+pub fn emit_rust_i64(
+    expr: &Expr,
+    scope: &Scope,
+    ctx: ContextKind,
+    initial_bound: &[(String, Ident)],
+) -> TokenStream {
+    let mut bound = initial_bound.to_vec();
+    emit_rust_i64_rec(expr, scope, ctx, &mut bound)
+}
+
+pub fn emit_rust_variant(
+    expr: &Expr,
+    scope: &Scope,
+    ctx: ContextKind,
+    initial_bound: &[(String, Ident)],
+) -> TokenStream {
+    let mut bound = initial_bound.to_vec();
+    emit_rust_variant_rec(expr, scope, ctx, &mut bound)
+}
+
+fn emit_rust_i64_rec(
+    expr: &Expr,
+    scope: &Scope,
+    ctx: ContextKind,
+    bound: &mut Vec<(String, Ident)>,
+) -> TokenStream {
+    if infer_kind(expr, scope, ctx, bound) != ValKind::Int {
+        let u = emit_rust_u64_rec(expr, scope, ctx, bound);
+        return quote!(((#u) as i64));
+    }
+    match expr {
+        Expr::UnaryNeg(inner, _) => {
+            let v = emit_rust_i64_rec(inner, scope, ctx, bound);
+            quote!(-(#v))
+        }
+        Expr::Ident(id) => {
+            let r = resolve_ident(id, scope, ctx, bound).expect("validated");
+            r.rust_ident().expect("runtime ident")
+        }
+        Expr::BinArith { op, lhs, rhs, .. } => {
+            let a = emit_rust_i64_rec(lhs, scope, ctx, bound);
+            let b = emit_rust_i64_rec(rhs, scope, ctx, bound);
+            match op {
+                ArithOp::Add => quote!(((#a) + (#b))),
+                ArithOp::Sub => quote!(((#a) - (#b))),
+                ArithOp::Mul => quote!(((#a) * (#b))),
+            }
+        }
+        Expr::DivMod {
+            is_mod: false,
+            lhs,
+            divisor,
+            ..
+        } => {
+            let a = emit_rust_i64_rec(lhs, scope, ctx, bound);
+            let d = *divisor as i64;
+            quote!((#a).div_euclid(#d))
+        }
+        Expr::MinMax {
+            is_max, lhs, rhs, ..
+        } => {
+            let a = emit_rust_i64_rec(lhs, scope, ctx, bound);
+            let b = emit_rust_i64_rec(rhs, scope, ctx, bound);
+            if *is_max {
+                quote!(::core::cmp::max(#a, #b))
+            } else {
+                quote!(::core::cmp::min(#a, #b))
+            }
+        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
+            let c = emit_rust_bool_rec(cond, scope, ctx, bound);
+            let t = emit_rust_i64_rec(then_br, scope, ctx, bound);
+            let e = emit_rust_i64_rec(else_br, scope, ctx, bound);
+            quote!(if #c { #t } else { #e })
+        }
+        _ => {
+            let u = emit_rust_u64_rec(expr, scope, ctx, bound);
+            quote!(((#u) as i64))
+        }
+    }
+}
+
+fn emit_rust_variant_rec(
+    expr: &Expr,
+    scope: &Scope,
+    ctx: ContextKind,
+    bound: &mut Vec<(String, Ident)>,
+) -> TokenStream {
+    match expr {
+        Expr::VariantCtor { path, payload, .. } => {
+            let v = emit_rust_u64_rec(payload, scope, ctx, bound);
+            quote!(#path(#v))
+        }
+        Expr::EnumVariant(path) => quote!(#path),
+        Expr::Ident(id) => {
+            let r = resolve_ident(id, scope, ctx, bound).expect("validated");
+            let tok = r.rust_ident().expect("runtime ident");
+            quote!((#tok).clone())
+        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
+            let c = emit_rust_bool_rec(cond, scope, ctx, bound);
+            let t = emit_rust_variant_rec(then_br, scope, ctx, bound);
+            let e = emit_rust_variant_rec(else_br, scope, ctx, bound);
+            quote!(if #c { #t } else { #e })
+        }
+        _ => unreachable!("validated Variant in native Rust"),
+    }
+}
+
 fn emit_rust_opt_rec(
     expr: &Expr,
     scope: &Scope,
@@ -2133,7 +2752,17 @@ fn emit_rust_u64_rec(
             let v = u64::from(*b);
             quote!(#v)
         }
-        Expr::EnumVariant(path) => quote!((#path).as_u64()),
+        Expr::EnumVariant(path) => {
+            let is_tag_const = path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident.to_string().starts_with("TAG_"));
+            if is_tag_const {
+                quote!(#path)
+            } else {
+                quote!((#path).as_u64())
+            }
+        }
         Expr::Ident(id) => {
             let r = resolve_ident(id, scope, ctx, bound).expect("validated");
             let tok = r.rust_ident().expect("runtime ident");
@@ -2170,11 +2799,17 @@ fn emit_rust_u64_rec(
             divisor,
             ..
         } => {
-            let a = emit_rust_u64_rec(lhs, scope, ctx, bound);
-            if *is_mod {
-                quote!(((#a) % #divisor))
+            if infer_kind(lhs, scope, ctx, bound) == ValKind::Int {
+                let a = emit_rust_i64_rec(lhs, scope, ctx, bound);
+                let d = *divisor as i64;
+                quote!(((#a).rem_euclid(#d) as u64))
             } else {
-                quote!(((#a) / #divisor))
+                let a = emit_rust_u64_rec(lhs, scope, ctx, bound);
+                if *is_mod {
+                    quote!(((#a) % #divisor))
+                } else {
+                    quote!(((#a) / #divisor))
+                }
             }
         }
         Expr::MinMax {
@@ -2208,6 +2843,22 @@ fn emit_rust_u64_rec(
             let opt = emit_rust_opt_rec(inner, scope, ctx, bound);
             quote!((#opt).unwrap_or(0u64))
         }
+        Expr::IntAbs(inner, _) => {
+            let v = emit_rust_i64_rec(inner, scope, ctx, bound);
+            quote!((#v).unsigned_abs())
+        }
+        Expr::IntClamped(inner, _) => {
+            let v = emit_rust_i64_rec(inner, scope, ctx, bound);
+            quote!({ let __x: i64 = #v; if __x > 0 { __x as u64 } else { 0u64 } })
+        }
+        Expr::VariantTag(inner, _) => {
+            let v = emit_rust_variant_rec(inner, scope, ctx, bound);
+            quote!((#v).tag())
+        }
+        Expr::VariantPayload(inner, _) => {
+            let v = emit_rust_variant_rec(inner, scope, ctx, bound);
+            quote!((#v).payload())
+        }
         Expr::UnaryNot(_, _)
         | Expr::Cmp { .. }
         | Expr::LogAnd(_, _, _)
@@ -2216,11 +2867,18 @@ fn emit_rust_u64_rec(
         | Expr::Forall { .. }
         | Expr::OptIsSome(_, _)
         | Expr::OptIsNone(_, _)
+        | Expr::IntIsNegative(_, _)
         | Expr::InState { .. } => {
             let b = emit_rust_bool_rec(expr, scope, ctx, bound);
             quote!(u64::from(#b))
         }
-        Expr::Before(_) | Expr::After(_) | Expr::Out(_) | Expr::OptNone(_) | Expr::OptSome(_, _) => {
+        Expr::Before(_)
+        | Expr::After(_)
+        | Expr::Out(_)
+        | Expr::OptNone(_)
+        | Expr::OptSome(_, _)
+        | Expr::UnaryNeg(_, _)
+        | Expr::VariantCtor { .. } => {
             unreachable!("invalid expression in native u64 position")
         }
     }
@@ -2280,6 +2938,10 @@ fn emit_rust_bool_rec(
             let opt = emit_rust_opt_rec(inner, scope, ctx, bound);
             quote!((#opt).is_none())
         }
+        Expr::IntIsNegative(inner, _) => {
+            let v = emit_rust_i64_rec(inner, scope, ctx, bound);
+            quote!(((#v) < 0i64))
+        }
         Expr::If {
             cond,
             then_br,
@@ -2301,6 +2963,27 @@ fn emit_rust_bool_rec(
                     CmpOp::Eq => quote!(((#a) == (#b))),
                     CmpOp::Ne => quote!(((#a) != (#b))),
                     _ => unreachable!(),
+                };
+            }
+            if lk == ValKind::Variant && rk == ValKind::Variant {
+                let a = emit_rust_variant_rec(lhs, scope, ctx, bound);
+                let b = emit_rust_variant_rec(rhs, scope, ctx, bound);
+                return match op {
+                    CmpOp::Eq => quote!(((#a) == (#b))),
+                    CmpOp::Ne => quote!(((#a) != (#b))),
+                    _ => unreachable!(),
+                };
+            }
+            if lk == ValKind::Int || rk == ValKind::Int {
+                let a = emit_rust_i64_rec(lhs, scope, ctx, bound);
+                let b = emit_rust_i64_rec(rhs, scope, ctx, bound);
+                return match op {
+                    CmpOp::Lt => quote!(((#a) < (#b))),
+                    CmpOp::Le => quote!(((#a) <= (#b))),
+                    CmpOp::Gt => quote!(((#a) > (#b))),
+                    CmpOp::Ge => quote!(((#a) >= (#b))),
+                    CmpOp::Eq => quote!(((#a) == (#b))),
+                    CmpOp::Ne => quote!(((#a) != (#b))),
                 };
             }
             if lk == ValKind::Bool && rk == ValKind::Bool {

@@ -127,7 +127,20 @@ static bool is_conflicts_path(StringView path) {
 }
 
 static bool is_spec_ext(StringView path) {
-    return ends_with_ci(path, ".gdpspec") || ends_with_ci(path, ".gdpspec26");
+    return ends_with_ci(path, ".gdpspec") || ends_with_ci(path, ".gdpspec26") ||
+           ends_with_ci(path, ".gdpfun");
+}
+
+static bool is_decision_spec(StringView path, const gdp_json_t* doc) {
+    if (ends_with_ci(path, ".gdpfun")) return true;
+    if (doc && doc->kind == GDP_JSON_OBJECT) {
+        const gdp_json_t* kj = gdp_json_obj_get(doc, "kind");
+        if (kj && kj->kind == GDP_JSON_STRING &&
+            StringView(kj->u.s.ptr, kj->u.s.len) == "decision") {
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool is_contracts_ext(StringView path) {
@@ -692,10 +705,40 @@ static bool json_opt_val_equal(const gdp_json_t* a, const gdp_json_t* b) {
 static bool cert_matches_spec(const gdp_json_t* spec_machine, const gdp_json_t* spec_laws,
                               const gdp_json_t* cert_doc, gdp_arena_t* arena) {
     if (!spec_machine || !spec_laws || !cert_doc) return false;
+    if (spec_laws->kind != GDP_JSON_ARRAY) return false;
+    const gdp_json_t* kind_j = gdp_json_obj_get(cert_doc, "kind");
+    StringView kind = (kind_j && kind_j->kind == GDP_JSON_STRING)
+                          ? StringView(kind_j->u.s.ptr, kind_j->u.s.len)
+                          : StringView();
+
+    // For `goals` certificates (stateless decision proving or lowered goals), every requested law
+    // name MUST appear in the verified goals list!
+    if (kind == "goals") {
+        const gdp_json_t* goals = gdp_json_obj_get(cert_doc, "goals");
+        if (!goals || goals->kind != GDP_JSON_ARRAY || goals->u.arr.len == 0) return false;
+        for (size_t i = 0; i < spec_laws->u.arr.len; ++i) {
+            const gdp_json_t* sl_name = gdp_json_obj_get(spec_laws->u.arr.items[i], "name");
+            if (!sl_name || sl_name->kind != GDP_JSON_STRING) return false;
+            StringView want(sl_name->u.s.ptr, sl_name->u.s.len);
+            bool matched = false;
+            for (size_t j = 0; j < goals->u.arr.len; ++j) {
+                const gdp_json_t* gn = gdp_json_obj_get(goals->u.arr.items[j], "name");
+                if (gn && gn->kind == GDP_JSON_STRING) {
+                    StringView got(gn->u.s.ptr, gn->u.s.len);
+                    if (got == want || got.find(want) != StringView::npos) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!matched) return false;
+        }
+        return true;
+    }
+
     const gdp_json_t* cm = gdp_json_obj_get(cert_doc, "machine");
     const gdp_json_t* cl = gdp_json_obj_get(cert_doc, "laws");
     if (!cm || cm->kind != GDP_JSON_OBJECT || !cl || cl->kind != GDP_JSON_ARRAY) return false;
-    if (spec_laws->kind != GDP_JSON_ARRAY) return false;
 
     if (!json_opt_val_equal(gdp_json_obj_get(spec_machine, "name"), gdp_json_obj_get(cm, "name"))) return false;
     if (!json_opt_array_equal(gdp_json_obj_get(spec_machine, "params"), gdp_json_obj_get(cm, "params"))) return false;
@@ -1100,6 +1143,61 @@ static void emit_refutation_diagnostics(const FileIn& in, const gdp_json_t* spec
     in.error(0, full);
 }
 
+static bool cert_needs_goals_lowering(const gdp_json_t* cert_doc) {
+    if (!cert_doc || cert_doc->kind != GDP_JSON_OBJECT) return false;
+    const gdp_json_t* kj = gdp_json_obj_get(cert_doc, "kind");
+    if (!kj || kj->kind != GDP_JSON_STRING) return false;
+    StringView kind(kj->u.s.ptr, kj->u.s.len);
+    if (kind == "stepLaws" || kind == "kInduction" || kind == "liveness" ||
+        kind == "progress" || kind == "loop" || kind == "fold") {
+        return true;
+    }
+    if (kind == "laws") {
+        const gdp_json_t* mj = gdp_json_obj_get(cert_doc, "machine");
+        if (!mj || mj->kind != GDP_JSON_OBJECT) return false;
+        static const char* const ext_keys[] = {
+            "fns", "sums", "counts", "history", "leasts", "relations", "facts"
+        };
+        for (const char* ek : ext_keys) {
+            const gdp_json_t* v = gdp_json_obj_get(mj, ek);
+            if (!v || v->kind == GDP_JSON_NULL) continue;
+            if (v->kind == GDP_JSON_ARRAY && v->u.arr.len == 0) continue;
+            if (v->kind == GDP_JSON_OBJECT && v->u.obj.len == 0) continue;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool lower_cert_via_goals_of(const String& cert_bytes, String& out_goals_bytes, String& err_out) {
+    String req = "{\"op\":\"goals_of\",\"doc\":" + cert_bytes + "}";
+    String resp_str, backend;
+    if (!prover_client().call(req, resp_str, backend, err_out)) return false;
+
+    gdp_arena_t arena;
+    gdp_arena_init_heap(&arena, GDP_DEFAULT_ARENA_LIMIT);
+    gdp_json_t* resp = nullptr;
+    char jerr[256];
+    if (!gdp_json_parse(resp_str.data(), resp_str.size(), &arena, &resp, jerr, sizeof(jerr))) {
+        err_out = String("goals_of returned invalid JSON: ") + jerr;
+        gdp_arena_destroy(&arena);
+        return false;
+    }
+    const gdp_json_t* ok_j = gdp_json_obj_get(resp, "ok");
+    const gdp_json_t* res_j = gdp_json_obj_get(resp, "result");
+    if (!ok_j || ok_j->kind != GDP_JSON_BOOL || !ok_j->u.b ||
+        !res_j || res_j->kind != GDP_JSON_OBJECT) {
+        const gdp_json_t* ej = gdp_json_obj_get(resp, "error");
+        err_out = (ej && ej->kind == GDP_JSON_STRING) ? String(ej->u.s.ptr, ej->u.s.len) : "goals_of failed";
+        gdp_arena_destroy(&arena);
+        return false;
+    }
+    out_goals_bytes.clear();
+    json_append_val(out_goals_bytes, res_j);
+    gdp_arena_destroy(&arena);
+    return !out_goals_bytes.empty();
+}
+
 // Prove (or cache-hit) a machine + laws spec, ALWAYS verifying locally via gdp_check_interchange_json
 // + spec-binding check. Never trusts solver output or disk cache!
 static bool prove_and_kernel_verify_spec(const FileIn& in, const gdp_json_t* spec_doc,
@@ -1107,6 +1205,7 @@ static bool prove_and_kernel_verify_spec(const FileIn& in, const gdp_json_t* spe
                                          const gdp_json_t* step_laws, StringView cache_key_bytes,
                                          bool default_audit, gdp_arena_t* out_arena,
                                          VerifiedCertBundle& out_bundle) {
+    bool is_decision = is_decision_spec(in.path, spec_doc);
     char spec_sha[65];
     gdp_sha256_hex(reinterpret_cast<const uint8_t*>(cache_key_bytes.data()), cache_key_bytes.size(), spec_sha);
     out_bundle.spec_sha256.assign(spec_sha, 64);
@@ -1142,15 +1241,17 @@ static bool prove_and_kernel_verify_spec(const FileIn& in, const gdp_json_t* spe
         // Cache entry failed kernel verification or spec-binding: fall through and re-prove!
     }
 
-    // 2. Build prove_laws RPC request
-    String req = "{\"op\":\"prove_laws\",\"machine\":";
+    // 2. Build prove_decision or prove_laws RPC request
+    String req = is_decision ? "{\"op\":\"prove_decision\",\"machine\":" : "{\"op\":\"prove_laws\",\"machine\":";
     json_append_machine_rpc(req, machine);
     req += ",\"laws\":";
     json_append_val(req, laws);
 
-    const gdp_json_t* infer_j = spec_doc ? gdp_json_obj_get(spec_doc, "infer") : nullptr;
-    if (infer_j && infer_j->kind == GDP_JSON_BOOL && infer_j->u.b) {
-        req += ",\"infer\":true";
+    if (!is_decision) {
+        const gdp_json_t* infer_j = spec_doc ? gdp_json_obj_get(spec_doc, "infer") : nullptr;
+        if (infer_j && infer_j->kind == GDP_JSON_BOOL && infer_j->u.b) {
+            req += ",\"infer\":true";
+        }
     }
     const gdp_json_t* budget_j = spec_doc ? gdp_json_obj_get(spec_doc, "budget") : nullptr;
     if (budget_j && budget_j->kind == GDP_JSON_INT && budget_j->u.i > 0) {
@@ -1210,9 +1311,31 @@ static bool prove_and_kernel_verify_spec(const FileIn& in, const gdp_json_t* spe
         return false;
     }
 
+    bool needs_lower = cert_needs_goals_lowering(cert_j);
+    // For extended `laws` certs (e.g. with fns div/mod), check spec binding on the `laws` cert BEFORE lowering!
+    if (needs_lower) {
+        const gdp_json_t* ckj = gdp_json_obj_get(cert_j, "kind");
+        if (ckj && ckj->kind == GDP_JSON_STRING && StringView(ckj->u.s.ptr, ckj->u.s.len) == "laws") {
+            if (!cert_matches_spec(machine, laws, cert_j, &rpc_arena)) {
+                in.error(0, "gdp-wired kernel rejected prover certificate: certificate machine/laws do not match spec");
+                gdp_arena_destroy(&rpc_arena);
+                return false;
+            }
+        }
+    }
+
     String cert_bytes;
     json_append_val(cert_bytes, cert_j);
     gdp_arena_destroy(&rpc_arena);
+
+    if (needs_lower) {
+        String lowered_bytes, lerr;
+        if (!lower_cert_via_goals_of(cert_bytes, lowered_bytes, lerr)) {
+            in.error(0, "gdp-wired kernel rejected prover certificate (goals_of lowering failed): " + lerr);
+            return false;
+        }
+        cert_bytes = std::move(lowered_bytes);
+    }
 
     gdp_report_t rep{};
     bool k_ok = gdp_check_interchange_json(cert_bytes.data(), cert_bytes.size(), out_arena, &rep);
@@ -1230,8 +1353,8 @@ static bool prove_and_kernel_verify_spec(const FileIn& in, const gdp_json_t* spe
         return false;
     }
 
-    // 4. Optional/default hygiene audit (audit_machine) before caching & emitting
-    bool do_audit = default_audit;
+    // 4. Optional/default hygiene audit (audit_machine) before caching & emitting (skip for stateless decisions)
+    bool do_audit = is_decision ? false : default_audit;
     bool audit_strict = false;
     if (spec_doc) {
         const gdp_json_t* aj = gdp_json_obj_get(spec_doc, "audit");
@@ -1831,6 +1954,12 @@ static void load_cert(const FileIn& in, Doc& d) noexcept {
 
 // --- Codegen Helpers for __import (.providers) --------------------------------------------------
 
+struct DirectFnEntry {
+    String name;
+    String kind; // "div", "mod", "const"
+    uint64_t arg = 0;
+};
+
 struct EmitExprCtx {
     const FileIn& in;
     String pfx;
@@ -1843,11 +1972,17 @@ struct EmitExprCtx {
     Vec<String> inputs;
     Vec<String> states;
     Vec<String> flags;
+    Vec<DirectFnEntry> fns;
     bool failed = false;
 
     bool has(const Vec<String>& v, StringView s) const {
         for (const String& x : v) if (x == s) return true;
         return false;
+    }
+
+    const DirectFnEntry* find_fn(StringView name) const {
+        for (const DirectFnEntry& f : fns) if (f.name == name) return &f;
+        return nullptr;
     }
 
     String emit_e(const gdp_json_t* e, String& stmts, int& tmp) {
@@ -1933,6 +2068,24 @@ struct EmitExprCtx {
                      "; } else { " + s_else + t + " = " + ve + "; }\n";
             return t;
         }
+        if (op == "get") {
+            const gdp_json_t* mv = gdp_json_obj_get(e, "map");
+            if (mv && mv->kind == GDP_JSON_STRING) {
+                StringView mname(mv->u.s.ptr, mv->u.s.len);
+                if (const DirectFnEntry* fn = find_fn(mname)) {
+                    String k = emit_e(gdp_json_obj_get(e, "key"), stmts, tmp);
+                    if (fn->kind == "div" && fn->arg > 0) {
+                        return "((" + k + ") / " + std::to_string(static_cast<unsigned long long>(fn->arg)) + "ULL)";
+                    }
+                    if (fn->kind == "mod" && fn->arg > 0) {
+                        return "((" + k + ") % " + std::to_string(static_cast<unsigned long long>(fn->arg)) + "ULL)";
+                    }
+                    if (fn->kind == "const") {
+                        return std::to_string(static_cast<unsigned long long>(fn->arg)) + "ULL";
+                    }
+                }
+            }
+        }
         in.error(0, "gdp __import: unsupported expression op '" + String(op) + "' in .gdp machine");
         failed = true;
         return "0ULL";
@@ -1991,11 +2144,53 @@ struct EmitExprCtx {
     }
 };
 
+static void collect_kv_entries(const gdp_json_t* kv, Vec<std::pair<String, const gdp_json_t*>>& out) {
+    out.clear();
+    if (!kv) return;
+    if (kv->kind == GDP_JSON_ARRAY) {
+        for (size_t i = 0; i < kv->u.arr.len; ++i) {
+            const gdp_json_t* pr = kv->u.arr.items[i];
+            if (pr && pr->kind == GDP_JSON_ARRAY && pr->u.arr.len >= 2 &&
+                pr->u.arr.items[0] && pr->u.arr.items[0]->kind == GDP_JSON_STRING) {
+                out.emplace_back(String(pr->u.arr.items[0]->u.s.ptr, pr->u.arr.items[0]->u.s.len),
+                                 pr->u.arr.items[1]);
+            }
+        }
+    } else if (kv->kind == GDP_JSON_OBJECT) {
+        for (size_t i = 0; i < kv->u.obj.len; ++i) {
+            out.emplace_back(String(kv->u.obj.entries[i].key, kv->u.obj.entries[i].key_len),
+                             kv->u.obj.entries[i].val);
+        }
+    }
+}
+
+static void populate_direct_fns(const gdp_json_t* mj, Vec<DirectFnEntry>& out) {
+    Vec<std::pair<String, const gdp_json_t*>> entries;
+    collect_kv_entries(gdp_json_obj_get(mj, "fns"), entries);
+    for (const auto& kv : entries) {
+        const gdp_json_t* def = kv.second;
+        const gdp_json_t* dir = def ? gdp_json_obj_get(def, "direct") : nullptr;
+        if (!dir || dir->kind != GDP_JSON_OBJECT) continue;
+        const gdp_json_t* kj = gdp_json_obj_get(dir, "kind");
+        if (!kj || kj->kind != GDP_JSON_STRING) continue;
+        DirectFnEntry fe;
+        fe.name = kv.first;
+        fe.kind.assign(kj->u.s.ptr, kj->u.s.len);
+        const gdp_json_t* dv = gdp_json_obj_get(dir, "divisor");
+        const gdp_json_t* vv = gdp_json_obj_get(dir, "value");
+        if (dv && dv->kind == GDP_JSON_INT && dv->u.i > 0) fe.arg = static_cast<uint64_t>(dv->u.i);
+        else if (vv && vv->kind == GDP_JSON_INT && vv->u.i >= 0) fe.arg = static_cast<uint64_t>(vv->u.i);
+        out.push_back(std::move(fe));
+    }
+}
+
 // Emit verified C23/C++23/C++26 code for a single kernel-verified Interchange certificate JSON.
 static bool emit_verified_cert_code(const FileIn& in, const gdp_json_t* doc, const gdp_report_t& rep,
-                                    StringView prefix_override, bool emit_contracts, String& code) {
+                                    StringView prefix_override, bool emit_contracts, String& code,
+                                    const gdp_json_t* decision_machine = nullptr,
+                                    const gdp_json_t* decision_laws = nullptr) {
     String raw_name(prefix_override);
-    const gdp_json_t* mj = gdp_json_obj_get(doc, "machine");
+    const gdp_json_t* mj = decision_machine ? decision_machine : gdp_json_obj_get(doc, "machine");
     if (raw_name.empty() && mj && mj->kind == GDP_JSON_OBJECT) {
         const gdp_json_t* nm = gdp_json_obj_get(mj, "name");
         if (nm && nm->kind == GDP_JSON_STRING) raw_name.assign(nm->u.s.ptr, nm->u.s.len);
@@ -2021,6 +2216,93 @@ static bool emit_verified_cert_code(const FileIn& in, const gdp_json_t* doc, con
                 std::to_string(rep.n_claims) + "u, true, true };\n";
     }
 
+    // Emit verified stateless decision evaluator for .gdpfun / decision specs!
+    if (decision_machine && decision_machine->kind == GDP_JSON_OBJECT) {
+        const gdp_json_t* pj = gdp_json_obj_get(decision_machine, "params");
+        const gdp_json_t* ij = gdp_json_obj_get(decision_machine, "inputs");
+        const gdp_json_t* sj = gdp_json_obj_get(decision_machine, "state");
+        const gdp_json_t* stj = gdp_json_obj_get(decision_machine, "step");
+        const gdp_json_t* sfj = stj ? gdp_json_obj_get(stj, "flags") : nullptr;
+
+        EmitExprCtx ec{in, pfx, mpfx, "p", "in", "out", "fl", {}, {}, {}, {}, {}, false};
+        populate_direct_fns(decision_machine, ec.fns);
+        if (pj && pj->kind == GDP_JSON_ARRAY) {
+            for (size_t i = 0; i < pj->u.arr.len; ++i)
+                ec.params.push_back(sanitize_c_prefix(StringView(pj->u.arr.items[i]->u.s.ptr, pj->u.arr.items[i]->u.s.len)));
+        }
+        if (ij && ij->kind == GDP_JSON_ARRAY) {
+            for (size_t i = 0; i < ij->u.arr.len; ++i)
+                ec.inputs.push_back(sanitize_c_prefix(StringView(ij->u.arr.items[i]->u.s.ptr, ij->u.arr.items[i]->u.s.len)));
+        }
+        Vec<std::pair<String, const gdp_json_t*>> state_entries, flag_entries;
+        collect_kv_entries(sj, state_entries);
+        collect_kv_entries(sfj, flag_entries);
+        for (const auto& kv : state_entries) ec.states.push_back(sanitize_c_prefix(kv.first));
+        for (const auto& kv : flag_entries) ec.flags.push_back(sanitize_c_prefix(kv.first));
+
+        code += "static inline bool " + pfx + "_safe_add(uint64_t a, uint64_t b, uint64_t* o) {\n";
+        code += "  if (a > 9007199254740991ULL || b > 9007199254740991ULL || a > 9007199254740991ULL - b) return false;\n";
+        code += "  *o = a + b; return true;\n}\n";
+        code += "static inline uint64_t " + pfx + "_sat_sub(uint64_t a, uint64_t b) { return a >= b ? (a - b) : 0ULL; }\n";
+        code += "static inline bool " + pfx + "_safe_mul(uint64_t a, uint64_t b, uint64_t* o) {\n";
+        code += "  if (a > 9007199254740991ULL || b > 9007199254740991ULL) return false;\n";
+        code += "  if (a == 0ULL || b == 0ULL) { *o = 0ULL; return true; }\n";
+        code += "  if (a > 9007199254740991ULL / b) return false;\n  *o = a * b; return true;\n}\n";
+        code += "static inline uint64_t " + pfx + "_min_u64(uint64_t a, uint64_t b) { return a < b ? a : b; }\n";
+        code += "static inline uint64_t " + pfx + "_max_u64(uint64_t a, uint64_t b) { return a > b ? a : b; }\n";
+
+        auto emit_struct = [&](const String& sname, const Vec<String>& fields, const char* ftype) {
+            code += "typedef struct " + sname + " { ";
+            if (fields.empty()) code += "unsigned char _unused; ";
+            else for (const String& f : fields) code += String(ftype) + " " + f + "; ";
+            code += "} " + sname + "_t;\n";
+        };
+        emit_struct(pfx + "_params", ec.params, "uint64_t");
+        emit_struct(pfx + "_input", ec.inputs, "uint64_t");
+        emit_struct(pfx + "_output", ec.states, "uint64_t");
+        emit_struct(pfx + "_flags", ec.flags, "bool");
+        code += "typedef struct " + pfx + "_decision { " + pfx + "_output_t output; " + pfx +
+                "_flags_t flags; bool ok; } " + pfx + "_decision_t;\n";
+
+        int tmp = 0;
+        String pre_code;
+        const gdp_json_t* prej = gdp_json_obj_get(decision_machine, "pre");
+        if (prej && prej->kind == GDP_JSON_OBJECT) {
+            String pstmts;
+            String pc = ec.emit_c(prej, pstmts, tmp);
+            pre_code = pstmts + "  if (!(" + pc + ")) return _fail;\n";
+        }
+        String flag_code;
+        for (usize i = 0; i < flag_entries.size(); ++i) {
+            String fstmts;
+            String c = ec.emit_c(flag_entries[i].second, fstmts, tmp);
+            flag_code += fstmts + "  fl." + ec.flags[i] + " = " + c + ";\n";
+        }
+        String ass_code;
+        const gdp_json_t* assj = gdp_json_obj_get(decision_machine, "assume");
+        if (assj && assj->kind == GDP_JSON_OBJECT) {
+            String astmts;
+            String ac = ec.emit_c(assj, astmts, tmp);
+            ass_code = astmts + "  if (!(" + ac + ")) return _fail;\n";
+        }
+        String out_code;
+        for (usize i = 0; i < state_entries.size(); ++i) {
+            String ostmts;
+            String v = ec.emit_e(state_entries[i].second, ostmts, tmp);
+            out_code += ostmts + "  out." + ec.states[i] + " = " + v + ";\n";
+        }
+
+        (void)decision_laws;
+        code += "static inline " + pfx + "_decision_t " + pfx + "_eval(const " + pfx + "_params_t* const p, const " +
+                pfx + "_input_t* const in) {\n";
+        code += "  " + pfx + "_decision_t _fail = {0};\n  (void)p; (void)in;\n";
+        code += "  if (!p || !in) return _fail;\n";
+        code += "  " + pfx + "_flags_t fl = {0};\n  " + pfx + "_output_t out = {0};\n";
+        code += pre_code + flag_code + ass_code + out_code;
+        code += "  " + pfx + "_decision_t res = { out, fl, true }; return res;\n}\n";
+        return !ec.failed;
+    }
+
     // If this is a verified `laws` certificate carrying a machine, emit compiled rule + PolicyShield code!
     if (mj && mj->kind == GDP_JSON_OBJECT && rep.kind && std::strcmp(rep.kind, "laws") == 0) {
         const gdp_json_t* pj = gdp_json_obj_get(mj, "params");
@@ -2036,7 +2318,8 @@ static bool emit_verified_cert_code(const FileIn& in, const gdp_json_t* doc, con
             return false;
         }
 
-        EmitExprCtx ec{in, pfx, mpfx, "p", "in", "st", "fl", {}, {}, {}, {}, false};
+        EmitExprCtx ec{in, pfx, mpfx, "p", "in", "st", "fl", {}, {}, {}, {}, {}, false};
+        populate_direct_fns(mj, ec.fns);
         if (pj && pj->kind == GDP_JSON_ARRAY) {
             for (size_t i = 0; i < pj->u.arr.len; ++i)
                 ec.params.push_back(sanitize_c_prefix(StringView(pj->u.arr.items[i]->u.s.ptr, pj->u.arr.items[i]->u.s.len)));
@@ -2350,8 +2633,16 @@ static void provide_gdp(const FileIn& in, Out& out) noexcept {
         if (cj && cj->kind == GDP_JSON_BOOL && cj->u.b) emit_contracts = true;
     }
 
+    const gdp_json_t* decision_machine = nullptr;
+    const gdp_json_t* decision_laws = nullptr;
+    if (is_spec && is_decision_spec(in.path, input_doc)) {
+        decision_machine = gdp_json_obj_get(input_doc, "machine");
+        decision_laws = gdp_json_obj_get(input_doc, "laws");
+    }
+
     String code = "/* Generated at compile time by FTLC gdp-wired plugin (verified by gdp_wired_kernel.c) */\n";
-    if (!emit_verified_cert_code(in, cert_doc, rep, "", emit_contracts, code)) {
+    if (!emit_verified_cert_code(in, cert_doc, rep, "", emit_contracts, code,
+                                 decision_machine, decision_laws)) {
         gdp_arena_destroy(&arena);
         return;
     }
@@ -2383,7 +2674,7 @@ static bool is_verified_gate_callee_name(StringView raw_name) {
         nm == "gdp_seal_interchange_proof") {
         return true;
     }
-    if (nm.ends_with("_step") || nm.ends_with("_shield_enforce") ||
+    if (nm.ends_with("_step") || nm.ends_with("_eval") || nm.ends_with("_shield_enforce") ||
         nm.ends_with("_shield_check") || nm.ends_with("_check_laws")) {
         return true;
     }
@@ -2538,9 +2829,9 @@ static void emit_trust_report(const Program& p, Files& files) noexcept {
 
 FTLC_PLUGIN({
     .name = "gdp",
-    .loaders = {".gdp.json", ".gdpcert", ".gdp", ".gdpspec", ".gdpspec26", ".gdpconflicts", ".gdpcompose"},
+    .loaders = {".gdp.json", ".gdpcert", ".gdp", ".gdpspec", ".gdpspec26", ".gdpfun", ".gdpconflicts", ".gdpcompose"},
     .load = Ftl::Plugins::Gdp::load_cert,
-    .providers = {".gdp", ".gdp26", ".gdpspec", ".gdpspec26", ".gdpconflicts", ".gdpcompose"},
+    .providers = {".gdp", ".gdp26", ".gdpspec", ".gdpspec26", ".gdpfun", ".gdpconflicts", ".gdpcompose"},
     .provide = Ftl::Plugins::Gdp::provide_gdp,
     .check = Ftl::Plugins::Gdp::check_program,
     .emit = Ftl::Plugins::Gdp::emit_trust_report,

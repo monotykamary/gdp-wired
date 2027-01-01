@@ -198,6 +198,22 @@ GDP_PROVER_LIB="$PROVER_LIB" GDP_PROOF_CACHE="$CACHE_DIR" \
     "$FTLC_P" -std=c23 -O3 "$TDIR/test_c23_import.c" -o "$OUT_DIR/test_c23_import"
 "$OUT_DIR/test_c23_import"
 test -f "$OUT_DIR/test_c23_import.out/gdp_trust_report.json"
+
+echo "=== 19. Direct compile-time decision proving (.gdpfun with div/mod + choice gate) ==="
+GDP_PROVER_LIB="$PROVER_LIB" GDP_PROOF_CACHE="$CACHE_DIR" \
+    "$FTLC_P" -std=c++23 -O3 "$TDIR/test_decision.cpp" -o "$OUT_DIR/test_decision"
+"$OUT_DIR/test_decision"
+test -f "$OUT_DIR/test_decision.out/gdp_trust_report.json"
+grep -q '"mode": "direct_prove"' "$OUT_DIR/test_decision.out/gdp_trust_report.json"
+
+echo "=== 20. Negative compile test: refuted .gdpfun MUST FAIL BUILD ==="
+if GDP_PROVER_LIB="$PROVER_LIB" GDP_PROOF_CACHE=off \
+    "$FTLC_P" -std=c++23 "$TDIR/test_decision_refuted.cpp" -o "$OUT_DIR/should_fail_decision" 2>"$OUT_DIR/fail_decision.err"; then
+    echo "ERROR: refuted .gdpfun unexpectedly compiled!" >&2
+    exit 1
+fi
+cat "$OUT_DIR/fail_decision.err"
+grep -q "rem_lt_3_false" "$OUT_DIR/fail_decision.err"
 echo "Strict C23 __import trust report:"
 cat "$OUT_DIR/test_c23_import.out/gdp_trust_report.json"
 grep -q '"zero_solver_trust": true' "$OUT_DIR/test_c23_import.out/gdp_trust_report.json"
@@ -205,7 +221,7 @@ grep -q 'budget.gdp"' "$OUT_DIR/test_c23_import.out/gdp_trust_report.json"
 grep -q 'budget.gdpspec"' "$OUT_DIR/test_c23_import.out/gdp_trust_report.json"
 grep -q '"kernel_verified": true' "$OUT_DIR/test_c23_import.out/gdp_trust_report.json"
 
-echo "=== 19. GDP_PROVER_CLI fallback (safe argv fork/execvp without dlopen) ==="
+echo "=== 21. GDP_PROVER_CLI fallback (safe argv fork/execvp without dlopen) ==="
 cat << 'PYEOF' > "$OUT_DIR/prover_cli.py"
 import ctypes, os, sys
 lib = ctypes.CDLL(sys.argv[1])
@@ -230,4 +246,4 @@ env -u GDP_PROVER_LIB GDP_PROVER_CLI="python3 $OUT_DIR/prover_cli.py $PROVER_LIB
 "$OUT_DIR/test_cli_fallback"
 grep -q '"prover_backend": "cli"' "$OUT_DIR/test_cli_fallback.out/gdp_trust_report.json"
 
-echo "=== ALL 19 FTLC PLUGIN TESTS PASSED ==="
+echo "=== ALL 21 FTLC PLUGIN TESTS PASSED ==="

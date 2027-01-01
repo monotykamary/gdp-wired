@@ -9,21 +9,25 @@ pub use gdp_wired_discover::*;
 
 pub mod authz;
 pub mod chart;
+pub mod compose;
 pub mod conflicts;
 pub mod contracts;
 pub mod effect_ftlc;
 pub mod effect_mir;
 pub mod emit_c;
+pub mod emit_lean;
 pub mod emit_rs;
 pub mod evolve;
 pub mod fast_domain;
 pub mod fast_primitives;
 pub mod inspect;
 pub mod keyed_live;
+pub mod mutate;
 pub mod ordered_book;
 pub mod proof_cache;
 pub mod prophecy;
 pub mod quorum;
+pub mod relational;
 pub mod rust_fn_verify;
 pub mod shield;
 pub mod synth;
@@ -45,6 +49,10 @@ pub use authz::{
     two_request_noninterference_obligation, verify_policy_obligation,
 };
 pub use chart::{ChartBuilder, ChartInfo};
+pub use compose::{
+    InterleaveOptions, ProductOptions, RefinementOptions, RefinementSpec, agree_laws, interleave,
+    product, prove_refinement, refinement, rename_c, rename_e, side, side_law, steps,
+};
 pub use conflicts::{
     CheckConflictsOptions, ConflictReport, CrossDeadFlagConflict, DecisionConflict,
     InterferenceConflict, MachineEntry, SatisfiabilityConflict, SatisfiabilityConflictKind,
@@ -64,6 +72,11 @@ pub use effect_mir::{
     effect_mir_assumptions,
 };
 pub use emit_c::{EmitCOptions, EmitCResult, emit_c, emit_c_with_laws};
+pub use emit_lean::{
+    EmitLeanHandoffOptions, EmitLeanOptions, EmitLeanResult, LEAN_HANDOFF_SCHEMA, LEAN_VERSION,
+    LeanHandoffBundle, STANDARD_PERMITTED_AXIOMS, emit_lean_certificate, emit_lean_goals,
+    emit_lean_handoff, emit_lean_machine,
+};
 pub use emit_rs::{
     EmitRsOptions, EmitRsResult, GDP_WIRED_VERSION, emit_rust, machine_digest, sha256_hex,
 };
@@ -75,6 +88,10 @@ pub use inspect::{
     AuditReport, BoundDirection, BoundsReport, ExtremalBound, ShadowedArm, audit_rule, bounds_of,
 };
 pub use keyed_live::{KeyedLivenessSpec, prove_leads_to_for_all};
+pub use mutate::{
+    MachineMutant, MutantKind, MutantOutcome, MutateOptions, MutationReport, check_law_mutations,
+    derive_machine_mutants,
+};
 pub use ordered_book::{
     DecodedOrderBookStep, Order, OrderBookCounterexample, OrderBookOp, OrderBookVariant,
     OrderedBookModel, OrderedBookSpec, OrderedBookVerification, ViolationKind, ask_le, best_order,
@@ -92,6 +109,10 @@ pub use prophecy::{
 pub use quorum::{
     QuorumSpec, QuorumTheory, bft_quorum_theory, pigeonhole_goal, quorum_pigeonhole_laws,
     quorum_theory,
+};
+pub use relational::{
+    RefusalPolicy, TwoRunSpec, TwoRunsOptions, agreement, isolation, noninterference,
+    prove_two_runs, two_runs,
 };
 pub use rust_fn_verify::{
     ExtractedFnMeta, FnVerificationSummary, IncrementalRustReport, ObligationStatus,

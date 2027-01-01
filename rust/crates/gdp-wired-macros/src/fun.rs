@@ -1,6 +1,6 @@
 use crate::expr::{
-    emit_ir_c, emit_ir_e, emit_ir_opt, emit_rust_bool, validate_expr, ContextKind, Expr, Scope,
-    ValKind,
+    emit_ir_c, emit_ir_e, emit_ir_int, emit_ir_opt, emit_ir_variant, emit_rust_bool, validate_expr,
+    ContextKind, Expr, Scope, ValKind,
 };
 use crate::rule::{
     check_assigned_kind, emit_ir_law, emit_optional_conjunction, emit_rust_typed, insert_unique,
@@ -436,20 +436,44 @@ pub fn expand_gdp_fun(input: TokenStream) -> Result<TokenStream> {
     let mut ir_state_inits = Vec::new();
     for r in &spec.returns {
         let rname = r.name.to_string();
-        if matches!(r.ty, FieldType::OptionNat) {
-            let (p_ir, v_ir) = emit_ir_opt(ir, &r.init, &scope, ContextKind::FunReturn, &[]);
-            let some_name = format!("out.{rname}$some");
-            let val_name = format!("out.{rname}");
-            ir_state_inits.push(quote! {
-                __m.state.insert(::std::string::String::from(#some_name), #p_ir);
-                __m.state.insert(::std::string::String::from(#val_name), #v_ir);
-            });
-        } else {
-            let val_name = format!("out.{rname}");
-            let e_ir = emit_ir_e(ir, &r.init, &scope, ContextKind::FunReturn, &[]);
-            ir_state_inits.push(quote! {
-                __m.state.insert(::std::string::String::from(#val_name), #e_ir);
-            });
+        match &r.ty {
+            FieldType::OptionNat => {
+                let (p_ir, v_ir) = emit_ir_opt(ir, &r.init, &scope, ContextKind::FunReturn, &[]);
+                let some_name = format!("out.{rname}$some");
+                let val_name = format!("out.{rname}");
+                ir_state_inits.push(quote! {
+                    __m.state.insert(::std::string::String::from(#some_name), #p_ir);
+                    __m.state.insert(::std::string::String::from(#val_name), #v_ir);
+                });
+            }
+            FieldType::Int | FieldType::Decimal(_) => {
+                let (p_ir, n_ir) = emit_ir_int(ir, &r.init, &scope, ContextKind::FunReturn, &[]);
+                let pos_name = format!("out.{rname}");
+                let neg_name = format!("out.{rname}$neg");
+                ir_state_inits.push(quote! {
+                    let __pos = #p_ir;
+                    let __neg = #n_ir;
+                    __m.state.insert(::std::string::String::from(#pos_name), #ir::E::sub(__pos.clone(), __neg.clone()));
+                    __m.state.insert(::std::string::String::from(#neg_name), #ir::E::sub(__neg, __pos));
+                });
+            }
+            FieldType::Variant(_) => {
+                let (t_ir, v_ir) =
+                    emit_ir_variant(ir, &r.init, &scope, ContextKind::FunReturn, &[]);
+                let tag_name = format!("out.{rname}$tag");
+                let val_name = format!("out.{rname}$val");
+                ir_state_inits.push(quote! {
+                    __m.state.insert(::std::string::String::from(#tag_name), #t_ir);
+                    __m.state.insert(::std::string::String::from(#val_name), #v_ir);
+                });
+            }
+            _ => {
+                let val_name = format!("out.{rname}");
+                let e_ir = emit_ir_e(ir, &r.init, &scope, ContextKind::FunReturn, &[]);
+                ir_state_inits.push(quote! {
+                    __m.state.insert(::std::string::String::from(#val_name), #e_ir);
+                });
+            }
         }
     }
 

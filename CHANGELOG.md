@@ -3,6 +3,22 @@
 What changed since the first public release, 0.6.0 (2026-10-18). Times are measured on Modal (2 vCPU per job unless
 noted), each with the command that reproduces it.
 
+## 0.78.0
+
+### Added
+
+- **Wave 1 — Full C23 SDK, `gdp-wired-ffi`, and FTLC `.gdpfun` Decision Parity (`c/`, `rust/crates/gdp-wired-ffi/`, `rust/crates/gdp-wired-solver/`, `docs/C_SDK_COVERAGE.md`):**
+  - **Stateless decision proving & `DirectFn` arithmetic (`div`/`mod`/`const`):** Exported `decision_goals` in `gdp-wired-solver`, added `prove_decision` and `emit_c` RPCs in `gdp-wired-ffi` (with automatic `Certificate::Goals` lowering fallback for machines using `sums`/`counts`/`leasts`/`relations` so pure-C23 `gdp_wired_kernel.c` locally seals every proof with zero solver trust).
+  - **Complete C23 SDK surface (`c/include/gdp_wired.h`, `c/src/gdp_wired_kernel.c`, `c/src/gdp_wired_ffi_bridge.c`):** Added `gdp_fun_builder_t` + `gdp_bridge_prove_decision`, `gdp_rb_div`/`gdp_rb_mod`/`gdp_rb_const_fn` (auto-emitting Euclidean division `facts`), bounded/typed domains (`UpTo`, `Bool`, `Choice`, `Option`), `maps`/`inputMaps`/`sums`/`counts`, tuples (`GDP_E_TUP`/`GDP_E_PROJ`), rich condition helpers (`implies`/`iff`/`in_range`/`is_choice`/`is_some`/`is_none`), `gdp_bridge_prove_loop`, `gdp_bridge_prove_fold`, and `gdp_bridge_emit_c`. Verified 0 warnings across FTLC `0.6.1`, Clang, GCC, and C++23 (`130/130` in `c/tests/test_sdk_workflows.c`).
+  - **FTLC `.gdpfun` compiler plugin support (`c/ftlc-plugin/gdp_plugin.cpp`, `c/ftlc-plugin/test.sh`):** Added compile-time proving, kernel verification, counterexample refutation diagnostics, native C23/C++23 `*_eval` + `div`/`mod` emission, and `[[gdp::shield]]` gating for `.gdpfun` / `"kind": "decision"` artifacts (`21/21` FTLC plugin tests passing).
+- **Wave 2 — Rust Rich DSL Types & Core Workflows Parity (`rust/crates/gdp-wired-ir/`, `rust/crates/gdp-wired-macros/`, `rust/crates/gdp-wired-workflows/`, `rust/crates/gdp-wired/`):**
+  - **Programmatic & proc-macro rich types (`rich_types.rs`, `variant.rs`):** Added `IntTerm`, `DecimalTerm` (with `RoundingMode`: `HalfUp`, `HalfEven`, `HalfDown`, `HalfAway`), `FixedWordTerm` (with `OverflowMode`), `VariantTerm`, `#[derive(GdpVariant)]`, and proc-macro `Int`/`i64`, `Decimal<PLACES>`, `FixedWord<8|16|32>`, and `Variant<Enum>` across `gdp_rule!`, `gdp_fun!`, and `gdp_chart!`.
+  - **Core workflows in Rust (`compose.rs`, `relational.rs`, `mutate.rs`, `prove_never_ends`):** Added `product`, `interleave`, `refinement`, `prove_refinement`, `steps`, `two_runs`, `prove_two_runs`, `side`, `side_law`, `agree_laws`, `noninterference`, `isolation`, `agreement`, `derive_machine_mutants`, `check_law_mutations`, and `prove_never_ends` (re-exported in `gdp_wired` and `gdp_wired::prelude`).
+- **Wave 3 — Symmetric Lean 4.37.1 Emission across Rust, C23, and TypeScript (`emit_lean.rs`, `gdp-wired-ffi`, `c/`, `lean-kernel/emit.ts`):**
+  - **Pure-Rust Lean 4.37.1 emitter & handoff generator (`gdp_wired_workflows::emit_lean`):** Added `emit_lean_goals`, `emit_lean_certificate`, `emit_lean_machine`, and `emit_lean_handoff` matching `lean-kernel/emit.ts` and `lean-kernel/handoff-spec.ts` 1:1.
+  - **FFI & C23 Lean 4 export (`emit_lean`, `emit_lean_handoff`):** Added `gdp_bridge_emit_lean`, `gdp_bridge_prove_and_emit_lean`, and `gdp_bridge_emit_lean_handoff`; verified C23-emitted Lean 4 proofs replay cleanly under real Lean `4.37.1` (`by decide +kernel`, standard axioms only).
+  - **Symmetric TypeScript emitter facade (`lean-kernel/emit.ts`):** Added additive `emitLean` and `emitLeanHandoff` exports on `gdp-wired/lean`.
+
 ## 0.77.1
 
 ### Changed

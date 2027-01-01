@@ -1,6 +1,7 @@
 use crate::expr::{
-    emit_ir_c, emit_ir_e, emit_ir_opt, emit_rust_bool, emit_rust_opt, emit_rust_u64, validate_expr,
-    ContextKind, Expr, Scope, ValKind,
+    emit_ir_c, emit_ir_e, emit_ir_int, emit_ir_opt, emit_ir_variant, emit_rust_bool, emit_rust_i64,
+    emit_rust_opt, emit_rust_u64, emit_rust_variant, validate_expr, ContextKind, Expr, Scope,
+    ValKind,
 };
 use crate::types::{parse_field_decls, parse_map_decls, FieldDecl, FieldType, MapDecl};
 use crate::util::{
@@ -1267,18 +1268,40 @@ pub fn expand_gdp_rule(input: TokenStream) -> Result<TokenStream> {
     let mut ir_state_inits = Vec::new();
     for s in &spec.state {
         let sname = s.name.to_string();
-        if matches!(s.ty, FieldType::OptionNat) {
-            let (p_ir, v_ir) = emit_ir_opt(ir, &s.init, &scope, ContextKind::Init, &[]);
-            let some_name = format!("{sname}$some");
-            ir_state_inits.push(quote! {
-                __m.state.insert(::std::string::String::from(#some_name), #p_ir);
-                __m.state.insert(::std::string::String::from(#sname), #v_ir);
-            });
-        } else {
-            let e_ir = emit_ir_e(ir, &s.init, &scope, ContextKind::Init, &[]);
-            ir_state_inits.push(quote! {
-                __m.state.insert(::std::string::String::from(#sname), #e_ir);
-            });
+        match &s.ty {
+            FieldType::OptionNat => {
+                let (p_ir, v_ir) = emit_ir_opt(ir, &s.init, &scope, ContextKind::Init, &[]);
+                let some_name = format!("{sname}$some");
+                ir_state_inits.push(quote! {
+                    __m.state.insert(::std::string::String::from(#some_name), #p_ir);
+                    __m.state.insert(::std::string::String::from(#sname), #v_ir);
+                });
+            }
+            FieldType::Int | FieldType::Decimal(_) => {
+                let (p_ir, n_ir) = emit_ir_int(ir, &s.init, &scope, ContextKind::Init, &[]);
+                let neg_name = format!("{sname}$neg");
+                ir_state_inits.push(quote! {
+                    let __pos = #p_ir;
+                    let __neg = #n_ir;
+                    __m.state.insert(::std::string::String::from(#sname), #ir::E::sub(__pos.clone(), __neg.clone()));
+                    __m.state.insert(::std::string::String::from(#neg_name), #ir::E::sub(__neg, __pos));
+                });
+            }
+            FieldType::Variant(_) => {
+                let (t_ir, v_ir) = emit_ir_variant(ir, &s.init, &scope, ContextKind::Init, &[]);
+                let tag_name = format!("{sname}$tag");
+                let val_name = format!("{sname}$val");
+                ir_state_inits.push(quote! {
+                    __m.state.insert(::std::string::String::from(#tag_name), #t_ir);
+                    __m.state.insert(::std::string::String::from(#val_name), #v_ir);
+                });
+            }
+            _ => {
+                let e_ir = emit_ir_e(ir, &s.init, &scope, ContextKind::Init, &[]);
+                ir_state_inits.push(quote! {
+                    __m.state.insert(::std::string::String::from(#sname), #e_ir);
+                });
+            }
         }
     }
 
@@ -1350,18 +1373,40 @@ pub fn expand_gdp_rule(input: TokenStream) -> Result<TokenStream> {
             StepStmt::Scalar { target, value } => {
                 let tname = target.to_string();
                 let ty = scope.find_state(&tname).unwrap();
-                if matches!(ty, FieldType::OptionNat) {
-                    let (p_ir, v_ir) = emit_ir_opt(ir, value, &scope, ContextKind::Step, &[]);
-                    let some_name = format!("{tname}$some");
-                    ir_step_state_entries.push(quote! {
-                        __step_state.insert(::std::string::String::from(#some_name), #p_ir);
-                        __step_state.insert(::std::string::String::from(#tname), #v_ir);
-                    });
-                } else {
-                    let e_ir = emit_ir_e(ir, value, &scope, ContextKind::Step, &[]);
-                    ir_step_state_entries.push(quote! {
-                        __step_state.insert(::std::string::String::from(#tname), #e_ir);
-                    });
+                match ty {
+                    FieldType::OptionNat => {
+                        let (p_ir, v_ir) = emit_ir_opt(ir, value, &scope, ContextKind::Step, &[]);
+                        let some_name = format!("{tname}$some");
+                        ir_step_state_entries.push(quote! {
+                            __step_state.insert(::std::string::String::from(#some_name), #p_ir);
+                            __step_state.insert(::std::string::String::from(#tname), #v_ir);
+                        });
+                    }
+                    FieldType::Int | FieldType::Decimal(_) => {
+                        let (p_ir, n_ir) = emit_ir_int(ir, value, &scope, ContextKind::Step, &[]);
+                        let neg_name = format!("{tname}$neg");
+                        ir_step_state_entries.push(quote! {
+                            let __pos = #p_ir;
+                            let __neg = #n_ir;
+                            __step_state.insert(::std::string::String::from(#tname), #ir::E::sub(__pos.clone(), __neg.clone()));
+                            __step_state.insert(::std::string::String::from(#neg_name), #ir::E::sub(__neg, __pos));
+                        });
+                    }
+                    FieldType::Variant(_) => {
+                        let (t_ir, v_ir) = emit_ir_variant(ir, value, &scope, ContextKind::Step, &[]);
+                        let tag_name = format!("{tname}$tag");
+                        let val_name = format!("{tname}$val");
+                        ir_step_state_entries.push(quote! {
+                            __step_state.insert(::std::string::String::from(#tag_name), #t_ir);
+                            __step_state.insert(::std::string::String::from(#val_name), #v_ir);
+                        });
+                    }
+                    _ => {
+                        let e_ir = emit_ir_e(ir, value, &scope, ContextKind::Step, &[]);
+                        ir_step_state_entries.push(quote! {
+                            __step_state.insert(::std::string::String::from(#tname), #e_ir);
+                        });
+                    }
                 }
             }
             StepStmt::MapPoint { map, key, value } => {
@@ -1662,12 +1707,48 @@ pub fn check_assigned_kind(
                 ));
             }
         }
-        FieldType::Nat | FieldType::UpTo(_) | FieldType::Choice(_) => {
+        FieldType::Int | FieldType::Decimal(_) => {
+            if !matches!(actual, ValKind::Int | ValKind::Nat) {
+                return Err(Error::new(
+                    val_span,
+                    format!(
+                        "field `{target}` expects a signed integer (`Int`/`Decimal`) or natural expression"
+                    ),
+                ));
+            }
+        }
+        FieldType::Variant(_) => {
+            if !matches!(actual, ValKind::Variant | ValKind::Nat) {
+                return Err(Error::new(
+                    val_span,
+                    format!(
+                        "field `{target}` has type `Variant<...>`; expected a variant value or constructor"
+                    ),
+                ));
+            }
+        }
+        FieldType::Nat | FieldType::UpTo(_) | FieldType::FixedWord(_) | FieldType::Choice(_) => {
             if actual == ValKind::Opt {
                 return Err(Error::new(
                     val_span,
                     format!(
                         "field `{target}` cannot be assigned an `Option<Nat>`; use `.unwrap_or(default)` or `.value()`"
+                    ),
+                ));
+            }
+            if actual == ValKind::Int {
+                return Err(Error::new(
+                    val_span,
+                    format!(
+                        "field `{target}` is non-negative (`Nat`/`UpTo`/`FixedWord`); use `.clamped()` or `.abs()` to convert from `Int`"
+                    ),
+                ));
+            }
+            if actual == ValKind::Variant {
+                return Err(Error::new(
+                    val_span,
+                    format!(
+                        "field `{target}` cannot be assigned a `Variant`; use `.tag()` or `.payload()`"
                     ),
                 ));
             }
@@ -1688,7 +1769,11 @@ pub fn emit_rust_typed(
     match ty {
         FieldType::Bool => emit_rust_bool(expr, scope, ctx, bound),
         FieldType::OptionNat => emit_rust_opt(expr, scope, ctx, bound),
-        FieldType::Nat | FieldType::UpTo(_) => emit_rust_u64(expr, scope, ctx, bound),
+        FieldType::Int | FieldType::Decimal(_) => emit_rust_i64(expr, scope, ctx, bound),
+        FieldType::Variant(_) => emit_rust_variant(expr, scope, ctx, bound),
+        FieldType::Nat | FieldType::UpTo(_) | FieldType::FixedWord(_) => {
+            emit_rust_u64(expr, scope, ctx, bound)
+        }
         FieldType::Choice(_) => {
             let v = emit_rust_u64(expr, scope, ctx, bound);
             ty.from_native_val(v, field_name, fallible)

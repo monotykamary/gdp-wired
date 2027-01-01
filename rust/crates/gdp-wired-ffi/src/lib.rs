@@ -14,27 +14,29 @@ use gdp_wired_discover::{
     InferOptions, Inferred, find_rank, infer_laws, minimize_run, prove_k_induction_with_k,
 };
 use gdp_wired_interchange::{
-    Certificate, Rank, check_document, from_interchange, to_interchange, try_goals_of,
+    Certificate, GoalCert, Rank, check_document, from_interchange, to_interchange, try_goals_of,
 };
 use gdp_wired_ir::{
     C, Counterexample, E, Fold, KInduction, Law, LawsProof, Lin, Liveness, Loop, Machine, Step,
     StepLaw, StepProof, Tree, Verdict, WorkBudget, search,
 };
-use gdp_wired_kernel::column_term;
+use gdp_wired_kernel::{column_term, obligations};
 use gdp_wired_solver::{
-    BvCond, BvVerdict, ProveOptions, prove_bv_law, prove_fold, prove_laws, prove_liveness,
-    prove_loop, prove_step_laws,
+    BvCond, BvVerdict, ProveOptions, decision_goals, prove_bv_law, prove_decision, prove_fold,
+    prove_laws, prove_liveness, prove_loop, prove_step_laws,
 };
 use gdp_wired_workflows::{
     AuditReport, BoundDirection, BoundsReport, BvSafetyReport, CheckConflictsOptions,
-    ConflictReport, DepGraph, DiffOptions, DiffRulesResult, EffectPolicy, EmitRsOptions,
-    EmitRsResult, InvalidationPlan, LoopSafetyReport, MachineEntry, MigrationOptions,
-    MigrationResult, MirEffectReport, MirSafetyReport, ProphecyReport, RustFnVerifyOptions,
-    SafetyReport, SynthesizeGuardOptions, UnifiedRustReport, UnsafeStructReport,
-    analyze_rust_effects_with_policy, audit_rule, bounds_of, check_conflicts,
+    ConflictReport, DepGraph, DiffOptions, DiffRulesResult, EffectPolicy, EmitCOptions,
+    EmitCResult, EmitLeanHandoffOptions, EmitLeanOptions, EmitLeanResult, EmitRsOptions,
+    EmitRsResult, InvalidationPlan, LeanHandoffBundle, LoopSafetyReport, MachineEntry,
+    MigrationOptions, MigrationResult, MirEffectReport, MirSafetyReport, ProphecyReport,
+    RustFnVerifyOptions, SafetyReport, SynthesizeGuardOptions, UnifiedRustReport,
+    UnsafeStructReport, analyze_rust_effects_with_policy, audit_rule, bounds_of, check_conflicts,
     check_rust_bv_safety, check_rust_loop_safety, check_rust_mir_safety, check_rust_safety,
-    compute_invalidation, diff_rules, emit_rust, prove_migration, synthesize_guard,
-    verify_prophecy_rust, verify_rust_functions_with_options, verify_unsafe_struct_rust,
+    compute_invalidation, diff_rules, emit_c_with_laws, emit_lean_certificate, emit_lean_handoff,
+    emit_rust, prove_migration, synthesize_guard, verify_prophecy_rust,
+    verify_rust_functions_with_options, verify_unsafe_struct_rust,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -335,6 +337,14 @@ pub enum RpcRequest {
         infer: Option<bool>,
     },
 
+    #[serde(rename = "prove_decision")]
+    ProveDecision {
+        machine: Machine,
+        laws: Vec<Law>,
+        #[serde(default)]
+        budget: Option<u64>,
+    },
+
     #[serde(rename = "prove_step_laws")]
     ProveStepLaws {
         machine: Machine,
@@ -525,6 +535,44 @@ pub enum RpcRequest {
         no_std: Option<bool>,
         #[serde(default)]
         provenance_laws: Vec<(String, bool, bool)>,
+    },
+
+    #[serde(rename = "emit_c")]
+    EmitC {
+        machine: Machine,
+        #[serde(default)]
+        laws: Vec<Law>,
+        #[serde(default)]
+        prefix: Option<String>,
+        #[serde(default)]
+        provenance_laws: Vec<(String, bool, bool)>,
+        #[serde(default)]
+        map_capacity: Option<usize>,
+        #[serde(default)]
+        allow_unproven: Option<bool>,
+    },
+
+    #[serde(rename = "emit_lean")]
+    EmitLean {
+        doc: Value,
+        #[serde(default)]
+        module_name: Option<String>,
+        #[serde(default)]
+        check_by: Option<String>,
+    },
+
+    #[serde(rename = "emit_lean_handoff")]
+    EmitLeanHandoff {
+        machine: Machine,
+        id: String,
+        #[serde(default)]
+        defs: Option<String>,
+        #[serde(default)]
+        permitted_axioms: Option<Vec<String>>,
+        #[serde(default)]
+        enable_nanoda: Option<bool>,
+        #[serde(default)]
+        include_built_ins: Option<bool>,
     },
 }
 
@@ -800,6 +848,42 @@ fn prove_opts_for(budget: Option<u64>) -> ProveOptions {
     }
 }
 
+/// Encode a proven `Laws` certificate into Interchange JSON.
+/// When the machine uses extended fields not representable in Interchange 1.2 `laws`
+/// (such as `sums`, `counts`, `leasts`, or `relations`), lower to `Certificate::Goals`
+/// so pure-C23 `gdp_wired_kernel.c` can still re-verify every proof tree directly.
+fn cert_for_laws(
+    machine: &Machine,
+    laws: &[Law],
+    proof: &gdp_wired_ir::LawsProof,
+) -> Option<Value> {
+    if let Ok(v) = to_interchange(
+        &Certificate::Laws {
+            machine: machine.clone(),
+            laws: laws.to_vec(),
+            proof: proof.clone(),
+        },
+        None,
+    ) {
+        return Some(v);
+    }
+    let goals = obligations(machine, laws, &proof.instances, None).ok()?;
+    let goal_certs: Vec<GoalCert> = goals
+        .into_iter()
+        .filter_map(|goal| {
+            proof
+                .trees
+                .get(&goal.name)
+                .cloned()
+                .map(|tree| GoalCert { goal, tree })
+        })
+        .collect();
+    if goal_certs.is_empty() {
+        return None;
+    }
+    to_interchange(&Certificate::Goals { goals: goal_certs }, None).ok()
+}
+
 /// Pure-Rust JSON RPC dispatcher suitable for both FFI and direct unit testing without raw pointers.
 pub fn dispatch_json(req_json: &str) -> String {
     let req: RpcRequest = match serde_json::from_str(req_json) {
@@ -840,7 +924,11 @@ pub fn dispatch_request(req: RpcRequest) -> RpcResponse {
                 "rust-fn-verify",
                 "fast-domain-prepass",
                 "incremental-proof-cache",
-                "emit-rust"
+                "decision-proving",
+                "emit-rust",
+                "emit-c",
+                "emit-lean",
+                "emit-lean-handoff"
             ]
         })),
 
@@ -869,17 +957,10 @@ pub fn dispatch_request(req: RpcRequest) -> RpcResponse {
             let mut opts = prove_opts_for(budget);
             let direct = prove_laws(&machine, &laws, &mut opts);
             if direct.proven && direct.checked {
-                let cert = direct.proof.as_ref().and_then(|proof| {
-                    to_interchange(
-                        &Certificate::Laws {
-                            machine: machine.clone(),
-                            laws: laws.clone(),
-                            proof: proof.clone(),
-                        },
-                        None,
-                    )
-                    .ok()
-                });
+                let cert = direct
+                    .proof
+                    .as_ref()
+                    .and_then(|proof| cert_for_laws(&machine, &laws, proof));
                 let mut dto = VerdictDto::from_verdict(&direct, cert);
                 if infer == Some(true) {
                     dto.inferred_laws = Some(Vec::new());
@@ -896,15 +977,7 @@ pub fn dispatch_request(req: RpcRequest) -> RpcResponse {
                     inferred.verdict.proof.as_ref().and_then(|proof| {
                         let mut combined = laws.clone();
                         combined.extend(inferred.laws.iter().cloned());
-                        to_interchange(
-                            &Certificate::Laws {
-                                machine: machine.clone(),
-                                laws: combined,
-                                proof: proof.clone(),
-                            },
-                            None,
-                        )
-                        .ok()
+                        cert_for_laws(&machine, &combined, proof)
                     })
                 } else {
                     None
@@ -914,6 +987,65 @@ pub fn dispatch_request(req: RpcRequest) -> RpcResponse {
                 return RpcResponse::ok(&dto);
             }
             RpcResponse::ok(&VerdictDto::from_verdict(&direct, None))
+        }
+
+        RpcRequest::ProveDecision {
+            machine,
+            laws,
+            budget,
+        } => {
+            let mut opts = prove_opts_for(budget);
+            let verdict = prove_decision(&machine, &laws, &mut opts);
+            let cert = if verdict.proven && verdict.checked {
+                if let Some(sp) = verdict.step_proof.as_ref() {
+                    let sls: Vec<StepLaw> = laws
+                        .iter()
+                        .map(|l| StepLaw {
+                            name: l.name.clone(),
+                            when: None,
+                            then: l.holds.clone(),
+                            forall: l.forall.clone(),
+                            keys: l.keys.clone(),
+                            steps: Some(1),
+                        })
+                        .collect();
+                    to_interchange(
+                        &Certificate::StepLaws {
+                            machine: machine.clone(),
+                            laws: Vec::new(),
+                            step_laws: sls,
+                            proof: sp.clone(),
+                        },
+                        None,
+                    )
+                    .ok()
+                } else if let Some(proof) = verdict.proof.as_ref() {
+                    if obligations(&machine, &laws, &IndexMap::new(), None).is_ok() {
+                        cert_for_laws(&machine, &laws, proof)
+                    } else if let Some(goals) = decision_goals(&machine, &laws, opts.max_instances)
+                    {
+                        let goal_certs: Option<Vec<GoalCert>> = goals
+                            .into_iter()
+                            .map(|goal| {
+                                proof.trees.get(&goal.name).cloned().map(|tree| GoalCert {
+                                    goal,
+                                    tree,
+                                })
+                            })
+                            .collect();
+                        goal_certs.and_then(|gc| {
+                            to_interchange(&Certificate::Goals { goals: gc }, None).ok()
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            RpcResponse::ok(&VerdictDto::from_verdict(&verdict, cert))
         }
 
         RpcRequest::ProveStepLaws {
@@ -1295,6 +1427,77 @@ pub fn dispatch_request(req: RpcRequest) -> RpcResponse {
                 Ok(res) => {
                     let res: EmitRsResult = res;
                     RpcResponse::ok(&res)
+                }
+                Err(e) => RpcResponse::err(e),
+            }
+        }
+
+        RpcRequest::EmitC {
+            machine,
+            laws,
+            prefix,
+            provenance_laws,
+            map_capacity,
+            allow_unproven,
+        } => {
+            let mut opts = EmitCOptions {
+                prefix,
+                provenance_laws,
+                allow_unproven: allow_unproven.unwrap_or(false),
+                ..EmitCOptions::default()
+            };
+            if let Some(cap) = map_capacity {
+                opts.map_capacity = cap.max(1);
+            }
+            match emit_c_with_laws(&machine, &laws, &opts) {
+                Ok(res) => {
+                    let res: EmitCResult = res;
+                    RpcResponse::ok(&res)
+                }
+                Err(e) => RpcResponse::err(e),
+            }
+        }
+
+        RpcRequest::EmitLean {
+            doc,
+            module_name,
+            check_by,
+        } => match from_interchange(&doc) {
+            Ok((cert, _, _)) => {
+                let opts = EmitLeanOptions {
+                    module_name,
+                    check_by,
+                };
+                match emit_lean_certificate(&cert, &opts) {
+                    Ok(res) => {
+                        let res: EmitLeanResult = res;
+                        RpcResponse::ok(&res)
+                    }
+                    Err(e) => RpcResponse::err(e),
+                }
+            }
+            Err(e) => RpcResponse::err(e.to_string()),
+        },
+
+        RpcRequest::EmitLeanHandoff {
+            machine,
+            id,
+            defs,
+            permitted_axioms,
+            enable_nanoda,
+            include_built_ins,
+        } => {
+            let opts = EmitLeanHandoffOptions {
+                id,
+                defs,
+                permitted_axioms,
+                enable_nanoda: enable_nanoda.unwrap_or(false),
+                include_built_ins: include_built_ins.unwrap_or(false),
+            };
+            match emit_lean_handoff(&machine, &opts) {
+                Ok(bundle) => {
+                    let bundle: LeanHandoffBundle = bundle;
+                    RpcResponse::ok(&bundle)
                 }
                 Err(e) => RpcResponse::err(e),
             }
@@ -1845,5 +2048,215 @@ mod tests {
         assert_eq!(iv["dirty_defs"], json!(["leaf"]));
         assert_eq!(iv["cutoff_defs"], json!(["leaf"]));
         assert_eq!(iv["clean_defs"], json!(["caller"]));
+    }
+
+    #[test]
+    fn ffi_prove_decision_and_emit_c() {
+        use gdp_wired_ir::{DirectFn, FnDef};
+
+        // 1. Stateless decision with inputs & flags (returns Interchange `goals` certificate)
+        let mut flags = IndexMap::new();
+        flags.insert(
+            "allow".to_string(),
+            C::and(vec![
+                C::le(E::var("role"), E::konst(2)),
+                C::eq(E::var("role"), E::konst(2)),
+            ]),
+        );
+        let m_flags = Machine {
+            name: "role_gate".to_string(),
+            params: vec![],
+            inputs: vec!["role".to_string()],
+            state: IndexMap::new(),
+            step: StepDef {
+                flags: Some(flags),
+                state: None,
+                maps: None,
+            },
+            assume: Some(C::le(E::var("role"), E::konst(2))),
+            ..Machine::default()
+        };
+        let l_flags = vec![Law::new(
+            "only_admin_allowed",
+            C::implies(C::flag("allow"), C::eq(E::var("role"), E::konst(2))),
+        )];
+        let r1 = call_val(json!({
+            "op": "prove_decision",
+            "machine": m_flags,
+            "laws": l_flags,
+        }));
+        assert!(r1.ok, "prove_decision (flags) failed: {:?}", r1.error);
+        let v1 = r1.result.unwrap();
+        assert_eq!(v1["proven"], true);
+        assert_eq!(v1["checked"], true);
+        let cert1 = v1["certificate"].clone();
+        assert_eq!(cert1["kind"], "goals");
+        let chk1 = call_val(json!({ "op": "check_document", "doc": cert1 }));
+        assert!(chk1.ok && chk1.result.unwrap()["accepted"] == true);
+
+        // 2. gdp_fun!-style decision with DirectFn::Div + DirectFn::Mod (returns `laws` cert)
+        let mut fns = IndexMap::new();
+        fns.insert(
+            "__div_4".to_string(),
+            FnDef {
+                js: "(x) => Math.floor(x / 4)".to_string(),
+                lean: None,
+                recur: None,
+                arity: Some(1),
+                call: None,
+                direct: Some(Box::new(DirectFn::Div { divisor: 4 })),
+            },
+        );
+        fns.insert(
+            "__mod_4".to_string(),
+            FnDef {
+                js: "(x) => x % 4".to_string(),
+                lean: None,
+                recur: None,
+                arity: Some(1),
+                call: None,
+                direct: Some(Box::new(DirectFn::Mod { divisor: 4 })),
+            },
+        );
+        let mut state = IndexMap::new();
+        state.insert("q".to_string(), E::get("__div_4", E::var("x")));
+        state.insert("r".to_string(), E::get("__mod_4", E::var("x")));
+        let facts = vec![
+            Law::forall(
+                "__mod_4: euclid",
+                "x$m",
+                C::eq(
+                    E::var("x$m"),
+                    E::add(
+                        E::mul(4, E::get("__div_4", E::var("x$m"))),
+                        E::get("__mod_4", E::var("x$m")),
+                    ),
+                ),
+            ),
+            Law::forall(
+                "__mod_4: bound",
+                "x$m",
+                C::lt(E::get("__mod_4", E::var("x$m")), E::konst(4)),
+            ),
+        ];
+        let m_divmod = Machine {
+            name: "divmod4".to_string(),
+            params: vec!["x".to_string()],
+            inputs: vec![],
+            state,
+            fns: Some(fns),
+            facts: Some(facts),
+            ..Machine::default()
+        };
+        let l_divmod = vec![
+            Law::new(
+                "reconstruct",
+                C::eq(E::add(E::mul(4, E::var("q")), E::var("r")), E::var("x")),
+            ),
+            Law::new("rem_lt_4", C::lt(E::var("r"), E::konst(4))),
+        ];
+        let r2 = call_val(json!({
+            "op": "prove_decision",
+            "machine": m_divmod,
+            "laws": l_divmod,
+        }));
+        assert!(r2.ok, "prove_decision (div/mod) failed: {:?}", r2.error);
+        let v2 = r2.result.unwrap();
+        assert_eq!(v2["proven"], true);
+        assert_eq!(v2["checked"], true);
+        let cert2 = v2["certificate"].clone();
+        assert!(
+            cert2["kind"] == "laws" || cert2["kind"] == "goals",
+            "expected laws or goals cert, got {:?}",
+            cert2["kind"]
+        );
+        let lowered = call_val(json!({ "op": "goals_of", "doc": cert2 }));
+        assert!(lowered.ok, "goals_of(divmod) failed: {:?}", lowered.error);
+        let lowered_doc = lowered.result.unwrap();
+        assert_eq!(lowered_doc["kind"], "goals");
+        let chk2 = call_val(json!({ "op": "check_document", "doc": lowered_doc }));
+        assert!(chk2.ok && chk2.result.unwrap()["accepted"] == true);
+
+        // 3. Refuted decision returns sat + witness
+        let bad_law = vec![Law::new("bad_rem", C::lt(E::var("r"), E::konst(3)))];
+        let r3 = call_val(json!({
+            "op": "prove_decision",
+            "machine": m_divmod,
+            "laws": bad_law,
+        }));
+        assert!(r3.ok);
+        let v3 = r3.result.unwrap();
+        assert_eq!(v3["proven"], false);
+        assert_eq!(v3["stuck"], "sat");
+        assert!(v3["witness"].is_object());
+
+        // 4. emit_c RPC (proven succeeds; unproven refused unless allow_unproven)
+        let (m_budget, l_budget) = budget_machine_and_law();
+        let ec_ok = call_val(json!({
+            "op": "emit_c",
+            "machine": m_budget,
+            "laws": [l_budget.clone()],
+            "prefix": "ffi_budget",
+            "provenance_laws": [["bounded", true, true]],
+        }));
+        assert!(ec_ok.ok, "emit_c failed: {:?}", ec_ok.error);
+        let ec_val = ec_ok.result.unwrap();
+        assert_eq!(ec_val["all_proven"], true);
+        assert_eq!(ec_val["prefix"], "ffi_budget");
+        assert!(ec_val["source"].as_str().unwrap().contains("ffi_budget_step"));
+
+        let ec_refused = call_val(json!({
+            "op": "emit_c",
+            "machine": m_budget,
+            "laws": [l_budget],
+            "provenance_laws": [["bounded", false, false]],
+        }));
+        assert!(!ec_refused.ok);
+        assert!(ec_refused.error.unwrap().contains("refusing to emit unproven"));
+
+        // 5. emit_lean RPC from verified certificate
+        let el = call_val(json!({
+            "op": "emit_lean",
+            "doc": cert2,
+            "module_name": "DivMod4Lean",
+        }));
+        assert!(el.ok, "emit_lean failed: {:?}", el.error);
+        let elv = el.result.unwrap();
+        assert_eq!(elv["all_proven"], true);
+        assert_eq!(elv["module_name"], "DivMod4Lean");
+        assert!(elv["source"].as_str().unwrap().contains("by decide +kernel"));
+
+        // 6. emit_lean_handoff RPC for custom fn fact
+        let mut hfns = IndexMap::new();
+        hfns.insert(
+            "fee".to_string(),
+            FnDef {
+                js: "(x) => Math.floor(x / 10)".to_string(),
+                lean: Some("fun x => x / 10".to_string()),
+                recur: None,
+                arity: Some(1),
+                call: None,
+                direct: None,
+            },
+        );
+        let hm = Machine {
+            name: "fee_handoff_m".to_string(),
+            fns: Some(hfns),
+            facts: Some(vec![Law::forall(
+                "fee_le_x",
+                "x",
+                C::le(E::get("fee", E::var("x")), E::var("x")),
+            )]),
+            ..Machine::default()
+        };
+        let eh = call_val(json!({
+            "op": "emit_lean_handoff",
+            "machine": hm,
+            "id": "fee_ffi",
+        }));
+        assert!(eh.ok, "emit_lean_handoff failed: {:?}", eh.error);
+        let ehv = eh.result.unwrap();
+        assert_eq!(ehv["schema"], "gdp-wired/lean-handoff/v1");
+        assert!(ehv["spec_lean"].as_str().unwrap().contains("GdpHandoffSpec"));
     }
 }

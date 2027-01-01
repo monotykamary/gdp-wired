@@ -1,6 +1,6 @@
 use crate::expr::{
-    emit_ir_c, emit_ir_e, emit_ir_opt, emit_ir_phase_membership, emit_rust_bool, emit_rust_u64,
-    validate_expr, ContextKind, Expr, Scope, ValKind,
+    emit_ir_c, emit_ir_e, emit_ir_int, emit_ir_opt, emit_ir_phase_membership, emit_ir_variant,
+    emit_rust_bool, emit_rust_u64, validate_expr, ContextKind, Expr, Scope, ValKind,
 };
 use crate::rule::{
     check_assigned_kind, emit_forall_fields, emit_ir_law, emit_optional_conjunction,
@@ -1282,30 +1282,66 @@ pub fn expand_gdp_chart(input: TokenStream) -> Result<TokenStream> {
         rust_step_commit.push(quote!(self.state.#target_ident = #tmp_next;));
 
         // IR nested E::ite
-        if matches!(s.ty, FieldType::OptionNat) {
-            let some_name = format!("{sname}$some");
-            let mut p_acc = quote!(#ir::E::var(#some_name));
-            let mut v_acc = quote!(#ir::E::var(#sname));
-            for &(i, val_expr) in writers.iter().rev() {
-                let take_name = format!("take{i}");
-                let (p_ir, v_ir) = emit_ir_opt(ir, val_expr, &scope, ContextKind::Step, &[]);
-                p_acc = quote!(#ir::E::ite(#ir::C::flag(#take_name), #p_ir, #p_acc));
-                v_acc = quote!(#ir::E::ite(#ir::C::flag(#take_name), #v_ir, #v_acc));
+        match &s.ty {
+            FieldType::OptionNat => {
+                let some_name = format!("{sname}$some");
+                let mut p_acc = quote!(#ir::E::var(#some_name));
+                let mut v_acc = quote!(#ir::E::var(#sname));
+                for &(i, val_expr) in writers.iter().rev() {
+                    let take_name = format!("take{i}");
+                    let (p_ir, v_ir) = emit_ir_opt(ir, val_expr, &scope, ContextKind::Step, &[]);
+                    p_acc = quote!(#ir::E::ite(#ir::C::flag(#take_name), #p_ir, #p_acc));
+                    v_acc = quote!(#ir::E::ite(#ir::C::flag(#take_name), #v_ir, #v_acc));
+                }
+                ir_step_state_entries.push(quote! {
+                    __step_state.insert(::std::string::String::from(#some_name), #p_acc);
+                    __step_state.insert(::std::string::String::from(#sname), #v_acc);
+                });
             }
-            ir_step_state_entries.push(quote! {
-                __step_state.insert(::std::string::String::from(#some_name), #p_acc);
-                __step_state.insert(::std::string::String::from(#sname), #v_acc);
-            });
-        } else {
-            let mut e_acc = quote!(#ir::E::var(#sname));
-            for &(i, val_expr) in writers.iter().rev() {
-                let take_name = format!("take{i}");
-                let e_ir = emit_ir_e(ir, val_expr, &scope, ContextKind::Step, &[]);
-                e_acc = quote!(#ir::E::ite(#ir::C::flag(#take_name), #e_ir, #e_acc));
+            FieldType::Int | FieldType::Decimal(_) => {
+                let neg_name = format!("{sname}$neg");
+                let mut p_acc = quote!(#ir::E::var(#sname));
+                let mut n_acc = quote!(#ir::E::var(#neg_name));
+                for &(i, val_expr) in writers.iter().rev() {
+                    let take_name = format!("take{i}");
+                    let (p_ir, n_ir) = emit_ir_int(ir, val_expr, &scope, ContextKind::Step, &[]);
+                    p_acc = quote!(#ir::E::ite(#ir::C::flag(#take_name), #p_ir, #p_acc));
+                    n_acc = quote!(#ir::E::ite(#ir::C::flag(#take_name), #n_ir, #n_acc));
+                }
+                ir_step_state_entries.push(quote! {
+                    let __pos = #p_acc;
+                    let __neg = #n_acc;
+                    __step_state.insert(::std::string::String::from(#sname), #ir::E::sub(__pos.clone(), __neg.clone()));
+                    __step_state.insert(::std::string::String::from(#neg_name), #ir::E::sub(__neg, __pos));
+                });
             }
-            ir_step_state_entries.push(quote! {
-                __step_state.insert(::std::string::String::from(#sname), #e_acc);
-            });
+            FieldType::Variant(_) => {
+                let tag_name = format!("{sname}$tag");
+                let val_name = format!("{sname}$val");
+                let mut t_acc = quote!(#ir::E::var(#tag_name));
+                let mut v_acc = quote!(#ir::E::var(#val_name));
+                for &(i, val_expr) in writers.iter().rev() {
+                    let take_name = format!("take{i}");
+                    let (t_ir, v_ir) = emit_ir_variant(ir, val_expr, &scope, ContextKind::Step, &[]);
+                    t_acc = quote!(#ir::E::ite(#ir::C::flag(#take_name), #t_ir, #t_acc));
+                    v_acc = quote!(#ir::E::ite(#ir::C::flag(#take_name), #v_ir, #v_acc));
+                }
+                ir_step_state_entries.push(quote! {
+                    __step_state.insert(::std::string::String::from(#tag_name), #t_acc);
+                    __step_state.insert(::std::string::String::from(#val_name), #v_acc);
+                });
+            }
+            _ => {
+                let mut e_acc = quote!(#ir::E::var(#sname));
+                for &(i, val_expr) in writers.iter().rev() {
+                    let take_name = format!("take{i}");
+                    let e_ir = emit_ir_e(ir, val_expr, &scope, ContextKind::Step, &[]);
+                    e_acc = quote!(#ir::E::ite(#ir::C::flag(#take_name), #e_ir, #e_acc));
+                }
+                ir_step_state_entries.push(quote! {
+                    __step_state.insert(::std::string::String::from(#sname), #e_acc);
+                });
+            }
         }
     }
 
@@ -1445,18 +1481,40 @@ pub fn expand_gdp_chart(input: TokenStream) -> Result<TokenStream> {
     }];
     for s in &spec.state {
         let sname = s.name.to_string();
-        if matches!(s.ty, FieldType::OptionNat) {
-            let (p_ir, v_ir) = emit_ir_opt(ir, &s.init, &scope, ContextKind::Init, &[]);
-            let some_name = format!("{sname}$some");
-            ir_state_inits.push(quote! {
-                __m.state.insert(::std::string::String::from(#some_name), #p_ir);
-                __m.state.insert(::std::string::String::from(#sname), #v_ir);
-            });
-        } else {
-            let e_ir = emit_ir_e(ir, &s.init, &scope, ContextKind::Init, &[]);
-            ir_state_inits.push(quote! {
-                __m.state.insert(::std::string::String::from(#sname), #e_ir);
-            });
+        match &s.ty {
+            FieldType::OptionNat => {
+                let (p_ir, v_ir) = emit_ir_opt(ir, &s.init, &scope, ContextKind::Init, &[]);
+                let some_name = format!("{sname}$some");
+                ir_state_inits.push(quote! {
+                    __m.state.insert(::std::string::String::from(#some_name), #p_ir);
+                    __m.state.insert(::std::string::String::from(#sname), #v_ir);
+                });
+            }
+            FieldType::Int | FieldType::Decimal(_) => {
+                let (p_ir, n_ir) = emit_ir_int(ir, &s.init, &scope, ContextKind::Init, &[]);
+                let neg_name = format!("{sname}$neg");
+                ir_state_inits.push(quote! {
+                    let __pos = #p_ir;
+                    let __neg = #n_ir;
+                    __m.state.insert(::std::string::String::from(#sname), #ir::E::sub(__pos.clone(), __neg.clone()));
+                    __m.state.insert(::std::string::String::from(#neg_name), #ir::E::sub(__neg, __pos));
+                });
+            }
+            FieldType::Variant(_) => {
+                let (t_ir, v_ir) = emit_ir_variant(ir, &s.init, &scope, ContextKind::Init, &[]);
+                let tag_name = format!("{sname}$tag");
+                let val_name = format!("{sname}$val");
+                ir_state_inits.push(quote! {
+                    __m.state.insert(::std::string::String::from(#tag_name), #t_ir);
+                    __m.state.insert(::std::string::String::from(#val_name), #v_ir);
+                });
+            }
+            _ => {
+                let e_ir = emit_ir_e(ir, &s.init, &scope, ContextKind::Init, &[]);
+                ir_state_inits.push(quote! {
+                    __m.state.insert(::std::string::String::from(#sname), #e_ir);
+                });
+            }
         }
     }
 

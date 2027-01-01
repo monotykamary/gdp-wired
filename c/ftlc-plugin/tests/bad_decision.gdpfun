@@ -1,0 +1,29 @@
+{
+  "kind": "decision",
+  "machine": {
+    "name": "bad_divmod4",
+    "params": ["x"],
+    "inputs": [],
+    "state": {
+      "r": { "op": "get", "map": "__mod_4", "key": { "op": "var", "name": "x" } }
+    },
+    "step": {},
+    "fns": {
+      "__mod_4": {
+        "js": "(x) => x % 4",
+        "arity": 1,
+        "direct": { "kind": "mod", "divisor": 4 }
+      }
+    }
+  },
+  "laws": [
+    {
+      "name": "rem_lt_3_false",
+      "holds": {
+        "op": "<",
+        "a": { "op": "var", "name": "r" },
+        "b": { "op": "const", "value": 3 }
+      }
+    }
+  ]
+}

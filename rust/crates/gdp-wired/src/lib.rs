@@ -35,15 +35,17 @@ pub use gdp_wired_workflows as workflows;
 
 pub use gdp_wired_ir::{
     all, allowed, any, eval_c, eval_e, eval_law, init_state, max, min, not, search, step_state,
-    when, C, Cond, Counterexample, E, Env, Fairness, Helpful, Law, Liveness, Loop, Machine, MapRef,
-    Request, RuleBuilder, State, StepLaw, Term, Verdict, WorkBudget,
+    when, when_dec, when_int, when_variant, C, Cond, Counterexample, DecimalTerm, E, Env,
+    Fairness, FixedWordTerm, Helpful, IntTerm, Law, Liveness, Loop, Machine, MapRef, OverflowMode,
+    Recur, Request, RoundingMode, RuleBuilder, State, StepLaw, Term, VariantTerm, Verdict,
+    WorkBudget,
 };
 
 // =================================================================================================
 // Native Rust proc-macro DSL re-exports
 // =================================================================================================
 
-pub use gdp_wired_macros::{gdp_chart, gdp_fun, gdp_rule, GdpChoice};
+pub use gdp_wired_macros::{gdp_chart, gdp_fun, gdp_rule, GdpChoice, GdpVariant};
 
 // =================================================================================================
 // Zero-cost Ghosts of Departed Proofs (GDP) re-exports
@@ -67,51 +69,57 @@ pub use gdp_wired_interchange::{check_document, from_interchange, to_interchange
 pub use gdp_wired_kernel::{check_laws, check_rup, check_step_laws, refuse_cyclic};
 pub use gdp_wired_solver::{BvCond, BvExpr, BvVerdict, ProveOptions};
 pub use gdp_wired_workflows::{
-    always_allows_obligation, analyze_mir_effects, analyze_rust_effects,
+    agree_laws, agreement, always_allows_obligation, analyze_mir_effects, analyze_rust_effects,
     analyze_rust_effects_with_policy, arc_refcount_protocol, audit_rule, bounds_of,
-    bv_safety_assumptions, check_conflicts, check_mir_text, check_mir_text_with_options,
-    check_policy_obligation_at, check_rust_bv_safety, check_rust_bv_safety_with_budget,
-    check_rust_loop_safety, check_rust_mir_safety, check_rust_mir_safety_with_options,
-    check_rust_safety, check_rust_safety_with, compute_invalidation,
-    concurrent_protocol_assumptions, conform_trace, diff_rules, disjointness_obligation,
-    effect_mir_assumptions, emit_mir_for_rust_source, emit_rust, equivalence_obligation,
-    extract_rust_bv_obligations, extract_rust_fn_metadata, extract_rust_safety_obligations,
-    fin_var, format_trace_report, hash_bv_claim, hash_goal, hash_machine_laws,
-    hash_machine_step_laws, hash_str, init_slot_machine, loop_safety_assumptions,
-    mir_safety_assumptions, never_allows_obligation, now_var, once_lock_protocol,
-    power_of_two_mask_bv_claim, prophecy_assumptions, prove_contract, prove_leads_to_for_all,
-    prove_machine_laws, prove_machine_steps, prove_migration, prove_qf_goal, prove_qf_goal_fast,
-    prove_with_contracts, red_team, repair_rule, replace_flag, ring_buffer_machine,
-    rust_fn_verify_assumptions, rwlock_protocol, slab_machine, slice_bounds_machine,
-    small_vec_machine, spsc_ring_protocol, struct_safety_assumptions, subsumption_obligation,
-    synthesize_guard, synthesize_guard_with_steps, try_fast_discharge_goal,
-    two_request_noninterference_obligation, verify_concurrent_protocol, verify_policy_obligation,
-    verify_power_of_two_mask_bv, verify_prophecy_function, verify_prophecy_module,
-    verify_prophecy_rust, verify_rust_file, verify_rust_files, verify_rust_functions,
-    verify_rust_functions_incremental, verify_rust_functions_with_options, verify_slab_machine,
-    verify_small_vec_machine, verify_unsafe_struct_rust, AuditReport, BoundDirection,
-    BoundsReport, BvSafetyExtraction, BvSafetyKind, BvSafetyReport, BvSafetySite,
+    bv_safety_assumptions, check_conflicts, check_law_mutations, check_mir_text,
+    check_mir_text_with_options, check_policy_obligation_at, check_rust_bv_safety,
+    check_rust_bv_safety_with_budget, check_rust_loop_safety, check_rust_mir_safety,
+    check_rust_mir_safety_with_options, check_rust_safety, check_rust_safety_with,
+    compute_invalidation, concurrent_protocol_assumptions, conform_trace, derive_machine_mutants,
+    diff_rules, disjointness_obligation, effect_mir_assumptions, emit_c, emit_c_with_laws,
+    emit_lean_certificate, emit_lean_goals, emit_lean_handoff, emit_lean_machine,
+    emit_mir_for_rust_source, emit_rust, equivalence_obligation, extract_rust_bv_obligations,
+    extract_rust_fn_metadata, extract_rust_safety_obligations, fin_var, format_trace_report,
+    hash_bv_claim, hash_goal, hash_machine_laws, hash_machine_step_laws, hash_str,
+    init_slot_machine, interleave, isolation, loop_safety_assumptions, mir_safety_assumptions,
+    never_allows_obligation, noninterference, now_var, once_lock_protocol,
+    power_of_two_mask_bv_claim, product, prophecy_assumptions, prove_contract,
+    prove_leads_to_for_all, prove_machine_laws, prove_machine_steps, prove_migration,
+    prove_qf_goal, prove_qf_goal_fast, prove_refinement, prove_two_runs, prove_with_contracts,
+    red_team, refinement, repair_rule, replace_flag, ring_buffer_machine,
+    rust_fn_verify_assumptions, rwlock_protocol, side, side_law, slab_machine,
+    slice_bounds_machine, small_vec_machine, spsc_ring_protocol, steps, struct_safety_assumptions,
+    subsumption_obligation, synthesize_guard, synthesize_guard_with_steps, try_fast_discharge_goal,
+    two_request_noninterference_obligation, two_runs, verify_concurrent_protocol,
+    verify_policy_obligation, verify_power_of_two_mask_bv, verify_prophecy_function,
+    verify_prophecy_module, verify_prophecy_rust, verify_rust_file, verify_rust_files,
+    verify_rust_functions, verify_rust_functions_incremental, verify_rust_functions_with_options,
+    verify_slab_machine, verify_small_vec_machine, verify_unsafe_struct_rust, AuditReport,
+    BoundDirection, BoundsReport, BvSafetyExtraction, BvSafetyKind, BvSafetyReport, BvSafetySite,
     BvSiteCheckResult, BvSiteStatus, CacheMode, CacheStats, CachedBvOutcome, CachedGoalOutcome,
     CachedKind, CachedObligation, CachedVerdictOutcome, CheckConflictsOptions, CheckedSlice,
     ClaimBoundary, ConcurrentProtocolReport, ConcurrentProtocolSpec, ConflictReport, Contract,
     ContractCertificate, DefRecord, DepGraph, DiffKind, DiffOptions, DiffRulesResult, EffectKind,
-    EffectPolicy, EffectViolation, EffectWitness, EmitRsOptions, EmitRsResult, EntityDag,
-    EntitySchema, ExtractedFnMeta, ExtremalBound, FastDischargeKind, FastDomainResult,
+    EffectPolicy, EffectViolation, EffectWitness, EmitCOptions, EmitCResult,
+    EmitLeanHandoffOptions, EmitLeanOptions, EmitLeanResult, EmitRsOptions, EmitRsResult,
+    EntityDag, EntitySchema, ExtractedFnMeta, ExtremalBound, FastDischargeKind, FastDomainResult,
     FastRingBuffer, FnEffectSummary, FnVerificationSummary, HasSpace, InBounds,
-    IncrementalRustReport, InitSlot, InvalidationPlan, KeyedLivenessSpec, LoopObligationResult,
-    LoopSafetyReport, LoopSiteKind, MachineEntry, MigrationOptions, MigrationResult,
-    MirCheckOptions, MirEffectReport, MirSafetyReport, MirSafetySite, MirSiteKind, MirSiteResult,
-    MutableHierarchyBuilder, MutableHierarchySpec, NonEmpty, ObligationStatus, ObligationTier,
-    PolicyRule, PolicyShield, PolicySpec, PowerOfTwoRingBuffer, ProofCache, ProphecyBoolExpr,
-    ProphecyBorrow, ProphecyCallArg, ProphecyContract, ProphecyFieldKind, ProphecyFnReport,
-    ProphecyFnSpec, ProphecyFunction, ProphecyObligationKind, ProphecyObligationResult,
-    ProphecyParam, ProphecyParamKind, ProphecyReport, ProphecyReturn, ProphecyStatus,
-    ProphecyStmt, ProphecyValExpr, RedTeamAttack, RedTeamReport, RingBuffer, RustFnVerifyOptions,
-    SafetyReport, SafetySiteKind, ShieldDenied, ShieldError, ShieldInitError, ShieldSnapshot,
-    SiteStatus, SliceInBounds, SlotInitialized, SlotPhase, StructObligationKind,
-    StructObligationResult, SynthesizeGuardOptions, SynthesizeGuardResult, ThreatSummary,
-    TraceConformanceReport, TraceEntry, TreeError, TreeHierarchy, TreeIndex, TrustEntry,
-    TrustReport, UnifiedObligation, UnifiedRustReport, UnsafeStructReport, VerifiedSlab,
+    IncrementalRustReport, InitSlot, InterleaveOptions, InvalidationPlan, KeyedLivenessSpec,
+    LeanHandoffBundle, LoopObligationResult, LoopSafetyReport, LoopSiteKind, MachineEntry, MachineMutant,
+    MigrationOptions, MigrationResult, MirCheckOptions, MirEffectReport, MirSafetyReport,
+    MirSafetySite, MirSiteKind, MirSiteResult, MutableHierarchyBuilder, MutableHierarchySpec,
+    MutantKind, MutantOutcome, MutateOptions, MutationReport, NonEmpty, ObligationStatus,
+    ObligationTier, PolicyRule, PolicyShield, PolicySpec, PowerOfTwoRingBuffer, ProductOptions,
+    ProofCache, ProphecyBoolExpr, ProphecyBorrow, ProphecyCallArg, ProphecyContract,
+    ProphecyFieldKind, ProphecyFnReport, ProphecyFnSpec, ProphecyFunction, ProphecyObligationKind,
+    ProphecyObligationResult, ProphecyParam, ProphecyParamKind, ProphecyReport, ProphecyReturn,
+    ProphecyStatus, ProphecyStmt, ProphecyValExpr, RedTeamAttack, RedTeamReport, RefinementOptions,
+    RefinementSpec, RefusalPolicy, RingBuffer, RustFnVerifyOptions, SafetyReport, SafetySiteKind,
+    ShieldDenied, ShieldError, ShieldInitError, ShieldSnapshot, SiteStatus, SliceInBounds,
+    SlotInitialized, SlotPhase, StructObligationKind, StructObligationResult,
+    SynthesizeGuardOptions, SynthesizeGuardResult, ThreatSummary, TraceConformanceReport,
+    TraceEntry, TreeError, TreeHierarchy, TreeIndex, TrustEntry, TrustReport, TwoRunSpec,
+    TwoRunsOptions, UnifiedObligation, UnifiedRustReport, UnsafeStructReport, VerifiedSlab,
     VerifiedSmallVec, PROOF_CACHE_SCHEMA_VERSION, RESULT_FIN_VAR, RESULT_NOW_VAR, RESULT_VAR,
 };
 
@@ -153,6 +161,13 @@ pub fn prove_decision(m: &Machine, laws: &[Law]) -> Verdict {
 pub fn prove_liveness(m: &Machine, laws: &[Law], liveness: &Liveness) -> Verdict {
     let mut opts = ProveOptions::default();
     gdp_wired_solver::prove_liveness(m, laws, liveness, &mut opts)
+}
+
+/// Synthesize and kernel-verify (`gdp_wired_kernel::check_recur`) a recurrent-set nontermination
+/// certificate [`Recur`] proving loop `lp` can run forever.
+pub fn prove_never_ends(lp: &Loop) -> Option<Recur> {
+    let mut opts = ProveOptions::default();
+    gdp_wired_discover::find_never_ends(lp, &mut opts)
 }
 
 /// Prove a fixed-width bit-vector claim [`BvCond`] via Tseitin bit-blasting and RUP-certifying
@@ -231,15 +246,18 @@ pub mod prelude {
     pub use crate::{
         // Core IR & builders
         all, allowed, any, eval_c, eval_e, eval_law, init_state, max, min, not, search,
-        step_state, when, C, Cond, Counterexample, E, Env, Fairness, Helpful, Law, Liveness, Loop,
-        Machine, MapRef, Request, RuleBuilder, State, StepLaw, Term, Verdict, WorkBudget,
+        step_state, when, when_dec, when_int, when_variant, C, Cond, Counterexample, DecimalTerm,
+        E, Env, Fairness, FixedWordTerm, Helpful, IntTerm, Law, Liveness, Loop, Machine, MapRef,
+        OverflowMode, Recur, Request, RoundingMode, RuleBuilder, State, StepLaw, Term,
+        VariantTerm, Verdict, WorkBudget,
         // Proc-macro DSLs
-        gdp_chart, gdp_fun, gdp_rule, GdpChoice,
+        gdp_chart, gdp_fun, gdp_rule, GdpChoice, GdpVariant,
         // Zero-cost GDP
         define_proof, gate, guard, name, name2, name3, Brand, Gate, GhostCell, GhostToken, Guard,
         Named, Proof, ProofTag, Prover, Unproven,
         // Default prover-wired entry points
-        prove_bv, prove_decision, prove_liveness, prove_rule, prove_rule_auto, prove_steps, shield,
+        prove_bv, prove_decision, prove_liveness, prove_never_ends, prove_rule, prove_rule_auto,
+        prove_steps, shield,
         // Solver & BV types
         BvCond, BvExpr, BvVerdict, ProveOptions,
         // Kernel & interchange
@@ -260,15 +278,22 @@ pub mod prelude {
         ProphecyObligationKind, ProphecyObligationResult, ProphecyParam, ProphecyParamKind,
         ProphecyReport, ProphecyReturn, ProphecyStatus, ProphecyStmt, ProphecyValExpr,
         RESULT_FIN_VAR, RESULT_NOW_VAR, RESULT_VAR,
-        // Synthesis, evolution, contracts, conflicts, inspection, liveness, traces, codegen
-        audit_rule, bounds_of, check_conflicts, conform_trace, diff_rules, emit_rust,
-        format_trace_report, prove_contract, prove_leads_to_for_all, prove_migration,
-        prove_with_contracts, repair_rule, replace_flag, synthesize_guard,
-        synthesize_guard_with_steps, AuditReport, BoundDirection, BoundsReport,
-        CheckConflictsOptions, ConflictReport, Contract, ContractCertificate, DiffKind,
-        DiffOptions, DiffRulesResult, EmitRsOptions, EmitRsResult, ExtremalBound,
-        KeyedLivenessSpec, MachineEntry, MigrationOptions, MigrationResult, SynthesizeGuardOptions,
-        SynthesizeGuardResult, TraceConformanceReport,
+        // Synthesis, evolution, contracts, conflicts, inspection, liveness, traces, codegen,
+        // relational hyperproperties, composition, and mutation testing
+        agree_laws, agreement, audit_rule, bounds_of, check_conflicts, check_law_mutations,
+        conform_trace, derive_machine_mutants, diff_rules, emit_c, emit_c_with_laws,
+        emit_lean_certificate, emit_lean_goals, emit_lean_handoff, emit_lean_machine, emit_rust,
+        format_trace_report, interleave, isolation, noninterference, product, prove_contract,
+        prove_leads_to_for_all, prove_migration, prove_refinement, prove_two_runs,
+        prove_with_contracts, refinement, repair_rule, replace_flag, side, side_law,
+        steps, synthesize_guard, synthesize_guard_with_steps, two_runs, AuditReport,
+        BoundDirection, BoundsReport, CheckConflictsOptions, ConflictReport, Contract,
+        ContractCertificate, DiffKind, DiffOptions, DiffRulesResult, EmitCOptions, EmitCResult,
+        EmitLeanHandoffOptions, EmitLeanOptions, EmitLeanResult, EmitRsOptions, EmitRsResult,
+        ExtremalBound, InterleaveOptions, KeyedLivenessSpec, LeanHandoffBundle, MachineEntry, MachineMutant, MigrationOptions, MigrationResult, MutantKind, MutantOutcome,
+        MutateOptions, MutationReport, ProductOptions, RefinementOptions, RefinementSpec,
+        RefusalPolicy, SynthesizeGuardOptions, SynthesizeGuardResult, TraceConformanceReport,
+        TwoRunSpec, TwoRunsOptions,
         // Beyond-Cedar hierarchies & authorization
         always_allows_obligation, check_policy_obligation_at, disjointness_obligation,
         equivalence_obligation, never_allows_obligation, prove_machine_laws, prove_machine_steps,

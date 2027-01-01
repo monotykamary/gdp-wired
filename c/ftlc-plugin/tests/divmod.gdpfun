@@ -1,0 +1,71 @@
+{
+  "kind": "decision",
+  "machine": {
+    "name": "divmod4",
+    "params": ["x"],
+    "inputs": [],
+    "state": {
+      "q": { "op": "get", "map": "__div_4", "key": { "op": "var", "name": "x" } },
+      "r": { "op": "get", "map": "__mod_4", "key": { "op": "var", "name": "x" } }
+    },
+    "step": {},
+    "fns": {
+      "__div_4": {
+        "js": "(x) => Math.floor(x / 4)",
+        "arity": 1,
+        "direct": { "kind": "div", "divisor": 4 }
+      },
+      "__mod_4": {
+        "js": "(x) => x % 4",
+        "arity": 1,
+        "direct": { "kind": "mod", "divisor": 4 }
+      }
+    },
+    "facts": [
+      {
+        "name": "__mod_4: euclid",
+        "forall": "x$m",
+        "holds": {
+          "op": "=",
+          "a": { "op": "var", "name": "x$m" },
+          "b": {
+            "op": "add",
+            "a": { "op": "mul", "k": 4, "a": { "op": "get", "map": "__div_4", "key": { "op": "var", "name": "x$m" } } },
+            "b": { "op": "get", "map": "__mod_4", "key": { "op": "var", "name": "x$m" } }
+          }
+        }
+      },
+      {
+        "name": "__mod_4: bound",
+        "forall": "x$m",
+        "holds": {
+          "op": "<",
+          "a": { "op": "get", "map": "__mod_4", "key": { "op": "var", "name": "x$m" } },
+          "b": { "op": "const", "value": 4 }
+        }
+      }
+    ]
+  },
+  "laws": [
+    {
+      "name": "reconstruct",
+      "holds": {
+        "op": "=",
+        "a": {
+          "op": "add",
+          "a": { "op": "mul", "k": 4, "a": { "op": "var", "name": "q" } },
+          "b": { "op": "var", "name": "r" }
+        },
+        "b": { "op": "var", "name": "x" }
+      }
+    },
+    {
+      "name": "rem_lt_4",
+      "holds": {
+        "op": "<",
+        "a": { "op": "var", "name": "r" },
+        "b": { "op": "const", "value": 4 }
+      }
+    }
+  ]
+}

@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 gdp-wired-ir.workspace = true
 gdp-wired-kernel.workspace = true
+gdp-wired-interchange.workspace = true
 gdp-wired-solver.workspace = true
 gdp-wired-discover.workspace = true
 gdp-wired-gdp.workspace = true

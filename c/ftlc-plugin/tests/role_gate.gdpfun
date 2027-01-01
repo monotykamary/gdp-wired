@@ -1,0 +1,39 @@
+{
+  "kind": "decision",
+  "machine": {
+    "name": "role_gate",
+    "params": [],
+    "inputs": ["role"],
+    "state": {},
+    "step": {
+      "flags": {
+        "allow": {
+          "op": "=",
+          "a": { "op": "var", "name": "role" },
+          "b": { "op": "const", "value": 2 }
+        }
+      }
+    },
+    "assume": {
+      "op": "<",
+      "a": { "op": "var", "name": "role" },
+      "b": { "op": "const", "value": 3 }
+    }
+  },
+  "laws": [
+    {
+      "name": "only_admin_allowed",
+      "holds": {
+        "op": "or",
+        "xs": [
+          { "op": "not", "x": { "op": "flag", "name": "allow" } },
+          {
+            "op": "=",
+            "a": { "op": "var", "name": "role" },
+            "b": { "op": "const", "value": 2 }
+          }
+        ]
+      }
+    }
+  ]
+}

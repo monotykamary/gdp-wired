@@ -3764,3 +3764,33 @@ example : cycMOk ${id}_tamperedm${j} ${id}_enc ${id}_facts ${id}_law0 ${keysL(b.
 ${readable(id, b.laws, vars, maps, {binders: '(ρ : Nat → Nat) (μ : Nat → Nat → Nat)', hyp: `SReach ${id}_machine ρ μ`, call: '', lawDef: j => `${id}_law${j}`,
   have: j => `have hl : holdsOver ${id}_l${j} μ ${list((b.laws[j]!.keys ?? []).map(k2 => String(ix(k2))))} ρ := cyc_machine_holds (${id}_law${j}_holds ρ μ h)`})}`
 }
+
+// --- Symmetric Emitter Facade (matches `emitRule` / `emitC` / Rust `emit_lean`) -----------------------------------------
+
+export type EmitLeanResult = Readonly<{
+  source: string
+  project: Record<string, string>
+  moduleName: string
+  itemCount: number
+  allProven: true
+}>
+
+export type EmitLeanOptions = ToLeanOptions & Readonly<{
+  moduleName?: string
+  project?: LeanProjectOptions
+}>
+
+/** Symmetric pure Lean 4 emitter facade over `toLean` + `leanProject` (matches `emitRule` / `emitC` / Rust `emit_lean`). */
+export function emitLean(items: LeanItem[], opts: EmitLeanOptions = {}): EmitLeanResult {
+  const {moduleName = 'Proof', project: projOpts, ...toLeanOpts} = opts
+  const source = toLean(items, toLeanOpts)
+  const project = leanProject(source, projOpts)
+  return {source, project, moduleName, itemCount: items.length, allProven: true}
+}
+
+export type EmitLeanHandoffOptions = Parameters<typeof emitFactObligation>[2]
+
+/** Symmetric pure Lean 4 statement-pinned handoff emitter facade over `emitFactObligation`. */
+export function emitLeanHandoff(id: string, machine: Machine, opts?: EmitLeanHandoffOptions): FactObligationBundle {
+  return emitFactObligation(id, machine, opts)
+}

@@ -6,12 +6,14 @@ pub mod bigint;
 pub mod builder;
 pub mod eval;
 pub mod lin;
+pub mod rich_types;
 
 pub use ast::*;
 pub use bigint::{BigInt, BigRat};
 pub use builder::*;
 pub use eval::*;
 pub use lin::*;
+pub use rich_types::*;
 
 #[cfg(test)]
 mod tests {

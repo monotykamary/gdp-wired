@@ -32,8 +32,14 @@ flowchart LR
 |---|---|
 | `gdp_rb_add_step_law(rb, name, then_cond)` | Adds an unconditional 1-step transition law (`StepLaw`) to `gdp_rule_builder_t`. |
 | `gdp_rb_add_step_law_when(rb, name, when_cond, then_cond, steps)` | Adds a guarded 1-step or k-step `StepLaw` with optional trigger `when_cond`. |
-| `gdp_e_next(arena, expr)` | Primes state variable / map references for post-step expressions (e.g. `used` -> `used'`). |
-| `gdp_c_true(arena)` / `gdp_c_false(arena)` | Canonical true (`and []`) and false (`or []`) condition constructors. |
+| `gdp_rb_conjoin_pre(rb, cond)` / `gdp_rb_conjoin_assume(rb, cond)` | Composes additional precondition / step-assumption conjuncts cleanly. |
+| `gdp_rb_add_{upto,bool,choice,option}_{param,input}` | Typed/bounded domain builders matching Rust `UpTo<N>`, `Bool`, `GdpChoice`, `Option<Nat>`. |
+| `gdp_rb_div(rb, expr, d)` / `gdp_rb_mod(rb, expr, d)` / `gdp_rb_const_fn(...)` | Registers deduplicated `DirectFn` integer division, modulo, and constant functions in `machine.fns`. |
+| `gdp_rb_add_map` / `gdp_rb_set_map_step_{point,each}` / `gdp_rb_add_input_map` | Keyed state maps, point/universal map updates, and input maps. |
+| `gdp_rb_add_sum` / `gdp_rb_add_map_sum` / `gdp_rb_add_count` | Aggregates (`sums` and `counts`) over keyed state maps. |
+| `gdp_fb_init` / `gdp_fb_add_{param,input,return,flag,law}` / `gdp_fb_{div,mod}` | Stateless function & decision builder (`gdp_fun_builder_t`, C23 parity with Rust `gdp_fun!`). |
+| `gdp_e_tup(a, lhs, rhs)` / `gdp_e_proj(a, k, expr)` / `gdp_e_next(a, expr)` | Tuple pairing/projection and primed post-step expressions (`used` -> `used'`). |
+| `gdp_c_{gt,ge,ne,implies,iff,in_range,is_choice,is_some,is_none,true,false}` | Rich condition constructors for comparisons, implications, ranges, choices, and `Option<Nat>`. |
 | `gdp_c_from_json(arena, json, len, err, cap)` | Parses IR condition JSON (e.g. `guard_json` from `gdp_bridge_synthesize_guard`) back into a `const gdp_c_t *`. |
 
 ### Workflow Bridge Functions
@@ -53,6 +59,12 @@ flowchart LR
 | **Liveness** | `gdp_bridge_prove_liveness(bridge, arena, rb, &live_spec, budget, &res, err, cap)` | `verdict`, kernel-sealed `proof` (lowered & locally re-verified), `raw_json` |
 | **Extremal linear bounds** | `gdp_bridge_bounds_of(bridge, arena, rb, target, basis_params, n_basis, dir, budget, &report, err, cap)` | `upper` / `lower` (`present`, `text`, `coefs[]`, `constant`, `proven`, `checked`, `tight`, `tight_witness_json`), `raw_json` |
 | **64-bit BV RUP safety** | `gdp_bridge_prove_bv(bridge, arena, name, bv_cond_json, check_traps, budget, &res, err, cap)` | `verdict`, `proven`, `checked`, `trapped`, `clauses`, `rup_steps`, `reason`, exact-`u64` `counterexample_json`, `raw_json` |
+| **Stateless decision proving** | `gdp_bridge_prove_decision(bridge, arena, &fb, budget, &res, err, cap)` | `verdict`, kernel-sealed `proof` (`goals` direct or `laws`/`stepLaws` lowered & locally re-verified), `witness_json`, `raw_json` |
+| **Loop termination & invariants** | `gdp_bridge_prove_loop(bridge, arena, &loop_spec, budget, &res, err, cap)` | `verdict`, kernel-sealed `proof` (with optional auto-synthesized rank, lowered & locally re-verified), `raw_json` |
+| **Structural fold proving** | `gdp_bridge_prove_fold(bridge, arena, &fold_spec, budget, &res, err, cap)` | `verdict`, kernel-sealed `proof` (lowered & locally re-verified), `raw_json` |
+| **Standalone C23 emission** | `gdp_bridge_emit_c(bridge, arena, &rb, &opts, &res, err, cap)` | `source`, `digest`, `prefix`, `macro_prefix`, `all_proven`, `raw_json` (refuses unproven unless `allow_unproven`) |
+| **Lean 4 proof-replay emission** | `gdp_bridge_emit_lean` / `gdp_bridge_prove_and_emit_lean` | Kernel-sealed `proof`, standalone Lean 4 `source` (`decide +kernel`), `module_name`, `goal_count`, `digest` |
+| **Lean 4 statement-pinned handoff** | `gdp_bridge_emit_lean_handoff` | `spec_lean`, `proof_stub_lean`, `verifier_lean`, `challenge_lean`, `comparator_json`, SHA-256 digests |
 
 ---
 

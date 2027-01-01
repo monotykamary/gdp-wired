@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define GDP_SDK_VERSION "0.77.1"
+#define GDP_SDK_VERSION "0.78.0"
 #define GDP_INTERCHANGE_FORMAT "gdp-wired-interchange"
 #define GDP_SAFE_MAX ((int64_t)9007199254740991LL)
 #define GDP_SAFE_MIN (-GDP_SAFE_MAX)
@@ -338,7 +338,9 @@ typedef enum gdp_e_op {
     GDP_E_MIN,
     GDP_E_MAX,
     GDP_E_IF,
-    GDP_E_GET
+    GDP_E_GET,
+    GDP_E_TUP,
+    GDP_E_PROJ
 } gdp_e_op_t;
 
 typedef enum gdp_c_op {
@@ -767,6 +769,50 @@ typedef struct gdp_rb_step_law {
     size_t steps;             /* 0 or 1 = single-step; k > 1 = k-step law */
 } gdp_rb_step_law_t;
 
+typedef enum gdp_fn_kind {
+    GDP_FN_DIV = 0,
+    GDP_FN_MOD,
+    GDP_FN_CONST
+} gdp_fn_kind_t;
+
+typedef struct gdp_rb_fn {
+    const char *name;
+    uint64_t arg; /* divisor for div/mod, value for const */
+    gdp_fn_kind_t kind;
+    uint32_t _pad;
+} gdp_rb_fn_t;
+
+typedef struct gdp_rb_map {
+    const char *name;
+    uint64_t default_val;
+} gdp_rb_map_t;
+
+typedef struct gdp_rb_map_step {
+    const char *map_name;
+    const char *each_var; /* non-NULL => MapUpdate::Each, NULL => MapUpdate::Point */
+    const gdp_e_t *key;   /* used when each_var == NULL */
+    const gdp_e_t *value;
+} gdp_rb_map_step_t;
+
+typedef struct gdp_rb_sum {
+    const char *name;
+    const char *key_var;
+    const gdp_e_t *term;
+    const gdp_c_t *reset; /* optional reset condition (NULL if none) */
+} gdp_rb_sum_t;
+
+typedef struct gdp_rb_count {
+    const char *name;
+    const char *j_var;
+    const char *key_var;
+    const char *lo_var; /* optional lower-bound variable (NULL if none) */
+    const gdp_e_t *below;
+    const gdp_e_t *body;
+    uint64_t base_val;
+    uint32_t has_base;
+    uint32_t _pad;
+} gdp_rb_count_t;
+
 typedef struct gdp_rule_builder {
     gdp_arena_t *arena;
     const char *name;
@@ -784,10 +830,26 @@ typedef struct gdp_rule_builder {
     const gdp_c_t *assume;
     gdp_rb_kv_c_t *laws;
     size_t n_laws, cap_laws;
-    /* Strictly additive extension for step laws (all 8-byte aligned, zero padding) */
+    /* Strictly additive extensions (all 8-byte aligned, zero padding) */
     gdp_rb_step_law_t *step_laws;
     size_t n_step_laws, cap_step_laws;
+    gdp_rb_fn_t *fns;
+    size_t n_fns, cap_fns;
+    gdp_rb_map_t *maps;
+    size_t n_maps, cap_maps;
+    const char **input_maps;
+    size_t n_input_maps, cap_input_maps;
+    gdp_rb_map_step_t *step_maps;
+    size_t n_step_maps, cap_step_maps;
+    gdp_rb_sum_t *sums;
+    size_t n_sums, cap_sums;
+    gdp_rb_count_t *counts;
+    size_t n_counts, cap_counts;
 } gdp_rule_builder_t;
+
+typedef struct gdp_fun_builder {
+    gdp_rule_builder_t rb;
+} gdp_fun_builder_t;
 
 void gdp_rb_init(gdp_rule_builder_t *rb, gdp_arena_t *arena, const char *name);
 bool gdp_rb_add_param(gdp_rule_builder_t *rb, const char *name);
@@ -797,11 +859,63 @@ bool gdp_rb_add_state(gdp_rule_builder_t *rb, const char *name, const gdp_e_t *i
 bool gdp_rb_add_flag(gdp_rule_builder_t *rb, const char *name, const gdp_c_t *cond);
 void gdp_rb_set_pre(gdp_rule_builder_t *rb, const gdp_c_t *pre);
 void gdp_rb_set_assume(gdp_rule_builder_t *rb, const gdp_c_t *assume);
+bool gdp_rb_conjoin_pre(gdp_rule_builder_t *rb, const gdp_c_t *cond);
+bool gdp_rb_conjoin_assume(gdp_rule_builder_t *rb, const gdp_c_t *cond);
 bool gdp_rb_add_law(gdp_rule_builder_t *rb, const char *name, const gdp_c_t *holds);
 bool gdp_rb_add_step_law(gdp_rule_builder_t *rb, const char *name, const gdp_c_t *then_cond);
 bool gdp_rb_add_step_law_when(gdp_rule_builder_t *rb, const char *name,
                               const gdp_c_t *when_cond, const gdp_c_t *then_cond,
                               size_t steps);
+
+/* Bounded & typed domain helpers (C23 parity with UpTo<N>, Bool, GdpChoice, Option<Nat>) */
+bool gdp_rb_add_upto_param(gdp_rule_builder_t *rb, const char *name, uint64_t max_val);
+bool gdp_rb_add_upto_input(gdp_rule_builder_t *rb, const char *name, uint64_t max_val);
+bool gdp_rb_add_bool_param(gdp_rule_builder_t *rb, const char *name);
+bool gdp_rb_add_bool_input(gdp_rule_builder_t *rb, const char *name);
+bool gdp_rb_add_choice_param(gdp_rule_builder_t *rb, const char *name, uint64_t n_variants);
+bool gdp_rb_add_choice_input(gdp_rule_builder_t *rb, const char *name, uint64_t n_variants);
+bool gdp_rb_add_option_param(gdp_rule_builder_t *rb, const char *name);
+bool gdp_rb_add_option_input(gdp_rule_builder_t *rb, const char *name);
+
+/* DirectFn helpers: integer floor division, modulo, and constant functions */
+const gdp_e_t *gdp_rb_div(gdp_rule_builder_t *rb, const gdp_e_t *expr, uint64_t divisor);
+const gdp_e_t *gdp_rb_mod(gdp_rule_builder_t *rb, const gdp_e_t *expr, uint64_t divisor);
+const gdp_e_t *gdp_rb_const_fn(gdp_rule_builder_t *rb, const char *name, uint64_t value,
+                               const gdp_e_t *arg);
+
+/* Stateful maps, input maps, sums, and counted aggregates */
+bool gdp_rb_add_map(gdp_rule_builder_t *rb, const char *name, uint64_t default_val);
+bool gdp_rb_set_map_step_point(gdp_rule_builder_t *rb, const char *map_name,
+                               const gdp_e_t *key, const gdp_e_t *value);
+bool gdp_rb_set_map_step_each(gdp_rule_builder_t *rb, const char *map_name,
+                              const char *each_var, const gdp_e_t *value);
+bool gdp_rb_add_input_map(gdp_rule_builder_t *rb, const char *name);
+bool gdp_rb_add_sum(gdp_rule_builder_t *rb, const char *name, const char *key_var,
+                    const gdp_e_t *term, const gdp_c_t *reset_cond);
+bool gdp_rb_add_map_sum(gdp_rule_builder_t *rb, const char *name, const char *map_name);
+bool gdp_rb_add_count(gdp_rule_builder_t *rb, const char *name, const char *j_var,
+                      const char *key_var, const gdp_e_t *below, const gdp_e_t *body,
+                      const char *lo_var, bool has_base, uint64_t base_val);
+
+/* Stateless function / decision builder (C23 parity with Rust `gdp_fun!` / `prove_decision`) */
+void gdp_fb_init(gdp_fun_builder_t *fb, gdp_arena_t *arena, const char *name);
+bool gdp_fb_add_param(gdp_fun_builder_t *fb, const char *name);
+bool gdp_fb_add_upto_param(gdp_fun_builder_t *fb, const char *name, uint64_t max_val);
+bool gdp_fb_add_bool_param(gdp_fun_builder_t *fb, const char *name);
+bool gdp_fb_add_choice_param(gdp_fun_builder_t *fb, const char *name, uint64_t n_variants);
+bool gdp_fb_add_option_param(gdp_fun_builder_t *fb, const char *name);
+bool gdp_fb_add_input(gdp_fun_builder_t *fb, const char *name);
+bool gdp_fb_add_upto_input(gdp_fun_builder_t *fb, const char *name, uint64_t max_val);
+bool gdp_fb_add_bool_input(gdp_fun_builder_t *fb, const char *name);
+bool gdp_fb_add_choice_input(gdp_fun_builder_t *fb, const char *name, uint64_t n_variants);
+bool gdp_fb_add_option_input(gdp_fun_builder_t *fb, const char *name);
+bool gdp_fb_add_return(gdp_fun_builder_t *fb, const char *name, const gdp_e_t *expr);
+bool gdp_fb_add_flag(gdp_fun_builder_t *fb, const char *name, const gdp_c_t *cond);
+const gdp_e_t *gdp_fb_div(gdp_fun_builder_t *fb, const gdp_e_t *expr, uint64_t divisor);
+const gdp_e_t *gdp_fb_mod(gdp_fun_builder_t *fb, const gdp_e_t *expr, uint64_t divisor);
+bool gdp_fb_conjoin_pre(gdp_fun_builder_t *fb, const gdp_c_t *cond);
+bool gdp_fb_conjoin_assume(gdp_fun_builder_t *fb, const gdp_c_t *cond);
+bool gdp_fb_add_law(gdp_fun_builder_t *fb, const char *name, const gdp_c_t *holds);
 
 /* Expression & condition constructors */
 const gdp_e_t *gdp_e_var(gdp_arena_t *a, const char *name);
@@ -815,16 +929,27 @@ const gdp_e_t *gdp_e_max(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs)
 const gdp_e_t *gdp_e_if(gdp_arena_t *a, const gdp_c_t *cond, const gdp_e_t *then_e,
                         const gdp_e_t *else_e);
 const gdp_e_t *gdp_e_get(gdp_arena_t *a, const char *map, const gdp_e_t *key);
+const gdp_e_t *gdp_e_tup(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
+const gdp_e_t *gdp_e_proj(gdp_arena_t *a, uint8_t k, const gdp_e_t *expr);
 /* Primed post-step expression helper for StepLaw obligations (e.g. used -> used') */
 const gdp_e_t *gdp_e_next(gdp_arena_t *a, const gdp_e_t *expr);
 
 const gdp_c_t *gdp_c_lt(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
 const gdp_c_t *gdp_c_le(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
 const gdp_c_t *gdp_c_eq(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
+const gdp_c_t *gdp_c_gt(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
+const gdp_c_t *gdp_c_ge(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
+const gdp_c_t *gdp_c_ne(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs);
 const gdp_c_t *gdp_c_not(gdp_arena_t *a, const gdp_c_t *x);
 const gdp_c_t *gdp_c_flag(gdp_arena_t *a, const char *name);
 const gdp_c_t *gdp_c_and(gdp_arena_t *a, const gdp_c_t *const *xs, size_t n);
 const gdp_c_t *gdp_c_or(gdp_arena_t *a, const gdp_c_t *const *xs, size_t n);
+const gdp_c_t *gdp_c_implies(gdp_arena_t *a, const gdp_c_t *lhs, const gdp_c_t *rhs);
+const gdp_c_t *gdp_c_iff(gdp_arena_t *a, const gdp_c_t *lhs, const gdp_c_t *rhs);
+const gdp_c_t *gdp_c_in_range(gdp_arena_t *a, const gdp_e_t *expr, uint64_t lo, uint64_t hi);
+const gdp_c_t *gdp_c_is_choice(gdp_arena_t *a, const char *var_name, uint64_t variant_idx);
+const gdp_c_t *gdp_c_is_some(gdp_arena_t *a, const char *var_name);
+const gdp_c_t *gdp_c_is_none(gdp_arena_t *a, const char *var_name);
 const gdp_c_t *gdp_c_true(gdp_arena_t *a);
 const gdp_c_t *gdp_c_false(gdp_arena_t *a);
 /* Parse a serialized IR condition JSON (e.g. guard_json from synthesize_guard) into gdp_c_t */
@@ -1150,6 +1275,130 @@ bool gdp_bridge_prove_bv(gdp_bridge_t *bridge, gdp_arena_t *arena,
                          bool check_traps, uint64_t budget,
                          gdp_bv_result_t *out_res,
                          char *err_buf, size_t err_cap);
+
+/* Stateless function / decision proving (C23 parity with Rust `prove_decision` / `gdp_fun!`) */
+bool gdp_bridge_prove_decision(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                               const gdp_fun_builder_t *fb, uint64_t budget,
+                               gdp_prove_result_t *out_res,
+                               char *err_buf, size_t err_cap);
+
+/* Loop termination/invariant proving & structural fold proving (zero-solver-trust) */
+typedef struct gdp_loop_spec {
+    const char *name;
+    const char *const *params;
+    size_t n_params;
+    const char *const *inputs;
+    size_t n_inputs;
+    const gdp_rb_kv_e_t *init_state;
+    size_t n_init_state;
+    const gdp_c_t *while_cond;
+    const gdp_rb_kv_e_t *body;
+    size_t n_body;
+    const gdp_c_t *pre;
+    const gdp_c_t *assume;
+    const gdp_rb_kv_c_t *laws;
+    size_t n_laws;
+    const gdp_e_t *const *rank; /* optional: NULL/0 => auto-synthesize ranking function */
+    size_t n_rank;
+} gdp_loop_spec_t;
+
+bool gdp_bridge_prove_loop(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                           const gdp_loop_spec_t *loop_spec, uint64_t budget,
+                           gdp_prove_result_t *out_res,
+                           char *err_buf, size_t err_cap);
+
+typedef struct gdp_fold_spec {
+    const char *name;
+    const char *const *params;
+    size_t n_params;
+    const char *const *inputs;
+    size_t n_inputs;
+    const gdp_rb_kv_e_t *leaf;
+    size_t n_leaf;
+    const gdp_rb_kv_e_t *node;
+    size_t n_node;
+    const gdp_c_t *pre;
+    const gdp_c_t *assume;
+    const gdp_rb_kv_c_t *laws;
+    size_t n_laws;
+} gdp_fold_spec_t;
+
+bool gdp_bridge_prove_fold(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                           const gdp_fold_spec_t *fold_spec, uint64_t budget,
+                           gdp_prove_result_t *out_res,
+                           char *err_buf, size_t err_cap);
+
+/* Standalone ISO C23 code generation over FFI (`emit_c`) */
+typedef struct gdp_emit_c_opts {
+    const char *prefix;   /* optional C identifier prefix override */
+    size_t map_capacity;  /* 0 => default (64) */
+    bool all_proven;      /* marks all rb->laws proven & checked when true */
+    bool allow_unproven;  /* allow emitting when laws are not marked proven */
+    uint8_t _pad[6];
+} gdp_emit_c_opts_t;
+
+typedef struct gdp_emit_c_result {
+    const char *source;
+    const char *digest;
+    const char *prefix;
+    const char *macro_prefix;
+    const char *raw_json;
+    bool all_proven;
+    uint8_t _pad[7];
+} gdp_emit_c_result_t;
+
+bool gdp_bridge_emit_c(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                       const gdp_rule_builder_t *rb,
+                       const gdp_emit_c_opts_t *opts,
+                       gdp_emit_c_result_t *out_res,
+                       char *err_buf, size_t err_cap);
+
+/* Standalone Lean 4.37.1 proof-replay & statement-pinned handoff emission over FFI */
+typedef struct gdp_emit_lean_result {
+    const char *source;
+    const char *digest;
+    const char *module_name;
+    const char *raw_json;
+    size_t goal_count;
+    bool all_proven;
+    uint8_t _pad[7];
+} gdp_emit_lean_result_t;
+
+typedef struct gdp_lean_handoff_result {
+    const char *schema;
+    const char *id;
+    const char *lean_version;
+    const char *import_module;
+    const char *spec_lean;
+    const char *proof_stub_lean;
+    const char *verifier_lean;
+    const char *challenge_lean;
+    const char *comparator_json;
+    const char *spec_sha256;
+    const char *challenge_sha256;
+    const char *comparator_sha256;
+    const char *digest;
+    const char *raw_json;
+} gdp_lean_handoff_result_t;
+
+bool gdp_bridge_emit_lean(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                          const char *cert_doc_json, size_t cert_doc_len,
+                          const char *module_name,
+                          gdp_emit_lean_result_t *out_res,
+                          char *err_buf, size_t err_cap);
+
+bool gdp_bridge_prove_and_emit_lean(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                                    const gdp_rule_builder_t *rb,
+                                    const char *module_name, uint64_t budget,
+                                    gdp_proof_t *out_proof,
+                                    gdp_emit_lean_result_t *out_lean,
+                                    char *err_buf, size_t err_cap);
+
+bool gdp_bridge_emit_lean_handoff(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                                  const char *machine_json, size_t machine_json_len,
+                                  const char *id, const char *defs,
+                                  gdp_lean_handoff_result_t *out_res,
+                                  char *err_buf, size_t err_cap);
 
 #ifdef __cplusplus
 }

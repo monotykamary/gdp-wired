@@ -4662,48 +4662,22 @@ pub fn prove_fold(fold: &Fold, laws: &[Law], opts: &mut ProveOptions) -> Verdict
 /// Proves stateless decision function laws on `m`.
 ///
 /// Supports both:
-/// 1. `gdp_fun!`-style machines (`inputs` empty, `state` holds `out.<field>` expressions over
-///    `params`, `laws` over `params` + `state`), verified via `check_laws` / `check_laws_big`.
-/// 2. Stateless machines whose `laws` reference `m.inputs` or `m.step.flags` directly (with no
-///    state/map transitions), verified via `gdp_wired_kernel::check` / `check_big` on every
-///    decision goal.
-pub fn prove_decision(m: &Machine, laws: &[Law], opts: &mut ProveOptions) -> Verdict {
-    // Fast path: if `obligations` accepts `(m, laws)` directly (the exact `gdp_fun!` shape like
-    // `DocumentAccess`), prove and verify with `check_laws` / `check_laws_big`!
-    if obligations(m, laws, &IndexMap::new(), None).is_ok() {
-        return prove_laws(m, laws, opts);
-    }
-
-    // Stateless decision with inputs/flags referenced directly in laws:
+/// Build the flat decision-proving [`Goal`] list for a stateless machine whose `laws` reference
+/// `m.inputs` or non-quantified `m.step.flags`.
+///
+/// Returns `None` if `m` has state/map transitions or quantified (`C::All`) flags.
+pub fn decision_goals(m: &Machine, laws: &[Law], max_instances: usize) -> Option<Vec<Goal>> {
     let has_transitions = m.step.state.as_ref().is_some_and(|s| !s.is_empty())
         || m.step.maps.as_ref().is_some_and(|s| !s.is_empty());
     if has_transitions {
-        return Verdict::failed(
-            Some(m.name.clone()),
-            "refused",
-            Some("prove_decision expects a stateless decision machine".into()),
-            None,
-        );
+        return None;
     }
 
-    // Inline non-quantified flags
     let mut inlined_flags: IndexMap<String, C> = IndexMap::new();
     if let Some(fs) = &m.step.flags {
         for (f, c) in fs {
             if matches!(c, C::All { .. }) {
-                // Delegate quantified decision to 1-step StepLaws so the kernel closes the flags.
-                let sls: Vec<StepLaw> = laws
-                    .iter()
-                    .map(|l| StepLaw {
-                        name: l.name.clone(),
-                        when: None,
-                        then: l.holds.clone(),
-                        forall: l.forall.clone(),
-                        keys: l.keys.clone(),
-                        steps: Some(1),
-                    })
-                    .collect();
-                return prove_step_laws(m, &[], &sls, opts);
+                return None;
             }
             let ic = subst_c(
                 c,
@@ -4739,7 +4713,7 @@ pub fn prove_decision(m: &Machine, laws: &[Law], opts: &mut ProveOptions) -> Ver
         let concl = subst_c(&l.holds, &state_sub);
         hyps.push(C::not(concl));
         let mut g = Goal::new(l.name.clone(), hyps);
-        let extra_facts = facts_for(m, &g, opts.max_instances);
+        let extra_facts = facts_for(m, &g, max_instances);
         if !extra_facts.is_empty() {
             let mut full = extra_facts;
             full.extend(g.hyps);
@@ -4747,6 +4721,59 @@ pub fn prove_decision(m: &Machine, laws: &[Law], opts: &mut ProveOptions) -> Ver
         }
         goals.push(g);
     }
+    Some(goals)
+}
+
+/// 1. `gdp_fun!`-style machines (`inputs` empty, `state` holds `out.<field>` expressions over
+///    `params`, `laws` over `params` + `state`), verified via `check_laws` / `check_laws_big`.
+/// 2. Stateless machines whose `laws` reference `m.inputs` or `m.step.flags` directly (with no
+///    state/map transitions), verified via `gdp_wired_kernel::check` / `check_big` on every
+///    decision goal.
+pub fn prove_decision(m: &Machine, laws: &[Law], opts: &mut ProveOptions) -> Verdict {
+    // Fast path: if `obligations` accepts `(m, laws)` directly (the exact `gdp_fun!` shape like
+    // `DocumentAccess`), prove and verify with `check_laws` / `check_laws_big`!
+    if obligations(m, laws, &IndexMap::new(), None).is_ok() {
+        return prove_laws(m, laws, opts);
+    }
+
+    // Stateless decision with inputs/flags referenced directly in laws:
+    let has_transitions = m.step.state.as_ref().is_some_and(|s| !s.is_empty())
+        || m.step.maps.as_ref().is_some_and(|s| !s.is_empty());
+    if has_transitions {
+        return Verdict::failed(
+            Some(m.name.clone()),
+            "refused",
+            Some("prove_decision expects a stateless decision machine".into()),
+            None,
+        );
+    }
+
+    // Delegate quantified flag decisions to 1-step StepLaws so the kernel closes the flags.
+    if let Some(fs) = &m.step.flags {
+        if fs.values().any(|c| matches!(c, C::All { .. })) {
+            let sls: Vec<StepLaw> = laws
+                .iter()
+                .map(|l| StepLaw {
+                    name: l.name.clone(),
+                    when: None,
+                    then: l.holds.clone(),
+                    forall: l.forall.clone(),
+                    keys: l.keys.clone(),
+                    steps: Some(1),
+                })
+                .collect();
+            return prove_step_laws(m, &[], &sls, opts);
+        }
+    }
+
+    let Some(goals) = decision_goals(m, laws, opts.max_instances) else {
+        return Verdict::failed(
+            Some(m.name.clone()),
+            "refused",
+            Some("prove_decision expects a stateless decision machine".into()),
+            None,
+        );
+    };
     prove_goal_list(&goals, opts)
 }
 

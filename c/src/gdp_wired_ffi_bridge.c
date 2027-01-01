@@ -295,6 +295,18 @@ static void bsb_put_e(bridge_sb_t *sb, const gdp_e_t *e) {
             bsb_puts(sb, ",\"key\":");
             bsb_put_e(sb, e->a);
             break;
+        case GDP_E_TUP:
+            bsb_puts(sb, "\"op\":\"tup\",\"a\":");
+            bsb_put_e(sb, e->a);
+            bsb_puts(sb, ",\"b\":");
+            bsb_put_e(sb, e->b);
+            break;
+        case GDP_E_PROJ:
+            bsb_puts(sb, "\"op\":\"proj\",\"k\":");
+            bsb_put_u64(sb, e->val);
+            bsb_puts(sb, ",\"a\":");
+            bsb_put_e(sb, e->a);
+            break;
     }
     bsb_putc(sb, '}');
 }
@@ -380,7 +392,26 @@ static void bsb_put_machine(bridge_sb_t *sb, const gdp_rule_builder_t *rb) {
         bsb_putc(sb, ':');
         bsb_put_e(sb, rb->init_state[i].expr);
     }
-    bsb_puts(sb, "},\"step\":{");
+    bsb_putc(sb, '}');
+    if (rb->n_maps > 0) {
+        bsb_puts(sb, ",\"maps\":{");
+        for (size_t i = 0; i < rb->n_maps; i++) {
+            if (i > 0) bsb_putc(sb, ',');
+            bsb_put_json_str(sb, rb->maps[i].name);
+            bsb_putc(sb, ':');
+            bsb_put_u64(sb, rb->maps[i].default_val);
+        }
+        bsb_putc(sb, '}');
+    }
+    if (rb->n_input_maps > 0) {
+        bsb_puts(sb, ",\"inputMaps\":[");
+        for (size_t i = 0; i < rb->n_input_maps; i++) {
+            if (i > 0) bsb_putc(sb, ',');
+            bsb_put_json_str(sb, rb->input_maps[i]);
+        }
+        bsb_putc(sb, ']');
+    }
+    bsb_puts(sb, ",\"step\":{");
     bool step_sep = false;
     if (rb->n_flags > 0) {
         bsb_puts(sb, "\"flags\":{");
@@ -403,6 +434,30 @@ static void bsb_put_machine(bridge_sb_t *sb, const gdp_rule_builder_t *rb) {
             bsb_put_e(sb, rb->step_state[i].expr);
         }
         bsb_putc(sb, '}');
+        step_sep = true;
+    }
+    if (rb->n_step_maps > 0) {
+        if (step_sep) bsb_putc(sb, ',');
+        bsb_puts(sb, "\"maps\":{");
+        for (size_t i = 0; i < rb->n_step_maps; i++) {
+            if (i > 0) bsb_putc(sb, ',');
+            bsb_put_json_str(sb, rb->step_maps[i].map_name);
+            bsb_putc(sb, ':');
+            if (rb->step_maps[i].each_var) {
+                bsb_puts(sb, "{\"each\":");
+                bsb_put_json_str(sb, rb->step_maps[i].each_var);
+                bsb_puts(sb, ",\"value\":");
+                bsb_put_e(sb, rb->step_maps[i].value);
+                bsb_putc(sb, '}');
+            } else {
+                bsb_puts(sb, "{\"key\":");
+                bsb_put_e(sb, rb->step_maps[i].key);
+                bsb_puts(sb, ",\"value\":");
+                bsb_put_e(sb, rb->step_maps[i].value);
+                bsb_putc(sb, '}');
+            }
+        }
+        bsb_putc(sb, '}');
     }
     bsb_putc(sb, '}');
     if (rb->pre) {
@@ -412,6 +467,117 @@ static void bsb_put_machine(bridge_sb_t *sb, const gdp_rule_builder_t *rb) {
     if (rb->assume) {
         bsb_puts(sb, ",\"assume\":");
         bsb_put_c(sb, rb->assume);
+    }
+    if (rb->n_sums > 0) {
+        bsb_puts(sb, ",\"sums\":{");
+        for (size_t i = 0; i < rb->n_sums; i++) {
+            if (i > 0) bsb_putc(sb, ',');
+            bsb_put_json_str(sb, rb->sums[i].name);
+            bsb_puts(sb, ":{\"key\":");
+            bsb_put_json_str(sb, rb->sums[i].key_var);
+            bsb_puts(sb, ",\"term\":");
+            bsb_put_e(sb, rb->sums[i].term);
+            if (rb->sums[i].reset) {
+                bsb_puts(sb, ",\"reset\":");
+                bsb_put_c(sb, rb->sums[i].reset);
+            }
+            bsb_putc(sb, '}');
+        }
+        bsb_putc(sb, '}');
+    }
+    if (rb->n_counts > 0) {
+        bsb_puts(sb, ",\"counts\":{");
+        for (size_t i = 0; i < rb->n_counts; i++) {
+            if (i > 0) bsb_putc(sb, ',');
+            bsb_put_json_str(sb, rb->counts[i].name);
+            bsb_puts(sb, ":{\"j\":");
+            bsb_put_json_str(sb, rb->counts[i].j_var);
+            bsb_puts(sb, ",\"key\":");
+            bsb_put_json_str(sb, rb->counts[i].key_var);
+            bsb_puts(sb, ",\"below\":");
+            bsb_put_e(sb, rb->counts[i].below);
+            bsb_puts(sb, ",\"body\":");
+            bsb_put_e(sb, rb->counts[i].body);
+            if (rb->counts[i].lo_var) {
+                bsb_puts(sb, ",\"lo\":");
+                bsb_put_json_str(sb, rb->counts[i].lo_var);
+            }
+            if (rb->counts[i].has_base) {
+                bsb_puts(sb, ",\"base\":");
+                bsb_put_u64(sb, rb->counts[i].base_val);
+            }
+            bsb_putc(sb, '}');
+        }
+        bsb_putc(sb, '}');
+    }
+    if (rb->n_fns > 0) {
+        bsb_puts(sb, ",\"fns\":{");
+        for (size_t i = 0; i < rb->n_fns; i++) {
+            if (i > 0) bsb_putc(sb, ',');
+            bsb_put_json_str(sb, rb->fns[i].name);
+            char js_buf[64];
+            if (rb->fns[i].kind == GDP_FN_DIV) {
+                snprintf(js_buf, sizeof(js_buf), "(x) => Math.floor(x / %llu)", (unsigned long long)rb->fns[i].arg);
+                bsb_puts(sb, ":{\"js\":");
+                bsb_put_json_str(sb, js_buf);
+                bsb_puts(sb, ",\"arity\":1,\"direct\":{\"kind\":\"div\",\"divisor\":");
+                bsb_put_u64(sb, rb->fns[i].arg);
+                bsb_puts(sb, "}}");
+            } else if (rb->fns[i].kind == GDP_FN_MOD) {
+                snprintf(js_buf, sizeof(js_buf), "(x) => x %% %llu", (unsigned long long)rb->fns[i].arg);
+                bsb_puts(sb, ":{\"js\":");
+                bsb_put_json_str(sb, js_buf);
+                bsb_puts(sb, ",\"arity\":1,\"direct\":{\"kind\":\"mod\",\"divisor\":");
+                bsb_put_u64(sb, rb->fns[i].arg);
+                bsb_puts(sb, "}}");
+            } else {
+                snprintf(js_buf, sizeof(js_buf), "() => %llu", (unsigned long long)rb->fns[i].arg);
+                bsb_puts(sb, ":{\"js\":");
+                bsb_put_json_str(sb, js_buf);
+                bsb_puts(sb, ",\"arity\":1,\"direct\":{\"kind\":\"const\",\"value\":");
+                bsb_put_u64(sb, rb->fns[i].arg);
+                bsb_puts(sb, "}}");
+            }
+        }
+        bsb_putc(sb, '}');
+        /* Emit Euclidean division axioms in `facts` for each unique div/mod divisor */
+        bool any_divmod = false;
+        for (size_t i = 0; i < rb->n_fns; i++) {
+            if (rb->fns[i].kind == GDP_FN_DIV || rb->fns[i].kind == GDP_FN_MOD) {
+                any_divmod = true;
+                break;
+            }
+        }
+        if (any_divmod) {
+            bsb_puts(sb, ",\"facts\":[");
+            bool fsep = false;
+            for (size_t i = 0; i < rb->n_fns; i++) {
+                if (rb->fns[i].kind != GDP_FN_DIV) continue;
+                uint64_t d = rb->fns[i].arg;
+                bool dup = false;
+                for (size_t j = 0; j < i; j++) {
+                    if (rb->fns[j].kind == GDP_FN_DIV && rb->fns[j].arg == d) { dup = true; break; }
+                }
+                if (dup) continue;
+                if (fsep) bsb_putc(sb, ',');
+                char buf[512];
+                snprintf(buf, sizeof(buf),
+                    "{\"name\":\"mod$%llu: euclid\",\"forall\":\"x$m\",\"holds\":{"
+                    "\"op\":\"=\",\"a\":{\"op\":\"var\",\"name\":\"x$m\"},"
+                    "\"b\":{\"op\":\"add\",\"a\":{\"op\":\"mul\",\"k\":%llu,"
+                    "\"a\":{\"op\":\"get\",\"map\":\"div$%llu\",\"key\":{\"op\":\"var\",\"name\":\"x$m\"}}},"
+                    "\"b\":{\"op\":\"get\",\"map\":\"mod$%llu\",\"key\":{\"op\":\"var\",\"name\":\"x$m\"}}}}},"
+                    "{\"name\":\"mod$%llu: bound\",\"forall\":\"x$m\",\"holds\":{"
+                    "\"op\":\"<\",\"a\":{\"op\":\"get\",\"map\":\"mod$%llu\",\"key\":{\"op\":\"var\",\"name\":\"x$m\"}},"
+                    "\"b\":{\"op\":\"const\",\"value\":%llu}}}",
+                    (unsigned long long)d, (unsigned long long)d, (unsigned long long)d,
+                    (unsigned long long)d, (unsigned long long)d, (unsigned long long)d,
+                    (unsigned long long)d);
+                bsb_puts(sb, buf);
+                fsep = true;
+            }
+            bsb_putc(sb, ']');
+        }
     }
     bsb_putc(sb, '}');
 }
@@ -547,6 +713,10 @@ const gdp_e_t *gdp_e_next(gdp_arena_t *a, const gdp_e_t *expr) {
             return gdp_e_mul(a, expr->val, gdp_e_next(a, expr->a));
         case GDP_E_IF:
             return gdp_e_if(a, expr->cond, gdp_e_next(a, expr->a), gdp_e_next(a, expr->b));
+        case GDP_E_TUP:
+            return gdp_e_tup(a, gdp_e_next(a, expr->a), gdp_e_next(a, expr->b));
+        case GDP_E_PROJ:
+            return gdp_e_proj(a, (uint8_t)expr->val, gdp_e_next(a, expr->a));
     }
     return NULL;
 }
@@ -624,6 +794,20 @@ static const gdp_e_t *bridge_dec_e_json(gdp_arena_t *a, const gdp_json_t *v,
         }
         const gdp_e_t *ke = bridge_dec_e_json(a, gdp_json_obj_get(v, "key"), err_buf, err_cap);
         return ke ? gdp_e_get(a, mj->u.s.ptr, ke) : NULL;
+    }
+    if (strcmp(op, "tup") == 0) {
+        const gdp_e_t *ea = bridge_dec_e_json(a, gdp_json_obj_get(v, "a"), err_buf, err_cap);
+        const gdp_e_t *eb = bridge_dec_e_json(a, gdp_json_obj_get(v, "b"), err_buf, err_cap);
+        return (ea && eb) ? gdp_e_tup(a, ea, eb) : NULL;
+    }
+    if (strcmp(op, "proj") == 0) {
+        uint64_t k = 0;
+        if (!json_get_u64(v, "k", &k) || k > 1u) {
+            set_err(err_buf, err_cap, "expr proj: invalid k");
+            return NULL;
+        }
+        const gdp_e_t *ea = bridge_dec_e_json(a, gdp_json_obj_get(v, "a"), err_buf, err_cap);
+        return ea ? gdp_e_proj(a, (uint8_t)k, ea) : NULL;
     }
     set_err(err_buf, err_cap, "expr JSON: unsupported op");
     return NULL;
@@ -1077,14 +1261,32 @@ static bool check_laws_cert_matches_rule(const gdp_json_t *cert_j, const gdp_rul
     return true;
 }
 
+static bool laws_cert_needs_lowering(const gdp_json_t *cert_j) {
+    const gdp_json_t *mj = gdp_json_obj_get(cert_j, "machine");
+    if (!mj || mj->kind != GDP_JSON_OBJECT) return false;
+    static const char *const ext_keys[] = {
+        "fns", "sums", "counts", "history", "leasts", "relations", "facts"
+    };
+    for (size_t i = 0; i < sizeof(ext_keys) / sizeof(ext_keys[0]); i++) {
+        const gdp_json_t *v = gdp_json_obj_get(mj, ext_keys[i]);
+        if (v && v->kind != GDP_JSON_NULL) {
+            if (v->kind == GDP_JSON_ARRAY && v->u.arr.len == 0u) continue;
+            if (v->kind == GDP_JSON_OBJECT && v->u.obj.len == 0u) continue;
+            return true;
+        }
+    }
+    return false;
+}
+
 /*
  * Locally re-verifies ANY returned Interchange certificate inside pure-C23 `gdp_wired_kernel.c`
  * (`gdp_seal_interchange_proof`) before sealing `out_proof`.
  *
- * - For `goals`, `dagGoals`, `qgoals`, and `laws`: verified 100% directly in `gdp_wired_kernel.c`.
- * - For higher-level kinds (`stepLaws`, `kInduction`, `liveness`, etc.): lowered to `goals`/`qgoals`
- *   via `goals_of`, validated non-empty (and containing `expected_goal_substr` if given), and then
- *   locally re-verified inside `gdp_wired_kernel.c`!
+ * - For `goals`, `dagGoals`, `qgoals`, and plain `laws`: verified 100% directly in `gdp_wired_kernel.c`.
+ * - For extended `laws` (with `fns`/`sums`/`counts`/etc.) and higher-level kinds (`stepLaws`,
+ *   `kInduction`, `liveness`, `loop`, `fold`, etc.): lowered to `goals`/`qgoals` via `goals_of`,
+ *   validated non-empty (and containing `expected_goal_substr` if given), and then locally
+ *   re-verified inside `gdp_wired_kernel.c`!
  */
 static bool bridge_verify_and_seal_cert(gdp_bridge_t *bridge,
                                         const gdp_json_t *cert_j,
@@ -1120,8 +1322,11 @@ static bool bridge_verify_and_seal_cert(gdp_bridge_t *bridge,
         return false;
     }
 
-    /* Fast path: direct pure-C23 kernel check (handles goals, dagGoals, qgoals, laws) */
-    if (!is_higher_interchange_kind(kind)) {
+    bool needs_lower = is_higher_interchange_kind(kind) ||
+                       (strcmp(kind, "laws") == 0 && laws_cert_needs_lowering(cert_j));
+
+    /* Fast path: direct pure-C23 kernel check (handles goals, dagGoals, qgoals, plain laws) */
+    if (!needs_lower) {
         bool ok = gdp_seal_interchange_proof(cert_sb.buf, cert_sb.len, out_proof);
         bsb_free(&cert_sb);
         if (!ok) {
@@ -2556,4 +2761,424 @@ bool gdp_bridge_prove_bv(gdp_bridge_t *bridge, gdp_arena_t *arena,
     free(resp_raw);
     gdp_arena_destroy(&scratch);
     return true;
+}
+
+/* =========================================================================
+ * 7. Stateless Decision Proving, Loop/Fold Proving & Standalone emit_c
+ * ========================================================================= */
+
+bool gdp_bridge_prove_decision(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                               const gdp_fun_builder_t *fb, uint64_t budget,
+                               gdp_prove_result_t *out_res,
+                               char *err_buf, size_t err_cap) {
+    if (out_res) {
+        memset(out_res, 0, sizeof(*out_res));
+        out_res->verdict = GDP_VERDICT_ERROR;
+    }
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!bridge || !arena || !fb || !out_res) {
+        set_err(err_buf, err_cap, "invalid arguments to gdp_bridge_prove_decision");
+        return false;
+    }
+
+    bridge_sb_t req;
+    bsb_init(&req);
+    bsb_puts(&req, "{\"op\":\"prove_decision\",\"machine\":");
+    bsb_put_machine(&req, &fb->rb);
+    bsb_puts(&req, ",\"laws\":");
+    bsb_put_laws_array(&req, &fb->rb, false, 0u);
+    if (budget > 0) {
+        bsb_puts(&req, ",\"budget\":");
+        bsb_put_u64(&req, budget);
+    }
+    bsb_putc(&req, '}');
+
+    gdp_arena_t scratch;
+    gdp_arena_init_heap(&scratch, GDP_DEFAULT_ARENA_LIMIT);
+    const gdp_json_t *res_j = NULL;
+    bool rpc_ok = bridge_rpc_call(bridge, &req, &scratch, &res_j, err_buf, err_cap);
+    bsb_free(&req);
+    if (!rpc_ok) {
+        gdp_arena_destroy(&scratch);
+        out_res->why = gdp_arena_strdup(arena, (err_buf && err_buf[0]) ? err_buf : "RPC failed");
+        return false;
+    }
+
+    const char *expected_law = (fb->rb.n_laws > 0) ? fb->rb.laws[0].name : NULL;
+    bool ok = populate_prove_result(bridge, arena, res_j, &fb->rb, expected_law,
+                                    out_res, err_buf, err_cap);
+    gdp_arena_destroy(&scratch);
+    return ok;
+}
+
+bool gdp_bridge_prove_loop(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                           const gdp_loop_spec_t *loop_spec, uint64_t budget,
+                           gdp_prove_result_t *out_res,
+                           char *err_buf, size_t err_cap) {
+    if (out_res) {
+        memset(out_res, 0, sizeof(*out_res));
+        out_res->verdict = GDP_VERDICT_ERROR;
+    }
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!bridge || !arena || !loop_spec || !loop_spec->name || !loop_spec->while_cond || !out_res) {
+        set_err(err_buf, err_cap, "invalid arguments to gdp_bridge_prove_loop");
+        return false;
+    }
+
+    bridge_sb_t req;
+    bsb_init(&req);
+    bsb_puts(&req, "{\"op\":\"prove_loop\",\"loop_def\":{\"name\":");
+    bsb_put_json_str(&req, loop_spec->name);
+    bsb_puts(&req, ",\"params\":[");
+    for (size_t i = 0; i < loop_spec->n_params; i++) {
+        if (i > 0) bsb_putc(&req, ',');
+        bsb_put_json_str(&req, loop_spec->params[i]);
+    }
+    bsb_puts(&req, "],\"inputs\":[");
+    for (size_t i = 0; i < loop_spec->n_inputs; i++) {
+        if (i > 0) bsb_putc(&req, ',');
+        bsb_put_json_str(&req, loop_spec->inputs[i]);
+    }
+    bsb_puts(&req, "],\"state\":");
+    bsb_put_kv_e_obj(&req, loop_spec->init_state, loop_spec->n_init_state);
+    bsb_puts(&req, ",\"while\":");
+    bsb_put_c(&req, loop_spec->while_cond);
+    bsb_puts(&req, ",\"body\":");
+    bsb_put_kv_e_obj(&req, loop_spec->body, loop_spec->n_body);
+    if (loop_spec->pre) {
+        bsb_puts(&req, ",\"pre\":");
+        bsb_put_c(&req, loop_spec->pre);
+    }
+    if (loop_spec->assume) {
+        bsb_puts(&req, ",\"assume\":");
+        bsb_put_c(&req, loop_spec->assume);
+    }
+    bsb_puts(&req, "},\"laws\":[");
+    for (size_t i = 0; i < loop_spec->n_laws; i++) {
+        if (i > 0) bsb_putc(&req, ',');
+        bsb_put_law(&req, &loop_spec->laws[i]);
+    }
+    bsb_putc(&req, ']');
+    if (loop_spec->rank && loop_spec->n_rank > 0) {
+        bsb_puts(&req, ",\"rank\":");
+        if (loop_spec->n_rank == 1u) {
+            bsb_put_e(&req, loop_spec->rank[0]);
+        } else {
+            bsb_putc(&req, '[');
+            for (size_t i = 0; i < loop_spec->n_rank; i++) {
+                if (i > 0) bsb_putc(&req, ',');
+                bsb_put_e(&req, loop_spec->rank[i]);
+            }
+            bsb_putc(&req, ']');
+        }
+    }
+    if (budget > 0) {
+        bsb_puts(&req, ",\"budget\":");
+        bsb_put_u64(&req, budget);
+    }
+    bsb_putc(&req, '}');
+
+    gdp_arena_t scratch;
+    gdp_arena_init_heap(&scratch, GDP_DEFAULT_ARENA_LIMIT);
+    const gdp_json_t *res_j = NULL;
+    bool rpc_ok = bridge_rpc_call(bridge, &req, &scratch, &res_j, err_buf, err_cap);
+    bsb_free(&req);
+    if (!rpc_ok) {
+        gdp_arena_destroy(&scratch);
+        return false;
+    }
+
+    const char *expected = (loop_spec->n_laws > 0) ? loop_spec->laws[0].name : NULL;
+    bool ok = populate_prove_result(bridge, arena, res_j, NULL, expected,
+                                    out_res, err_buf, err_cap);
+    gdp_arena_destroy(&scratch);
+    return ok;
+}
+
+bool gdp_bridge_prove_fold(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                           const gdp_fold_spec_t *fold_spec, uint64_t budget,
+                           gdp_prove_result_t *out_res,
+                           char *err_buf, size_t err_cap) {
+    if (out_res) {
+        memset(out_res, 0, sizeof(*out_res));
+        out_res->verdict = GDP_VERDICT_ERROR;
+    }
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!bridge || !arena || !fold_spec || !fold_spec->name || !out_res) {
+        set_err(err_buf, err_cap, "invalid arguments to gdp_bridge_prove_fold");
+        return false;
+    }
+
+    bridge_sb_t req;
+    bsb_init(&req);
+    bsb_puts(&req, "{\"op\":\"prove_fold\",\"fold\":{\"name\":");
+    bsb_put_json_str(&req, fold_spec->name);
+    bsb_puts(&req, ",\"params\":[");
+    for (size_t i = 0; i < fold_spec->n_params; i++) {
+        if (i > 0) bsb_putc(&req, ',');
+        bsb_put_json_str(&req, fold_spec->params[i]);
+    }
+    bsb_puts(&req, "],\"inputs\":[");
+    for (size_t i = 0; i < fold_spec->n_inputs; i++) {
+        if (i > 0) bsb_putc(&req, ',');
+        bsb_put_json_str(&req, fold_spec->inputs[i]);
+    }
+    bsb_puts(&req, "],\"leaf\":");
+    bsb_put_kv_e_obj(&req, fold_spec->leaf, fold_spec->n_leaf);
+    bsb_puts(&req, ",\"node\":");
+    bsb_put_kv_e_obj(&req, fold_spec->node, fold_spec->n_node);
+    if (fold_spec->pre) {
+        bsb_puts(&req, ",\"pre\":");
+        bsb_put_c(&req, fold_spec->pre);
+    }
+    if (fold_spec->assume) {
+        bsb_puts(&req, ",\"assume\":");
+        bsb_put_c(&req, fold_spec->assume);
+    }
+    bsb_puts(&req, "},\"laws\":[");
+    for (size_t i = 0; i < fold_spec->n_laws; i++) {
+        if (i > 0) bsb_putc(&req, ',');
+        bsb_put_law(&req, &fold_spec->laws[i]);
+    }
+    bsb_putc(&req, ']');
+    if (budget > 0) {
+        bsb_puts(&req, ",\"budget\":");
+        bsb_put_u64(&req, budget);
+    }
+    bsb_putc(&req, '}');
+
+    gdp_arena_t scratch;
+    gdp_arena_init_heap(&scratch, GDP_DEFAULT_ARENA_LIMIT);
+    const gdp_json_t *res_j = NULL;
+    bool rpc_ok = bridge_rpc_call(bridge, &req, &scratch, &res_j, err_buf, err_cap);
+    bsb_free(&req);
+    if (!rpc_ok) {
+        gdp_arena_destroy(&scratch);
+        return false;
+    }
+
+    const char *expected = (fold_spec->n_laws > 0) ? fold_spec->laws[0].name : NULL;
+    bool ok = populate_prove_result(bridge, arena, res_j, NULL, expected,
+                                    out_res, err_buf, err_cap);
+    gdp_arena_destroy(&scratch);
+    return ok;
+}
+
+bool gdp_bridge_emit_c(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                       const gdp_rule_builder_t *rb,
+                       const gdp_emit_c_opts_t *opts,
+                       gdp_emit_c_result_t *out_res,
+                       char *err_buf, size_t err_cap) {
+    if (out_res) memset(out_res, 0, sizeof(*out_res));
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!bridge || !arena || !rb || !out_res) {
+        set_err(err_buf, err_cap, "invalid arguments to gdp_bridge_emit_c");
+        return false;
+    }
+
+    bool all_proven = opts ? opts->all_proven : false;
+    bool allow_unproven = opts ? opts->allow_unproven : false;
+
+    bridge_sb_t req;
+    bsb_init(&req);
+    bsb_puts(&req, "{\"op\":\"emit_c\",\"machine\":");
+    bsb_put_machine(&req, rb);
+    bsb_puts(&req, ",\"laws\":");
+    bsb_put_laws_array(&req, rb, false, 0u);
+    if (opts && opts->prefix && opts->prefix[0]) {
+        bsb_puts(&req, ",\"prefix\":");
+        bsb_put_json_str(&req, opts->prefix);
+    }
+    if (opts && opts->map_capacity > 0) {
+        bsb_puts(&req, ",\"map_capacity\":");
+        bsb_put_u64(&req, (uint64_t)opts->map_capacity);
+    }
+    bsb_puts(&req, ",\"provenance_laws\":[");
+    for (size_t i = 0; i < rb->n_laws; i++) {
+        if (i > 0) bsb_putc(&req, ',');
+        bsb_putc(&req, '[');
+        bsb_put_json_str(&req, rb->laws[i].name);
+        bsb_puts(&req, all_proven ? ",true,true]" : ",false,false]");
+    }
+    bsb_puts(&req, allow_unproven ? "],\"allow_unproven\":true}" : "],\"allow_unproven\":false}");
+
+    gdp_arena_t scratch;
+    gdp_arena_init_heap(&scratch, GDP_DEFAULT_ARENA_LIMIT);
+    const gdp_json_t *res_j = NULL;
+    bool rpc_ok = bridge_rpc_call(bridge, &req, &scratch, &res_j, err_buf, err_cap);
+    bsb_free(&req);
+    if (!rpc_ok || !res_j || res_j->kind != GDP_JSON_OBJECT) {
+        gdp_arena_destroy(&scratch);
+        if (rpc_ok) set_err(err_buf, err_cap, "emit_c returned non-object result");
+        return false;
+    }
+
+    out_res->source = json_str_to_arena(gdp_json_obj_get(res_j, "source"), arena);
+    out_res->digest = json_str_to_arena(gdp_json_obj_get(res_j, "digest"), arena);
+    out_res->prefix = json_str_to_arena(gdp_json_obj_get(res_j, "prefix"), arena);
+    out_res->macro_prefix = json_str_to_arena(gdp_json_obj_get(res_j, "macro_prefix"), arena);
+    out_res->all_proven = json_get_bool(res_j, "all_proven", false);
+    out_res->raw_json = json_to_arena_str(res_j, arena);
+
+    gdp_arena_destroy(&scratch);
+    return out_res->source != NULL;
+}
+
+bool gdp_bridge_emit_lean(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                          const char *cert_doc_json, size_t cert_doc_len,
+                          const char *module_name,
+                          gdp_emit_lean_result_t *out_res,
+                          char *err_buf, size_t err_cap) {
+    if (out_res) memset(out_res, 0, sizeof(*out_res));
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!bridge || !arena || !cert_doc_json || cert_doc_len == 0u || !out_res) {
+        set_err(err_buf, err_cap, "invalid arguments to gdp_bridge_emit_lean");
+        return false;
+    }
+
+    bridge_sb_t req;
+    bsb_init(&req);
+    bsb_puts(&req, "{\"op\":\"emit_lean\",\"doc\":");
+    bsb_putn(&req, cert_doc_json, cert_doc_len);
+    if (module_name && module_name[0]) {
+        bsb_puts(&req, ",\"module_name\":");
+        bsb_put_json_str(&req, module_name);
+    }
+    bsb_putc(&req, '}');
+
+    gdp_arena_t scratch;
+    gdp_arena_init_heap(&scratch, GDP_DEFAULT_ARENA_LIMIT);
+    const gdp_json_t *res_j = NULL;
+    bool rpc_ok = bridge_rpc_call(bridge, &req, &scratch, &res_j, err_buf, err_cap);
+    bsb_free(&req);
+    if (!rpc_ok || !res_j || res_j->kind != GDP_JSON_OBJECT) {
+        gdp_arena_destroy(&scratch);
+        if (rpc_ok) set_err(err_buf, err_cap, "emit_lean returned non-object result");
+        return false;
+    }
+
+    uint64_t gc = 0;
+    out_res->source = json_str_to_arena(gdp_json_obj_get(res_j, "source"), arena);
+    out_res->digest = json_str_to_arena(gdp_json_obj_get(res_j, "digest"), arena);
+    out_res->module_name = json_str_to_arena(gdp_json_obj_get(res_j, "module_name"), arena);
+    out_res->goal_count = json_get_u64(res_j, "goal_count", &gc) ? (size_t)gc : 0u;
+    out_res->all_proven = json_get_bool(res_j, "all_proven", false);
+    out_res->raw_json = json_to_arena_str(res_j, arena);
+
+    gdp_arena_destroy(&scratch);
+    return out_res->source != NULL && out_res->all_proven;
+}
+
+bool gdp_bridge_prove_and_emit_lean(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                                    const gdp_rule_builder_t *rb,
+                                    const char *module_name, uint64_t budget,
+                                    gdp_proof_t *out_proof,
+                                    gdp_emit_lean_result_t *out_lean,
+                                    char *err_buf, size_t err_cap) {
+    if (out_proof) memset(out_proof, 0, sizeof(*out_proof));
+    if (out_lean) memset(out_lean, 0, sizeof(*out_lean));
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!bridge || !arena || !rb || !out_proof || !out_lean) {
+        set_err(err_buf, err_cap, "invalid arguments to gdp_bridge_prove_and_emit_lean");
+        return false;
+    }
+
+    bridge_sb_t req;
+    bsb_init(&req);
+    bsb_puts(&req, "{\"op\":\"prove_laws\",\"machine\":");
+    bsb_put_machine(&req, rb);
+    bsb_puts(&req, ",\"laws\":");
+    bsb_put_laws_array(&req, rb, false, 0u);
+    if (budget > 0) {
+        bsb_puts(&req, ",\"budget\":");
+        bsb_put_u64(&req, budget);
+    }
+    bsb_putc(&req, '}');
+
+    gdp_arena_t scratch;
+    gdp_arena_init_heap(&scratch, GDP_DEFAULT_ARENA_LIMIT);
+    const gdp_json_t *res_j = NULL;
+    bool rpc_ok = bridge_rpc_call(bridge, &req, &scratch, &res_j, err_buf, err_cap);
+    bsb_free(&req);
+    if (!rpc_ok || !res_j || res_j->kind != GDP_JSON_OBJECT) {
+        gdp_arena_destroy(&scratch);
+        if (rpc_ok) set_err(err_buf, err_cap, "prove_laws returned non-object result");
+        return false;
+    }
+
+    const gdp_json_t *cert_j = gdp_json_obj_get(res_j, "certificate");
+    if (!bridge_verify_and_seal_cert(bridge, cert_j, rb, NULL, out_proof, err_buf, err_cap)) {
+        gdp_arena_destroy(&scratch);
+        return false;
+    }
+
+    bridge_sb_t cert_sb;
+    bsb_init(&cert_sb);
+    bsb_put_json(&cert_sb, cert_j);
+    gdp_arena_destroy(&scratch);
+    if (cert_sb.oom || !cert_sb.buf || cert_sb.len == 0u) {
+        bsb_free(&cert_sb);
+        set_err(err_buf, err_cap, "failed to serialize certificate for emit_lean");
+        return false;
+    }
+
+    bool ok = gdp_bridge_emit_lean(bridge, arena, cert_sb.buf, cert_sb.len,
+                                   (module_name && module_name[0]) ? module_name : rb->name,
+                                   out_lean, err_buf, err_cap);
+    bsb_free(&cert_sb);
+    return ok;
+}
+
+bool gdp_bridge_emit_lean_handoff(gdp_bridge_t *bridge, gdp_arena_t *arena,
+                                  const char *machine_json, size_t machine_json_len,
+                                  const char *id, const char *defs,
+                                  gdp_lean_handoff_result_t *out_res,
+                                  char *err_buf, size_t err_cap) {
+    if (out_res) memset(out_res, 0, sizeof(*out_res));
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!bridge || !arena || !machine_json || machine_json_len == 0u || !id || !id[0] || !out_res) {
+        set_err(err_buf, err_cap, "invalid arguments to gdp_bridge_emit_lean_handoff");
+        return false;
+    }
+
+    bridge_sb_t req;
+    bsb_init(&req);
+    bsb_puts(&req, "{\"op\":\"emit_lean_handoff\",\"machine\":");
+    bsb_putn(&req, machine_json, machine_json_len);
+    bsb_puts(&req, ",\"id\":");
+    bsb_put_json_str(&req, id);
+    if (defs && defs[0]) {
+        bsb_puts(&req, ",\"defs\":");
+        bsb_put_json_str(&req, defs);
+    }
+    bsb_putc(&req, '}');
+
+    gdp_arena_t scratch;
+    gdp_arena_init_heap(&scratch, GDP_DEFAULT_ARENA_LIMIT);
+    const gdp_json_t *res_j = NULL;
+    bool rpc_ok = bridge_rpc_call(bridge, &req, &scratch, &res_j, err_buf, err_cap);
+    bsb_free(&req);
+    if (!rpc_ok || !res_j || res_j->kind != GDP_JSON_OBJECT) {
+        gdp_arena_destroy(&scratch);
+        if (rpc_ok) set_err(err_buf, err_cap, "emit_lean_handoff returned non-object result");
+        return false;
+    }
+
+    out_res->schema = json_str_to_arena(gdp_json_obj_get(res_j, "schema"), arena);
+    out_res->id = json_str_to_arena(gdp_json_obj_get(res_j, "id"), arena);
+    out_res->lean_version = json_str_to_arena(gdp_json_obj_get(res_j, "lean_version"), arena);
+    out_res->import_module = json_str_to_arena(gdp_json_obj_get(res_j, "import_module"), arena);
+    out_res->spec_lean = json_str_to_arena(gdp_json_obj_get(res_j, "spec_lean"), arena);
+    out_res->proof_stub_lean = json_str_to_arena(gdp_json_obj_get(res_j, "proof_stub_lean"), arena);
+    out_res->verifier_lean = json_str_to_arena(gdp_json_obj_get(res_j, "verifier_lean"), arena);
+    out_res->challenge_lean = json_str_to_arena(gdp_json_obj_get(res_j, "challenge_lean"), arena);
+    out_res->comparator_json = json_str_to_arena(gdp_json_obj_get(res_j, "comparator_json"), arena);
+    out_res->spec_sha256 = json_str_to_arena(gdp_json_obj_get(res_j, "spec_sha256"), arena);
+    out_res->challenge_sha256 = json_str_to_arena(gdp_json_obj_get(res_j, "challenge_sha256"), arena);
+    out_res->comparator_sha256 = json_str_to_arena(gdp_json_obj_get(res_j, "comparator_sha256"), arena);
+    out_res->digest = json_str_to_arena(gdp_json_obj_get(res_j, "digest"), arena);
+    out_res->raw_json = json_to_arena_str(res_j, arena);
+
+    gdp_arena_destroy(&scratch);
+    return out_res->spec_lean != NULL && out_res->challenge_lean != NULL;
 }

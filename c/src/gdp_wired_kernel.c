@@ -1954,6 +1954,16 @@ static void sb_append_e_key(gdp_sb_t *sb, const gdp_e_t *e) {
             sb_put_json_str(sb, e->name ? e->name : "", e->name ? strlen(e->name) : 0);
             sb_puts(sb, ",\"op\":\"get\"");
             break;
+        case GDP_E_TUP:
+            sb_puts(sb, "\"a\":"); sb_append_e_key(sb, e->a);
+            sb_puts(sb, ",\"b\":"); sb_append_e_key(sb, e->b);
+            sb_puts(sb, ",\"op\":\"tup\"");
+            break;
+        case GDP_E_PROJ:
+            sb_puts(sb, "\"a\":"); sb_append_e_key(sb, e->a);
+            sb_puts(sb, ",\"k\":"); sb_put_u64(sb, e->val);
+            sb_puts(sb, ",\"op\":\"proj\"");
+            break;
     }
     sb_putc(sb, '}');
 }
@@ -2208,6 +2218,9 @@ static bool kern_try_linear(kern_ctx_t *ctx, const gdp_e_t *e, const kern_path_t
             *out = lin_v(a, cell);
             return !a->oom;
         }
+        case GDP_E_TUP:
+        case GDP_E_PROJ:
+            return false;
     }
     return false;
 }
@@ -4391,6 +4404,23 @@ static const gdp_e_t *dec_e(dec_state_t *ds, const gdp_json_t *v) {
         e->a = dec_e(ds, gdp_json_obj_get(v, "key"));
         return (e->name && e->a) ? e : NULL;
     }
+    if (strcmp(op, "tup") == 0) {
+        const char *req[] = {"op", "a", "b"};
+        if (!json_obj_check_keys(ds, v, req, 3, NULL, 0, "term(tup)")) return NULL;
+        e->op = GDP_E_TUP;
+        e->a = dec_e(ds, gdp_json_obj_get(v, "a"));
+        e->b = dec_e(ds, gdp_json_obj_get(v, "b"));
+        return (e->a && e->b) ? e : NULL;
+    }
+    if (strcmp(op, "proj") == 0) {
+        const char *req[] = {"op", "k", "a"};
+        if (!json_obj_check_keys(ds, v, req, 3, NULL, 0, "term(proj)")) return NULL;
+        e->op = GDP_E_PROJ;
+        if (!dec_nat(ds, gdp_json_obj_get(v, "k"), &e->val, "term.k")) return NULL;
+        if (e->val > 1u) { dec_fail(ds, "term(proj): k must be 0 or 1"); return NULL; }
+        e->a = dec_e(ds, gdp_json_obj_get(v, "a"));
+        return e->a ? e : NULL;
+    }
     dec_fail(ds, "term: unsupported op");
     return NULL;
 }
@@ -4980,6 +5010,18 @@ static void sb_enc_e_interchange(gdp_sb_t *sb, const gdp_e_t *e) {
             sb_puts(sb, ",\"key\":");
             sb_enc_e_interchange(sb, e->a);
             break;
+        case GDP_E_TUP:
+            sb_puts(sb, "\"op\":\"tup\",\"a\":");
+            sb_enc_e_interchange(sb, e->a);
+            sb_puts(sb, ",\"b\":");
+            sb_enc_e_interchange(sb, e->b);
+            break;
+        case GDP_E_PROJ:
+            sb_puts(sb, "\"op\":\"proj\",\"k\":");
+            sb_put_u64(sb, e->val);
+            sb_puts(sb, ",\"a\":");
+            sb_enc_e_interchange(sb, e->a);
+            break;
     }
     sb_putc(sb, '}');
 }
@@ -5278,6 +5320,16 @@ static const gdp_e_t *subst_e(const subst_ctx_t *s, const gdp_e_t *e, bool *ok) 
                 }
             }
             return gdp_e_get(a, e->name, k);
+        }
+        case GDP_E_TUP:
+            return gdp_e_tup(a, subst_e(s, e->a, ok), subst_e(s, e->b, ok));
+        case GDP_E_PROJ: {
+            const gdp_e_t *inner = subst_e(s, e->a, ok);
+            if (!*ok || !inner) return NULL;
+            if (inner->op == GDP_E_TUP) {
+                return (e->val == 0u) ? inner->a : inner->b;
+            }
+            return gdp_e_proj(a, (uint8_t)e->val, inner);
         }
     }
     *ok = false;
@@ -6303,6 +6355,16 @@ const gdp_e_t *gdp_e_get(gdp_arena_t *a, const char *map, const gdp_e_t *key) {
     e->op = GDP_E_GET; e->name = gdp_arena_strdup(a, map); e->a = key;
     return e;
 }
+const gdp_e_t *gdp_e_tup(gdp_arena_t *a, const gdp_e_t *lhs, const gdp_e_t *rhs) {
+    return mk_bin_e(a, GDP_E_TUP, lhs, rhs);
+}
+const gdp_e_t *gdp_e_proj(gdp_arena_t *a, uint8_t k, const gdp_e_t *expr) {
+    if (k > 1u) return NULL;
+    gdp_e_t *e = (gdp_e_t *)gdp_arena_calloc(a, 1, sizeof(gdp_e_t));
+    if (!e) return NULL;
+    e->op = GDP_E_PROJ; e->val = (uint64_t)k; e->a = expr;
+    return e;
+}
 
 static const gdp_c_t *mk_cmp_c(gdp_arena_t *a, gdp_c_op_t op, const gdp_e_t *l, const gdp_e_t *r) {
     gdp_c_t *c = (gdp_c_t *)gdp_arena_calloc(a, 1, sizeof(gdp_c_t));
@@ -6313,6 +6375,11 @@ static const gdp_c_t *mk_cmp_c(gdp_arena_t *a, gdp_c_op_t op, const gdp_e_t *l, 
 const gdp_c_t *gdp_c_lt(gdp_arena_t *a, const gdp_e_t *l, const gdp_e_t *r) { return mk_cmp_c(a, GDP_C_LT, l, r); }
 const gdp_c_t *gdp_c_le(gdp_arena_t *a, const gdp_e_t *l, const gdp_e_t *r) { return mk_cmp_c(a, GDP_C_LE, l, r); }
 const gdp_c_t *gdp_c_eq(gdp_arena_t *a, const gdp_e_t *l, const gdp_e_t *r) { return mk_cmp_c(a, GDP_C_EQ, l, r); }
+const gdp_c_t *gdp_c_gt(gdp_arena_t *a, const gdp_e_t *l, const gdp_e_t *r) { return mk_cmp_c(a, GDP_C_LT, r, l); }
+const gdp_c_t *gdp_c_ge(gdp_arena_t *a, const gdp_e_t *l, const gdp_e_t *r) { return mk_cmp_c(a, GDP_C_LE, r, l); }
+const gdp_c_t *gdp_c_ne(gdp_arena_t *a, const gdp_e_t *l, const gdp_e_t *r) {
+    return gdp_c_not(a, gdp_c_eq(a, l, r));
+}
 const gdp_c_t *gdp_c_not(gdp_arena_t *a, const gdp_c_t *x) {
     gdp_c_t *c = (gdp_c_t *)gdp_arena_calloc(a, 1, sizeof(gdp_c_t));
     if (!c) return NULL;
@@ -6340,6 +6407,45 @@ static const gdp_c_t *mk_logic_c(gdp_arena_t *a, gdp_c_op_t op, const gdp_c_t *c
 }
 const gdp_c_t *gdp_c_and(gdp_arena_t *a, const gdp_c_t *const *xs, size_t n) { return mk_logic_c(a, GDP_C_AND, xs, n); }
 const gdp_c_t *gdp_c_or(gdp_arena_t *a, const gdp_c_t *const *xs, size_t n) { return mk_logic_c(a, GDP_C_OR, xs, n); }
+const gdp_c_t *gdp_c_implies(gdp_arena_t *a, const gdp_c_t *lhs, const gdp_c_t *rhs) {
+    const gdp_c_t *xs[2] = { gdp_c_not(a, lhs), rhs };
+    return (xs[0] && rhs) ? gdp_c_or(a, xs, 2u) : NULL;
+}
+const gdp_c_t *gdp_c_iff(gdp_arena_t *a, const gdp_c_t *lhs, const gdp_c_t *rhs) {
+    const gdp_c_t *ab[2] = { lhs, rhs };
+    const gdp_c_t *nab[2] = { gdp_c_not(a, lhs), gdp_c_not(a, rhs) };
+    const gdp_c_t *both = gdp_c_and(a, ab, 2u);
+    const gdp_c_t *neither = (nab[0] && nab[1]) ? gdp_c_and(a, nab, 2u) : NULL;
+    const gdp_c_t *disj[2] = { both, neither };
+    return (both && neither) ? gdp_c_or(a, disj, 2u) : NULL;
+}
+const gdp_c_t *gdp_c_in_range(gdp_arena_t *a, const gdp_e_t *expr, uint64_t lo, uint64_t hi) {
+    const gdp_c_t *xs[2] = {
+        gdp_c_le(a, gdp_e_const(a, lo), expr),
+        gdp_c_le(a, expr, gdp_e_const(a, hi))
+    };
+    return (xs[0] && xs[1]) ? gdp_c_and(a, xs, 2u) : NULL;
+}
+const gdp_c_t *gdp_c_is_choice(gdp_arena_t *a, const char *var_name, uint64_t variant_idx) {
+    return gdp_c_eq(a, gdp_e_var(a, var_name), gdp_e_const(a, variant_idx));
+}
+static const char *option_some_var_name(gdp_arena_t *a, const char *name) {
+    if (!a || !name) return NULL;
+    size_t n = strlen(name);
+    char *buf = (char *)gdp_arena_alloc(a, n + 6u, 1u);
+    if (!buf) return NULL;
+    memcpy(buf, name, n);
+    memcpy(buf + n, "$some", 6u);
+    return buf;
+}
+const gdp_c_t *gdp_c_is_some(gdp_arena_t *a, const char *var_name) {
+    const char *sn = option_some_var_name(a, var_name);
+    return sn ? gdp_c_eq(a, gdp_e_var(a, sn), gdp_e_const(a, 1u)) : NULL;
+}
+const gdp_c_t *gdp_c_is_none(gdp_arena_t *a, const char *var_name) {
+    const char *sn = option_some_var_name(a, var_name);
+    return sn ? gdp_c_eq(a, gdp_e_var(a, sn), gdp_e_const(a, 0u)) : NULL;
+}
 
 void gdp_rb_init(gdp_rule_builder_t *rb, gdp_arena_t *arena, const char *name) {
     if (!rb) return;
@@ -6410,8 +6516,278 @@ bool gdp_rb_add_flag(gdp_rule_builder_t *rb, const char *name, const gdp_c_t *co
 }
 void gdp_rb_set_pre(gdp_rule_builder_t *rb, const gdp_c_t *pre) { if (rb) rb->pre = pre; }
 void gdp_rb_set_assume(gdp_rule_builder_t *rb, const gdp_c_t *assume) { if (rb) rb->assume = assume; }
+
+static const gdp_c_t *conjoin_cond(gdp_arena_t *a, const gdp_c_t *existing, const gdp_c_t *extra) {
+    if (!extra) return existing;
+    if (!existing) return extra;
+    const gdp_c_t *xs[2] = { existing, extra };
+    return gdp_c_and(a, xs, 2u);
+}
+
+bool gdp_rb_conjoin_pre(gdp_rule_builder_t *rb, const gdp_c_t *cond) {
+    if (!rb || !rb->arena || !cond) return false;
+    rb->pre = conjoin_cond(rb->arena, rb->pre, cond);
+    return rb->pre != NULL && !rb->arena->oom;
+}
+
+bool gdp_rb_conjoin_assume(gdp_rule_builder_t *rb, const gdp_c_t *cond) {
+    if (!rb || !rb->arena || !cond) return false;
+    rb->assume = conjoin_cond(rb->arena, rb->assume, cond);
+    return rb->assume != NULL && !rb->arena->oom;
+}
+
 bool gdp_rb_add_law(gdp_rule_builder_t *rb, const char *name, const gdp_c_t *holds) {
     return rb && name && holds && rb_push_c(rb->arena, &rb->laws, &rb->n_laws, &rb->cap_laws, name, holds);
+}
+
+/* Bounded & typed domain helpers */
+bool gdp_rb_add_upto_param(gdp_rule_builder_t *rb, const char *name, uint64_t max_val) {
+    if (!gdp_rb_add_param(rb, name)) return false;
+    return gdp_rb_conjoin_pre(rb, gdp_c_le(rb->arena, gdp_e_var(rb->arena, name), gdp_e_const(rb->arena, max_val)));
+}
+bool gdp_rb_add_upto_input(gdp_rule_builder_t *rb, const char *name, uint64_t max_val) {
+    if (!gdp_rb_add_input(rb, name)) return false;
+    return gdp_rb_conjoin_assume(rb, gdp_c_le(rb->arena, gdp_e_var(rb->arena, name), gdp_e_const(rb->arena, max_val)));
+}
+bool gdp_rb_add_bool_param(gdp_rule_builder_t *rb, const char *name) {
+    return gdp_rb_add_upto_param(rb, name, 1u);
+}
+bool gdp_rb_add_bool_input(gdp_rule_builder_t *rb, const char *name) {
+    return gdp_rb_add_upto_input(rb, name, 1u);
+}
+bool gdp_rb_add_choice_param(gdp_rule_builder_t *rb, const char *name, uint64_t n_variants) {
+    if (n_variants == 0u || !gdp_rb_add_param(rb, name)) return false;
+    return gdp_rb_conjoin_pre(rb, gdp_c_lt(rb->arena, gdp_e_var(rb->arena, name), gdp_e_const(rb->arena, n_variants)));
+}
+bool gdp_rb_add_choice_input(gdp_rule_builder_t *rb, const char *name, uint64_t n_variants) {
+    if (n_variants == 0u || !gdp_rb_add_input(rb, name)) return false;
+    return gdp_rb_conjoin_assume(rb, gdp_c_lt(rb->arena, gdp_e_var(rb->arena, name), gdp_e_const(rb->arena, n_variants)));
+}
+bool gdp_rb_add_option_param(gdp_rule_builder_t *rb, const char *name) {
+    if (!rb || !rb->arena || !name) return false;
+    const char *sn = option_some_var_name(rb->arena, name);
+    if (!sn) return false;
+    return gdp_rb_add_upto_param(rb, sn, 1u) && gdp_rb_add_param(rb, name);
+}
+bool gdp_rb_add_option_input(gdp_rule_builder_t *rb, const char *name) {
+    if (!rb || !rb->arena || !name) return false;
+    const char *sn = option_some_var_name(rb->arena, name);
+    if (!sn) return false;
+    return gdp_rb_add_upto_input(rb, sn, 1u) && gdp_rb_add_input(rb, name);
+}
+
+/* DirectFn registration (deduplicated by name) */
+static bool rb_ensure_fn(gdp_rule_builder_t *rb, const char *name, gdp_fn_kind_t kind, uint64_t arg) {
+    if (!rb || !rb->arena || !name) return false;
+    for (size_t i = 0; i < rb->n_fns; i++) {
+        if (strcmp(rb->fns[i].name, name) == 0) {
+            return rb->fns[i].kind == kind && rb->fns[i].arg == arg;
+        }
+    }
+    if (rb->n_fns == rb->cap_fns) {
+        size_t nc = rb->cap_fns ? rb->cap_fns * 2u : 8u;
+        gdp_rb_fn_t *na = (gdp_rb_fn_t *)gdp_arena_alloc(rb->arena, nc * sizeof(gdp_rb_fn_t), sizeof(void *));
+        if (!na) return false;
+        if (rb->n_fns > 0) memcpy(na, rb->fns, rb->n_fns * sizeof(gdp_rb_fn_t));
+        rb->fns = na;
+        rb->cap_fns = nc;
+    }
+    char *dup = gdp_arena_strdup(rb->arena, name);
+    if (!dup) return false;
+    rb->fns[rb->n_fns].name = dup;
+    rb->fns[rb->n_fns].arg = arg;
+    rb->fns[rb->n_fns].kind = kind;
+    rb->fns[rb->n_fns]._pad = 0u;
+    rb->n_fns++;
+    return !rb->arena->oom;
+}
+
+const gdp_e_t *gdp_rb_div(gdp_rule_builder_t *rb, const gdp_e_t *expr, uint64_t divisor) {
+    if (!rb || !rb->arena || !expr || divisor == 0u) return NULL;
+    char dname[48], mname[48];
+    snprintf(dname, sizeof(dname), "div$%llu", (unsigned long long)divisor);
+    snprintf(mname, sizeof(mname), "mod$%llu", (unsigned long long)divisor);
+    if (!rb_ensure_fn(rb, dname, GDP_FN_DIV, divisor)) return NULL;
+    if (!rb_ensure_fn(rb, mname, GDP_FN_MOD, divisor)) return NULL;
+    return gdp_e_get(rb->arena, dname, expr);
+}
+
+const gdp_e_t *gdp_rb_mod(gdp_rule_builder_t *rb, const gdp_e_t *expr, uint64_t divisor) {
+    if (!rb || !rb->arena || !expr || divisor == 0u) return NULL;
+    char dname[48], mname[48];
+    snprintf(dname, sizeof(dname), "div$%llu", (unsigned long long)divisor);
+    snprintf(mname, sizeof(mname), "mod$%llu", (unsigned long long)divisor);
+    if (!rb_ensure_fn(rb, dname, GDP_FN_DIV, divisor)) return NULL;
+    if (!rb_ensure_fn(rb, mname, GDP_FN_MOD, divisor)) return NULL;
+    return gdp_e_get(rb->arena, mname, expr);
+}
+
+const gdp_e_t *gdp_rb_const_fn(gdp_rule_builder_t *rb, const char *name, uint64_t value,
+                               const gdp_e_t *arg) {
+    if (!rb || !rb->arena || !name || !arg) return NULL;
+    if (!rb_ensure_fn(rb, name, GDP_FN_CONST, value)) return NULL;
+    return gdp_e_get(rb->arena, name, arg);
+}
+
+/* Maps, input maps, sums, counts */
+bool gdp_rb_add_map(gdp_rule_builder_t *rb, const char *name, uint64_t default_val) {
+    if (!rb || !rb->arena || !name) return false;
+    if (rb->n_maps == rb->cap_maps) {
+        size_t nc = rb->cap_maps ? rb->cap_maps * 2u : 8u;
+        gdp_rb_map_t *na = (gdp_rb_map_t *)gdp_arena_alloc(rb->arena, nc * sizeof(gdp_rb_map_t), sizeof(void *));
+        if (!na) return false;
+        if (rb->n_maps > 0) memcpy(na, rb->maps, rb->n_maps * sizeof(gdp_rb_map_t));
+        rb->maps = na;
+        rb->cap_maps = nc;
+    }
+    rb->maps[rb->n_maps].name = gdp_arena_strdup(rb->arena, name);
+    rb->maps[rb->n_maps].default_val = default_val;
+    rb->n_maps++;
+    return !rb->arena->oom;
+}
+
+static bool rb_push_map_step(gdp_rule_builder_t *rb, const char *map_name,
+                             const char *each_var, const gdp_e_t *key, const gdp_e_t *value) {
+    if (!rb || !rb->arena || !map_name || !value) return false;
+    if (rb->n_step_maps == rb->cap_step_maps) {
+        size_t nc = rb->cap_step_maps ? rb->cap_step_maps * 2u : 8u;
+        gdp_rb_map_step_t *na = (gdp_rb_map_step_t *)gdp_arena_alloc(
+            rb->arena, nc * sizeof(gdp_rb_map_step_t), sizeof(void *));
+        if (!na) return false;
+        if (rb->n_step_maps > 0) memcpy(na, rb->step_maps, rb->n_step_maps * sizeof(gdp_rb_map_step_t));
+        rb->step_maps = na;
+        rb->cap_step_maps = nc;
+    }
+    rb->step_maps[rb->n_step_maps].map_name = gdp_arena_strdup(rb->arena, map_name);
+    rb->step_maps[rb->n_step_maps].each_var = each_var ? gdp_arena_strdup(rb->arena, each_var) : NULL;
+    rb->step_maps[rb->n_step_maps].key = key;
+    rb->step_maps[rb->n_step_maps].value = value;
+    rb->n_step_maps++;
+    return !rb->arena->oom;
+}
+
+bool gdp_rb_set_map_step_point(gdp_rule_builder_t *rb, const char *map_name,
+                               const gdp_e_t *key, const gdp_e_t *value) {
+    if (!key) return false;
+    return rb_push_map_step(rb, map_name, NULL, key, value);
+}
+
+bool gdp_rb_set_map_step_each(gdp_rule_builder_t *rb, const char *map_name,
+                              const char *each_var, const gdp_e_t *value) {
+    if (!each_var || !each_var[0]) return false;
+    return rb_push_map_step(rb, map_name, each_var, NULL, value);
+}
+
+bool gdp_rb_add_input_map(gdp_rule_builder_t *rb, const char *name) {
+    return rb && name && rb_push_str(rb->arena, &rb->input_maps, &rb->n_input_maps, &rb->cap_input_maps, name);
+}
+
+bool gdp_rb_add_sum(gdp_rule_builder_t *rb, const char *name, const char *key_var,
+                    const gdp_e_t *term, const gdp_c_t *reset_cond) {
+    if (!rb || !rb->arena || !name || !key_var || !term) return false;
+    if (rb->n_sums == rb->cap_sums) {
+        size_t nc = rb->cap_sums ? rb->cap_sums * 2u : 8u;
+        gdp_rb_sum_t *na = (gdp_rb_sum_t *)gdp_arena_alloc(rb->arena, nc * sizeof(gdp_rb_sum_t), sizeof(void *));
+        if (!na) return false;
+        if (rb->n_sums > 0) memcpy(na, rb->sums, rb->n_sums * sizeof(gdp_rb_sum_t));
+        rb->sums = na;
+        rb->cap_sums = nc;
+    }
+    rb->sums[rb->n_sums].name = gdp_arena_strdup(rb->arena, name);
+    rb->sums[rb->n_sums].key_var = gdp_arena_strdup(rb->arena, key_var);
+    rb->sums[rb->n_sums].term = term;
+    rb->sums[rb->n_sums].reset = reset_cond;
+    rb->n_sums++;
+    return !rb->arena->oom;
+}
+
+bool gdp_rb_add_map_sum(gdp_rule_builder_t *rb, const char *name, const char *map_name) {
+    if (!rb || !rb->arena || !name || !map_name) return false;
+    const gdp_e_t *term = gdp_e_get(rb->arena, map_name, gdp_e_var(rb->arena, "k"));
+    return term && gdp_rb_add_sum(rb, name, "k", term, NULL);
+}
+
+bool gdp_rb_add_count(gdp_rule_builder_t *rb, const char *name, const char *j_var,
+                      const char *key_var, const gdp_e_t *below, const gdp_e_t *body,
+                      const char *lo_var, bool has_base, uint64_t base_val) {
+    if (!rb || !rb->arena || !name || !j_var || !key_var || !below || !body) return false;
+    if (rb->n_counts == rb->cap_counts) {
+        size_t nc = rb->cap_counts ? rb->cap_counts * 2u : 8u;
+        gdp_rb_count_t *na = (gdp_rb_count_t *)gdp_arena_alloc(
+            rb->arena, nc * sizeof(gdp_rb_count_t), sizeof(void *));
+        if (!na) return false;
+        if (rb->n_counts > 0) memcpy(na, rb->counts, rb->n_counts * sizeof(gdp_rb_count_t));
+        rb->counts = na;
+        rb->cap_counts = nc;
+    }
+    gdp_rb_count_t *c = &rb->counts[rb->n_counts++];
+    c->name = gdp_arena_strdup(rb->arena, name);
+    c->j_var = gdp_arena_strdup(rb->arena, j_var);
+    c->key_var = gdp_arena_strdup(rb->arena, key_var);
+    c->lo_var = lo_var ? gdp_arena_strdup(rb->arena, lo_var) : NULL;
+    c->below = below;
+    c->body = body;
+    c->base_val = base_val;
+    c->has_base = has_base ? 1u : 0u;
+    c->_pad = 0u;
+    return !rb->arena->oom;
+}
+
+/* Stateless function / decision builder wrappers */
+void gdp_fb_init(gdp_fun_builder_t *fb, gdp_arena_t *arena, const char *name) {
+    if (fb) gdp_rb_init(&fb->rb, arena, name);
+}
+bool gdp_fb_add_param(gdp_fun_builder_t *fb, const char *name) {
+    return fb && gdp_rb_add_param(&fb->rb, name);
+}
+bool gdp_fb_add_upto_param(gdp_fun_builder_t *fb, const char *name, uint64_t max_val) {
+    return fb && gdp_rb_add_upto_param(&fb->rb, name, max_val);
+}
+bool gdp_fb_add_bool_param(gdp_fun_builder_t *fb, const char *name) {
+    return fb && gdp_rb_add_bool_param(&fb->rb, name);
+}
+bool gdp_fb_add_choice_param(gdp_fun_builder_t *fb, const char *name, uint64_t n_variants) {
+    return fb && gdp_rb_add_choice_param(&fb->rb, name, n_variants);
+}
+bool gdp_fb_add_option_param(gdp_fun_builder_t *fb, const char *name) {
+    return fb && gdp_rb_add_option_param(&fb->rb, name);
+}
+bool gdp_fb_add_input(gdp_fun_builder_t *fb, const char *name) {
+    return fb && gdp_rb_add_input(&fb->rb, name);
+}
+bool gdp_fb_add_upto_input(gdp_fun_builder_t *fb, const char *name, uint64_t max_val) {
+    return fb && gdp_rb_add_upto_input(&fb->rb, name, max_val);
+}
+bool gdp_fb_add_bool_input(gdp_fun_builder_t *fb, const char *name) {
+    return fb && gdp_rb_add_bool_input(&fb->rb, name);
+}
+bool gdp_fb_add_choice_input(gdp_fun_builder_t *fb, const char *name, uint64_t n_variants) {
+    return fb && gdp_rb_add_choice_input(&fb->rb, name, n_variants);
+}
+bool gdp_fb_add_option_input(gdp_fun_builder_t *fb, const char *name) {
+    return fb && gdp_rb_add_option_input(&fb->rb, name);
+}
+bool gdp_fb_add_return(gdp_fun_builder_t *fb, const char *name, const gdp_e_t *expr) {
+    if (!fb || !fb->rb.arena || !name || !expr) return false;
+    return rb_push_e(fb->rb.arena, &fb->rb.init_state, &fb->rb.n_init_state, &fb->rb.cap_init_state, name, expr);
+}
+bool gdp_fb_add_flag(gdp_fun_builder_t *fb, const char *name, const gdp_c_t *cond) {
+    return fb && gdp_rb_add_flag(&fb->rb, name, cond);
+}
+const gdp_e_t *gdp_fb_div(gdp_fun_builder_t *fb, const gdp_e_t *expr, uint64_t divisor) {
+    return fb ? gdp_rb_div(&fb->rb, expr, divisor) : NULL;
+}
+const gdp_e_t *gdp_fb_mod(gdp_fun_builder_t *fb, const gdp_e_t *expr, uint64_t divisor) {
+    return fb ? gdp_rb_mod(&fb->rb, expr, divisor) : NULL;
+}
+bool gdp_fb_conjoin_pre(gdp_fun_builder_t *fb, const gdp_c_t *cond) {
+    return fb && gdp_rb_conjoin_pre(&fb->rb, cond);
+}
+bool gdp_fb_conjoin_assume(gdp_fun_builder_t *fb, const gdp_c_t *cond) {
+    return fb && gdp_rb_conjoin_assume(&fb->rb, cond);
+}
+bool gdp_fb_add_law(gdp_fun_builder_t *fb, const char *name, const gdp_c_t *holds) {
+    return fb && gdp_rb_add_law(&fb->rb, name, holds);
 }
 
 char *gdp_rb_to_prove_laws_json(const gdp_rule_builder_t *rb, size_t *out_len) {
@@ -6437,7 +6813,26 @@ char *gdp_rb_to_prove_laws_json(const gdp_rule_builder_t *rb, size_t *out_len) {
         sb_putc(&sb, ':');
         sb_enc_e_interchange(&sb, rb->init_state[i].expr);
     }
-    sb_puts(&sb, "},\"step\":{");
+    sb_putc(&sb, '}');
+    if (rb->n_maps > 0) {
+        sb_puts(&sb, ",\"maps\":{");
+        for (size_t i = 0; i < rb->n_maps; i++) {
+            if (i > 0) sb_putc(&sb, ',');
+            sb_put_json_str(&sb, rb->maps[i].name, strlen(rb->maps[i].name));
+            sb_putc(&sb, ':');
+            sb_put_u64(&sb, rb->maps[i].default_val);
+        }
+        sb_putc(&sb, '}');
+    }
+    if (rb->n_input_maps > 0) {
+        sb_puts(&sb, ",\"inputMaps\":[");
+        for (size_t i = 0; i < rb->n_input_maps; i++) {
+            if (i > 0) sb_putc(&sb, ',');
+            sb_put_json_str(&sb, rb->input_maps[i], strlen(rb->input_maps[i]));
+        }
+        sb_putc(&sb, ']');
+    }
+    sb_puts(&sb, ",\"step\":{");
     bool step_sep = false;
     if (rb->n_flags > 0) {
         sb_puts(&sb, "\"flags\":{");
@@ -6460,6 +6855,30 @@ char *gdp_rb_to_prove_laws_json(const gdp_rule_builder_t *rb, size_t *out_len) {
             sb_enc_e_interchange(&sb, rb->step_state[i].expr);
         }
         sb_putc(&sb, '}');
+        step_sep = true;
+    }
+    if (rb->n_step_maps > 0) {
+        if (step_sep) sb_putc(&sb, ',');
+        sb_puts(&sb, "\"maps\":{");
+        for (size_t i = 0; i < rb->n_step_maps; i++) {
+            if (i > 0) sb_putc(&sb, ',');
+            sb_put_json_str(&sb, rb->step_maps[i].map_name, strlen(rb->step_maps[i].map_name));
+            sb_putc(&sb, ':');
+            if (rb->step_maps[i].each_var) {
+                sb_puts(&sb, "{\"each\":");
+                sb_put_json_str(&sb, rb->step_maps[i].each_var, strlen(rb->step_maps[i].each_var));
+                sb_puts(&sb, ",\"value\":");
+                sb_enc_e_interchange(&sb, rb->step_maps[i].value);
+                sb_putc(&sb, '}');
+            } else {
+                sb_puts(&sb, "{\"key\":");
+                sb_enc_e_interchange(&sb, rb->step_maps[i].key);
+                sb_puts(&sb, ",\"value\":");
+                sb_enc_e_interchange(&sb, rb->step_maps[i].value);
+                sb_putc(&sb, '}');
+            }
+        }
+        sb_putc(&sb, '}');
     }
     sb_putc(&sb, '}');
     if (rb->pre) {
@@ -6469,6 +6888,117 @@ char *gdp_rb_to_prove_laws_json(const gdp_rule_builder_t *rb, size_t *out_len) {
     if (rb->assume) {
         sb_puts(&sb, ",\"assume\":");
         sb_enc_c_interchange(&sb, rb->assume);
+    }
+    if (rb->n_sums > 0) {
+        sb_puts(&sb, ",\"sums\":{");
+        for (size_t i = 0; i < rb->n_sums; i++) {
+            if (i > 0) sb_putc(&sb, ',');
+            sb_put_json_str(&sb, rb->sums[i].name, strlen(rb->sums[i].name));
+            sb_puts(&sb, ":{\"key\":");
+            sb_put_json_str(&sb, rb->sums[i].key_var, strlen(rb->sums[i].key_var));
+            sb_puts(&sb, ",\"term\":");
+            sb_enc_e_interchange(&sb, rb->sums[i].term);
+            if (rb->sums[i].reset) {
+                sb_puts(&sb, ",\"reset\":");
+                sb_enc_c_interchange(&sb, rb->sums[i].reset);
+            }
+            sb_putc(&sb, '}');
+        }
+        sb_putc(&sb, '}');
+    }
+    if (rb->n_counts > 0) {
+        sb_puts(&sb, ",\"counts\":{");
+        for (size_t i = 0; i < rb->n_counts; i++) {
+            if (i > 0) sb_putc(&sb, ',');
+            sb_put_json_str(&sb, rb->counts[i].name, strlen(rb->counts[i].name));
+            sb_puts(&sb, ":{\"j\":");
+            sb_put_json_str(&sb, rb->counts[i].j_var, strlen(rb->counts[i].j_var));
+            sb_puts(&sb, ",\"key\":");
+            sb_put_json_str(&sb, rb->counts[i].key_var, strlen(rb->counts[i].key_var));
+            sb_puts(&sb, ",\"below\":");
+            sb_enc_e_interchange(&sb, rb->counts[i].below);
+            sb_puts(&sb, ",\"body\":");
+            sb_enc_e_interchange(&sb, rb->counts[i].body);
+            if (rb->counts[i].lo_var) {
+                sb_puts(&sb, ",\"lo\":");
+                sb_put_json_str(&sb, rb->counts[i].lo_var, strlen(rb->counts[i].lo_var));
+            }
+            if (rb->counts[i].has_base) {
+                sb_puts(&sb, ",\"base\":");
+                sb_put_u64(&sb, rb->counts[i].base_val);
+            }
+            sb_putc(&sb, '}');
+        }
+        sb_putc(&sb, '}');
+    }
+    if (rb->n_fns > 0) {
+        sb_puts(&sb, ",\"fns\":{");
+        for (size_t i = 0; i < rb->n_fns; i++) {
+            if (i > 0) sb_putc(&sb, ',');
+            sb_put_json_str(&sb, rb->fns[i].name, strlen(rb->fns[i].name));
+            char js_buf[64];
+            if (rb->fns[i].kind == GDP_FN_DIV) {
+                snprintf(js_buf, sizeof(js_buf), "(x) => Math.floor(x / %llu)", (unsigned long long)rb->fns[i].arg);
+                sb_puts(&sb, ":{\"js\":");
+                sb_put_json_str(&sb, js_buf, strlen(js_buf));
+                sb_puts(&sb, ",\"arity\":1,\"direct\":{\"kind\":\"div\",\"divisor\":");
+                sb_put_u64(&sb, rb->fns[i].arg);
+                sb_puts(&sb, "}}");
+            } else if (rb->fns[i].kind == GDP_FN_MOD) {
+                snprintf(js_buf, sizeof(js_buf), "(x) => x %% %llu", (unsigned long long)rb->fns[i].arg);
+                sb_puts(&sb, ":{\"js\":");
+                sb_put_json_str(&sb, js_buf, strlen(js_buf));
+                sb_puts(&sb, ",\"arity\":1,\"direct\":{\"kind\":\"mod\",\"divisor\":");
+                sb_put_u64(&sb, rb->fns[i].arg);
+                sb_puts(&sb, "}}");
+            } else {
+                snprintf(js_buf, sizeof(js_buf), "() => %llu", (unsigned long long)rb->fns[i].arg);
+                sb_puts(&sb, ":{\"js\":");
+                sb_put_json_str(&sb, js_buf, strlen(js_buf));
+                sb_puts(&sb, ",\"arity\":1,\"direct\":{\"kind\":\"const\",\"value\":");
+                sb_put_u64(&sb, rb->fns[i].arg);
+                sb_puts(&sb, "}}");
+            }
+        }
+        sb_putc(&sb, '}');
+        /* Emit Euclidean division axioms in `facts` for each unique div/mod divisor */
+        bool any_divmod = false;
+        for (size_t i = 0; i < rb->n_fns; i++) {
+            if (rb->fns[i].kind == GDP_FN_DIV || rb->fns[i].kind == GDP_FN_MOD) {
+                any_divmod = true;
+                break;
+            }
+        }
+        if (any_divmod) {
+            sb_puts(&sb, ",\"facts\":[");
+            bool fsep = false;
+            for (size_t i = 0; i < rb->n_fns; i++) {
+                if (rb->fns[i].kind != GDP_FN_DIV) continue;
+                uint64_t d = rb->fns[i].arg;
+                bool dup = false;
+                for (size_t j = 0; j < i; j++) {
+                    if (rb->fns[j].kind == GDP_FN_DIV && rb->fns[j].arg == d) { dup = true; break; }
+                }
+                if (dup) continue;
+                if (fsep) sb_putc(&sb, ',');
+                char buf[512];
+                snprintf(buf, sizeof(buf),
+                    "{\"name\":\"mod$%llu: euclid\",\"forall\":\"x$m\",\"holds\":{"
+                    "\"op\":\"=\",\"a\":{\"op\":\"var\",\"name\":\"x$m\"},"
+                    "\"b\":{\"op\":\"add\",\"a\":{\"op\":\"mul\",\"k\":%llu,"
+                    "\"a\":{\"op\":\"get\",\"map\":\"div$%llu\",\"key\":{\"op\":\"var\",\"name\":\"x$m\"}}},"
+                    "\"b\":{\"op\":\"get\",\"map\":\"mod$%llu\",\"key\":{\"op\":\"var\",\"name\":\"x$m\"}}}}},"
+                    "{\"name\":\"mod$%llu: bound\",\"forall\":\"x$m\",\"holds\":{"
+                    "\"op\":\"<\",\"a\":{\"op\":\"get\",\"map\":\"mod$%llu\",\"key\":{\"op\":\"var\",\"name\":\"x$m\"}},"
+                    "\"b\":{\"op\":\"const\",\"value\":%llu}}}",
+                    (unsigned long long)d, (unsigned long long)d, (unsigned long long)d,
+                    (unsigned long long)d, (unsigned long long)d, (unsigned long long)d,
+                    (unsigned long long)d);
+                sb_puts(&sb, buf);
+                fsep = true;
+            }
+            sb_putc(&sb, ']');
+        }
     }
     sb_puts(&sb, "},\"laws\":[");
     for (size_t i = 0; i < rb->n_laws; i++) {

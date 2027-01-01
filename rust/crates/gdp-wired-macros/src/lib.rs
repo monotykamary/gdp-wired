@@ -12,6 +12,7 @@ mod fun;
 mod rule;
 mod types;
 mod util;
+mod variant;
 
 use proc_macro::TokenStream;
 
@@ -22,6 +23,16 @@ use proc_macro::TokenStream;
 #[proc_macro_derive(GdpChoice)]
 pub fn derive_gdp_choice(input: TokenStream) -> TokenStream {
     match choice::expand_gdp_choice(input.into()) {
+        Ok(ts) => ts.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+/// Derive `gdp-wired` tagged variant encoding on a Rust `enum` with unit and/or single-`u64`
+/// tuple variants (`COUNT`, `NAMES`, `TAG_*`, `tag`, `payload`, `from_tag_payload`).
+#[proc_macro_derive(GdpVariant)]
+pub fn derive_gdp_variant(input: TokenStream) -> TokenStream {
+    match variant::expand_gdp_variant(input.into()) {
         Ok(ts) => ts.into(),
         Err(err) => err.to_compile_error().into(),
     }

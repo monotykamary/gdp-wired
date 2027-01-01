@@ -56,11 +56,11 @@ pub use grouped_sum::{
 };
 pub use prove::{
     BigProveOutcome, ProveOptions, ProveOutcome, cell_pair, count_leaves, count_leaves_big,
-    facts_for, goal_needs_big, grow, grow_at, grow_big, grow_big_at, law_instances, lift,
-    machine_needs_big, near_of, open_at, open_c, open_cells, open_e, open_h, prove_decision,
-    prove_fold, prove_law, prove_laws, prove_laws_big, prove_laws_big_with_proof, prove_liveness,
-    prove_loop, prove_progress, prove_step_laws, prove_step_laws_big, step_law_instances,
-    tuple_cell_pairs, unit_atoms, widen,
+    decision_goals, facts_for, goal_needs_big, grow, grow_at, grow_big, grow_big_at,
+    law_instances, lift, machine_needs_big, near_of, open_at, open_c, open_cells, open_e, open_h,
+    prove_decision, prove_fold, prove_law, prove_laws, prove_laws_big, prove_laws_big_with_proof,
+    prove_liveness, prove_loop, prove_progress, prove_step_laws, prove_step_laws_big,
+    step_law_instances, tuple_cell_pairs, unit_atoms, widen,
 };
 pub use qprove::{
     DEFAULT_MAX_Q_NODES, QMachineResult, QProveResult, grow_q, grow_q_with_max_nodes, open_q,

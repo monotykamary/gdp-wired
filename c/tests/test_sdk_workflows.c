@@ -710,6 +710,326 @@ static void test_prove_bv(gdp_bridge_t *bridge) {
     gdp_arena_destroy(&a);
 }
 
+/* =========================================================================
+ * 11. Stateless Decision Proving (`gdp_fun_builder_t` + choice + div/mod + Option)
+ * ========================================================================= */
+static void test_prove_decision_fun_and_choices(gdp_bridge_t *bridge) {
+    gdp_arena_t a;
+    gdp_arena_init_heap(&a, 8u * 1024u * 1024u);
+    char err[512];
+
+    /* 11A. Pure function with DirectFn div/mod + GdpChoice-style domain */
+    gdp_fun_builder_t fb;
+    gdp_fb_init(&fb, &a, "bucket_router");
+    CHECK(gdp_fb_add_param(&fb, "x"), "fb: add param x");
+    CHECK(gdp_fb_add_choice_param(&fb, "tier", 3u), "fb: add choice param tier (3 variants)");
+    const gdp_e_t *x = gdp_e_var(&a, "x");
+    const gdp_e_t *q = gdp_fb_div(&fb, x, 4u);
+    const gdp_e_t *r = gdp_fb_mod(&fb, x, 4u);
+    CHECK(q != NULL && r != NULL, "fb: div/mod DirectFn terms constructed");
+    CHECK(gdp_fb_add_return(&fb, "q", q), "fb: add return q");
+    CHECK(gdp_fb_add_return(&fb, "r", r), "fb: add return r");
+    const gdp_e_t *bonus = gdp_e_if(&a, gdp_c_is_choice(&a, "tier", 2u),
+                                    gdp_e_const(&a, 10u), gdp_e_const(&a, 0u));
+    CHECK(gdp_fb_add_return(&fb, "bonus", bonus), "fb: add return bonus");
+
+    CHECK(gdp_fb_add_law(&fb, "reconstruct",
+                         gdp_c_eq(&a, gdp_e_add(&a, gdp_e_mul(&a, 4u, gdp_e_var(&a, "q")),
+                                                gdp_e_var(&a, "r")), x)),
+          "fb: add law reconstruct");
+    CHECK(gdp_fb_add_law(&fb, "rem_bounded",
+                         gdp_c_in_range(&a, gdp_e_var(&a, "r"), 0u, 3u)),
+          "fb: add law rem_bounded");
+    CHECK(gdp_fb_add_law(&fb, "tier2_gets_bonus",
+                         gdp_c_iff(&a, gdp_c_is_choice(&a, "tier", 2u),
+                                   gdp_c_eq(&a, gdp_e_var(&a, "bonus"), gdp_e_const(&a, 10u)))),
+          "fb: add law tier2_gets_bonus");
+
+    gdp_prove_result_t res;
+    bool ok = gdp_bridge_prove_decision(bridge, &a, &fb, 0, &res, err, sizeof(err));
+    CHECK(ok, "prove_decision(divmod+choice): RPC + local kernel verify succeeded");
+    CHECK(res.verdict == GDP_VERDICT_PROVEN && gdp_proof_is_valid(&res.proof),
+          "prove_decision(divmod+choice): PROVEN and sealed by pure-C23 kernel");
+
+    /* 11B. Stateless flag/input decision with Choice + Bool + Option<Nat> */
+    gdp_fun_builder_t gate;
+    gdp_fb_init(&gate, &a, "policy_gate");
+    CHECK(gdp_fb_add_choice_input(&gate, "role", 3u), "gate: add choice input role");
+    CHECK(gdp_fb_add_bool_input(&gate, "mfa"), "gate: add bool input mfa");
+    CHECK(gdp_fb_add_option_input(&gate, "override_id"), "gate: add option input override_id");
+    const gdp_c_t *allow_terms[2] = {
+        gdp_c_is_choice(&a, "role", 2u),
+        gdp_c_eq(&a, gdp_e_var(&a, "mfa"), gdp_e_const(&a, 1u))
+    };
+    CHECK(gdp_fb_add_flag(&gate, "allow", gdp_c_and(&a, allow_terms, 2u)), "gate: add flag allow");
+    CHECK(gdp_fb_add_flag(&gate, "has_override", gdp_c_is_some(&a, "override_id")), "gate: add flag has_override");
+    CHECK(gdp_fb_add_law(&gate, "allow_requires_admin",
+                         gdp_c_implies(&a, gdp_c_flag(&a, "allow"), gdp_c_is_choice(&a, "role", 2u))),
+          "gate: add law allow_requires_admin");
+    CHECK(gdp_fb_add_law(&gate, "override_exclusive",
+                         gdp_c_iff(&a, gdp_c_flag(&a, "has_override"),
+                                   gdp_c_not(&a, gdp_c_is_none(&a, "override_id")))),
+          "gate: add law override_exclusive");
+
+    gdp_prove_result_t gate_res;
+    ok = gdp_bridge_prove_decision(bridge, &a, &gate, 0, &gate_res, err, sizeof(err));
+    CHECK(ok && gate_res.verdict == GDP_VERDICT_PROVEN && gdp_proof_is_valid(&gate_res.proof),
+          "prove_decision(choice+bool+option flags): PROVEN & kernel-sealed");
+
+    /* 11C. Refuted decision MUST return REFUTED with unsealed proof & witness */
+    gdp_fun_builder_t bad;
+    gdp_fb_init(&bad, &a, "bad_mod");
+    gdp_fb_add_param(&bad, "x");
+    gdp_fb_add_return(&bad, "r", gdp_fb_mod(&bad, x, 4u));
+    gdp_fb_add_law(&bad, "impossible_rem_lt_3",
+                   gdp_c_lt(&a, gdp_e_var(&a, "r"), gdp_e_const(&a, 3u)));
+    gdp_prove_result_t bad_res;
+    ok = gdp_bridge_prove_decision(bridge, &a, &bad, 0, &bad_res, err, sizeof(err));
+    CHECK(ok && bad_res.verdict == GDP_VERDICT_REFUTED && !gdp_proof_is_valid(&bad_res.proof),
+          "prove_decision(refuted): REFUTED and proof remains unsealed");
+    CHECK(bad_res.witness_json != NULL, "prove_decision(refuted): witness populated");
+
+    printf("[11] prove_decision: div/mod+choice PROVEN (goals=%u), flags+option PROVEN (goals=%u), refuted OK\n",
+           res.proof.goal_count, gate_res.proof.goal_count);
+    gdp_arena_destroy(&a);
+}
+
+/* =========================================================================
+ * 12. Stateful Maps, Sums & Div/Mod (`gdp_rb_add_map`, `gdp_rb_add_map_sum`, `gdp_rb_div`)
+ * ========================================================================= */
+static void test_maps_sums_and_divmod_stateful(gdp_bridge_t *bridge) {
+    gdp_arena_t a;
+    gdp_arena_init_heap(&a, 8u * 1024u * 1024u);
+    char err[512];
+
+    /* 12A. Stateful map + map sum bounded by cap */
+    gdp_rule_builder_t ledger;
+    gdp_rb_init(&ledger, &a, "map_ledger");
+    CHECK(gdp_rb_add_param(&ledger, "cap"), "ledger: add param cap");
+    CHECK(gdp_rb_add_input(&ledger, "acct"), "ledger: add input acct");
+    CHECK(gdp_rb_add_input(&ledger, "amt"), "ledger: add input amt");
+    CHECK(gdp_rb_add_map(&ledger, "bal", 0u), "ledger: add map bal");
+    CHECK(gdp_rb_add_map_sum(&ledger, "total", "bal"), "ledger: add map sum total");
+
+    const gdp_e_t *cap = gdp_e_var(&a, "cap");
+    const gdp_e_t *acct = gdp_e_var(&a, "acct");
+    const gdp_e_t *amt = gdp_e_var(&a, "amt");
+    const gdp_e_t *total = gdp_e_var(&a, "total");
+    const gdp_e_t *cur = gdp_e_get(&a, "bal", acct);
+
+    CHECK(gdp_rb_add_flag(&ledger, "ok", gdp_c_le(&a, gdp_e_add(&a, total, amt), cap)),
+          "ledger: add flag ok");
+    CHECK(gdp_rb_set_map_step_point(&ledger, "bal", acct,
+                                    gdp_e_if(&a, gdp_c_flag(&a, "ok"),
+                                             gdp_e_add(&a, cur, amt), cur)),
+          "ledger: set map step point");
+    CHECK(gdp_rb_add_law(&ledger, "total_under_cap", gdp_c_le(&a, total, cap)),
+          "ledger: add law total_under_cap");
+
+    gdp_prove_result_t lres;
+    bool ok = gdp_bridge_prove_rule_detailed(bridge, &a, &ledger, false, 0, &lres, err, sizeof(err));
+    CHECK(ok && lres.verdict == GDP_VERDICT_PROVEN && gdp_proof_is_valid(&lres.proof),
+          "stateful map+sum: PROVEN and kernel-sealed");
+
+    /* 12B. Stateful rule with DirectFn mod via prove_and_verify_rule (direct JSON builder) */
+    gdp_rule_builder_t ring;
+    gdp_rb_init(&ring, &a, "ring_cursor");
+    gdp_rb_add_state(&ring, "pos", gdp_e_const(&a, 0u),
+                     gdp_rb_mod(&ring, gdp_e_add(&a, gdp_e_var(&a, "pos"), gdp_e_const(&a, 1u)), 8u));
+    gdp_rb_add_law(&ring, "pos_in_ring", gdp_c_lt(&a, gdp_e_var(&a, "pos"), gdp_e_const(&a, 8u)));
+
+    gdp_proof_t ring_proof;
+    ok = gdp_bridge_prove_and_verify_rule(bridge, &ring, &ring_proof, err, sizeof(err));
+    CHECK(ok && gdp_proof_is_valid(&ring_proof),
+          "stateful ring_cursor with mod 8: PROVEN and kernel-sealed");
+
+    printf("[12] stateful maps+sums PROVEN (goals=%u), stateful mod-8 ring PROVEN (goals=%u)\n",
+           lres.proof.goal_count, ring_proof.goal_count);
+    gdp_arena_destroy(&a);
+}
+
+/* =========================================================================
+ * 13. Loop Termination/Invariant Proving & Structural Fold Proving
+ * ========================================================================= */
+static void test_prove_loop_and_fold(gdp_bridge_t *bridge) {
+    gdp_arena_t a;
+    gdp_arena_init_heap(&a, 8u * 1024u * 1024u);
+    char err[512];
+
+    /* 13A. Loop: i = n, acc = 0; while (i > 0) { i = i - 1; acc = acc + 1; } => i + acc == n */
+    const char *lp_params[1] = { "n" };
+    gdp_rb_kv_e_t lp_init[2] = {
+        { "i", gdp_e_var(&a, "n") },
+        { "acc", gdp_e_const(&a, 0u) }
+    };
+    gdp_rb_kv_e_t lp_body[2] = {
+        { "i", gdp_e_sub(&a, gdp_e_var(&a, "i"), gdp_e_const(&a, 1u)) },
+        { "acc", gdp_e_add(&a, gdp_e_var(&a, "acc"), gdp_e_const(&a, 1u)) }
+    };
+    gdp_rb_kv_c_t lp_laws[1] = {
+        { "conserved", gdp_c_eq(&a, gdp_e_add(&a, gdp_e_var(&a, "i"), gdp_e_var(&a, "acc")),
+                                gdp_e_var(&a, "n")) }
+    };
+    gdp_loop_spec_t lp = {
+        .name = "countdown_acc",
+        .params = lp_params,
+        .n_params = 1u,
+        .inputs = NULL,
+        .n_inputs = 0u,
+        .init_state = lp_init,
+        .n_init_state = 2u,
+        .while_cond = gdp_c_gt(&a, gdp_e_var(&a, "i"), gdp_e_const(&a, 0u)),
+        .body = lp_body,
+        .n_body = 2u,
+        .pre = NULL,
+        .assume = NULL,
+        .laws = lp_laws,
+        .n_laws = 1u,
+        .rank = NULL, /* auto-synthesize ranking function */
+        .n_rank = 0u
+    };
+
+    gdp_prove_result_t lp_res;
+    bool ok = gdp_bridge_prove_loop(bridge, &a, &lp, 0, &lp_res, err, sizeof(err));
+    CHECK(ok && lp_res.verdict == GDP_VERDICT_PROVEN && gdp_proof_is_valid(&lp_res.proof),
+          "prove_loop(countdown_acc): PROVEN and kernel-sealed");
+
+    /* 13B. Fold: tree size >= 1 */
+    gdp_rb_kv_e_t f_leaf[1] = { { "s", gdp_e_const(&a, 1u) } };
+    gdp_rb_kv_e_t f_node[1] = {
+        { "s", gdp_e_add(&a, gdp_e_add(&a, gdp_e_var(&a, "l_s"), gdp_e_var(&a, "r_s")),
+                         gdp_e_const(&a, 1u)) }
+    };
+    gdp_rb_kv_c_t f_laws[1] = {
+        { "pos", gdp_c_ge(&a, gdp_e_var(&a, "s"), gdp_e_const(&a, 1u)) }
+    };
+    gdp_fold_spec_t fs = {
+        .name = "tree_size",
+        .params = NULL,
+        .n_params = 0u,
+        .inputs = NULL,
+        .n_inputs = 0u,
+        .leaf = f_leaf,
+        .n_leaf = 1u,
+        .node = f_node,
+        .n_node = 1u,
+        .pre = NULL,
+        .assume = NULL,
+        .laws = f_laws,
+        .n_laws = 1u
+    };
+
+    gdp_prove_result_t f_res;
+    ok = gdp_bridge_prove_fold(bridge, &a, &fs, 0, &f_res, err, sizeof(err));
+    CHECK(ok && f_res.verdict == GDP_VERDICT_PROVEN && gdp_proof_is_valid(&f_res.proof),
+          "prove_fold(tree_size): PROVEN and kernel-sealed");
+
+    printf("[13] prove_loop PROVEN (goals=%u), prove_fold PROVEN (goals=%u)\n",
+           lp_res.proof.goal_count, f_res.proof.goal_count);
+    gdp_arena_destroy(&a);
+}
+
+/* =========================================================================
+ * 14. Standalone C23 Emission (`emit_c`) + Tuple/Projection & Condition Helpers
+ * ========================================================================= */
+static void test_emit_c_and_tuples(gdp_bridge_t *bridge) {
+    gdp_arena_t a;
+    gdp_arena_init_heap(&a, 8u * 1024u * 1024u);
+    char err[512];
+
+    gdp_rule_builder_t rb;
+    gdp_rb_init(&rb, &a, "emit_budget");
+    gdp_rb_add_upto_param(&rb, "cap", 1000u);
+    gdp_rb_add_input(&rb, "amt");
+    const gdp_e_t *used = gdp_e_var(&a, "used");
+    const gdp_e_t *amt = gdp_e_var(&a, "amt");
+    const gdp_e_t *cap = gdp_e_var(&a, "cap");
+    gdp_rb_add_flag(&rb, "ok", gdp_c_le(&a, gdp_e_add(&a, used, amt), cap));
+    gdp_rb_add_state(&rb, "used", gdp_e_const(&a, 0u),
+                     gdp_e_if(&a, gdp_c_flag(&a, "ok"), gdp_e_add(&a, used, amt), used));
+    gdp_rb_add_law(&rb, "under_cap", gdp_c_le(&a, used, cap));
+
+    /* Emit proven C23 code */
+    gdp_emit_c_opts_t opts = {
+        .prefix = "c_sdk_budget",
+        .map_capacity = 32u,
+        .all_proven = true,
+        .allow_unproven = false,
+        ._pad = {0}
+    };
+    gdp_emit_c_result_t eres;
+    bool ok = gdp_bridge_emit_c(bridge, &a, &rb, &opts, &eres, err, sizeof(err));
+    CHECK(ok && eres.all_proven && eres.source != NULL && eres.digest != NULL,
+          "emit_c(proven): generated C23 source + digest");
+    CHECK(eres.source != NULL && strstr(eres.source, "c_sdk_budget_step") != NULL,
+          "emit_c(proven): source contains prefixed step function");
+
+    /* Unproven emit_c MUST be refused when allow_unproven == false */
+    gdp_emit_c_opts_t bad_opts = {
+        .prefix = "c_sdk_unproven",
+        .map_capacity = 0u,
+        .all_proven = false,
+        .allow_unproven = false,
+        ._pad = {0}
+    };
+    gdp_emit_c_result_t bad_eres;
+    bool bad_ok = gdp_bridge_emit_c(bridge, &a, &rb, &bad_opts, &bad_eres, err, sizeof(err));
+    CHECK(!bad_ok, "emit_c(unproven): refused fail-closed");
+
+    /* Tuple / projection AST construction + helper sanity */
+    const gdp_e_t *pair = gdp_e_tup(&a, gdp_e_var(&a, "x"), gdp_e_const(&a, 7u));
+    const gdp_e_t *p0 = gdp_e_proj(&a, 0u, pair);
+    const gdp_e_t *p1 = gdp_e_proj(&a, 1u, pair);
+    CHECK(pair != NULL && pair->op == GDP_E_TUP &&
+          p0 != NULL && p0->op == GDP_E_PROJ && p0->val == 0u &&
+          p1 != NULL && p1->op == GDP_E_PROJ && p1->val == 1u &&
+          gdp_e_proj(&a, 2u, pair) == NULL,
+          "gdp_e_tup/gdp_e_proj: AST construction and bounds check");
+    CHECK(gdp_c_ne(&a, gdp_e_var(&a, "x"), gdp_e_const(&a, 0u)) != NULL,
+          "gdp_c_ne: constructed cleanly");
+
+    printf("[14] emit_c: generated %zu bytes (prefix=%s, digest=%.16s...), unproven refused OK\n",
+           eres.source ? strlen(eres.source) : 0u,
+           eres.prefix ? eres.prefix : "(null)",
+           eres.digest ? eres.digest : "(null)");
+
+    /* 15. Lean 4.37.1 proof-replay emission + statement-pinned handoff emission from C23! */
+    gdp_proof_t lean_proof;
+    gdp_emit_lean_result_t lean_res;
+    ok = gdp_bridge_prove_and_emit_lean(bridge, &a, &rb, "CSdkBudgetLean", 0,
+                                        &lean_proof, &lean_res, err, sizeof(err));
+    CHECK(ok && gdp_proof_is_valid(&lean_proof) && lean_res.all_proven && lean_res.goal_count >= 2u,
+          "prove_and_emit_lean: kernel-sealed proof + Lean 4 replay source emitted");
+    CHECK(lean_res.source != NULL &&
+          strstr(lean_res.source, "import Kernel") != NULL &&
+          strstr(lean_res.source, "by decide +kernel") != NULL &&
+          strstr(lean_res.source, "namespace CSdkBudgetLean") != NULL,
+          "prove_and_emit_lean: Lean 4 source contains Kernel import + decide +kernel");
+
+    const char *handoff_machine =
+        "{\"name\":\"fee_m\",\"params\":[],\"inputs\":[],\"state\":{},\"step\":{},"
+        "\"fns\":{\"fee\":{\"js\":\"(x) => Math.floor(x / 10)\",\"lean\":\"fun x => x / 10\",\"arity\":1}},"
+        "\"facts\":[{\"name\":\"fee_le_x\",\"forall\":\"x\",\"holds\":{\"op\":\"<=\","
+        "\"a\":{\"op\":\"get\",\"map\":\"fee\",\"key\":{\"op\":\"var\",\"name\":\"x\"}},"
+        "\"b\":{\"op\":\"var\",\"name\":\"x\"}}}]}";
+    gdp_lean_handoff_result_t hres;
+    ok = gdp_bridge_emit_lean_handoff(bridge, &a, handoff_machine, strlen(handoff_machine),
+                                      "c_fee_handoff", NULL, &hres, err, sizeof(err));
+    CHECK(ok && hres.schema != NULL && strcmp(hres.schema, "gdp-wired/lean-handoff/v1") == 0,
+          "emit_lean_handoff: generated statement-pinned Lean 4 handoff bundle");
+    CHECK(hres.spec_lean != NULL && strstr(hres.spec_lean, "GdpHandoffSpec") != NULL &&
+          hres.verifier_lean != NULL && strstr(hres.verifier_lean, "#print axioms") != NULL &&
+          hres.comparator_json != NULL && strstr(hres.comparator_json, "\"challenge_module\"") != NULL,
+          "emit_lean_handoff: Spec.lean, Verifier.lean, and comparator.json populated");
+
+    printf("[15] emit_lean: generated %zu bytes (%zu goals, digest=%.16s...); handoff Spec.lean=%zu bytes\n",
+           lean_res.source ? strlen(lean_res.source) : 0u,
+           lean_res.goal_count,
+           lean_res.digest ? lean_res.digest : "(null)",
+           hres.spec_lean ? strlen(hres.spec_lean) : 0u);
+    gdp_arena_destroy(&a);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: %s <path-to-libgdp_wired_ffi.so>\n", argv[0]);
@@ -733,6 +1053,10 @@ int main(int argc, char **argv) {
     test_liveness(bridge);
     test_bounds_of(bridge);
     test_prove_bv(bridge);
+    test_prove_decision_fun_and_choices(bridge);
+    test_maps_sums_and_divmod_stateful(bridge);
+    test_prove_loop_and_fold(bridge);
+    test_emit_c_and_tuples(bridge);
 
     gdp_bridge_close(bridge);
     printf("test_sdk_workflows: %d passed, %d failed\n", g_pass, g_fail);

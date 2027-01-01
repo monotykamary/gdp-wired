@@ -1,7 +1,8 @@
 //! Ergonomic Rust builder API (`RuleBuilder`, `Term`, `Cond`, `MapRef`) for constructing
 //! `Machine`, `Law`, `StepLaw`, `Loop`, and `Fold` values with operator overloading.
 
-use crate::ast::{C, E, Law, Machine, MapUpdate, StepLaw, StepWhen};
+use crate::ast::{C, DirectFn, E, FnDef, Law, Machine, MapUpdate, StepLaw, StepWhen};
+use crate::rich_types::{DecimalTerm, FixedWordTerm, IntTerm, VariantTerm};
 use indexmap::IndexMap;
 use std::ops::{Add, Mul, Sub};
 
@@ -280,6 +281,177 @@ impl RuleBuilder {
             .maps
             .get_or_insert_with(IndexMap::new)
             .insert(update.0, update.1);
+    }
+
+    /// Register `div$<k>` and `mod$<k>` direct functions in `machine.fns` and their
+    /// Euclidean division axioms in `machine.facts` (deduplicated).
+    pub fn register_div_mod(&mut self, divisor: u64) {
+        assert!(divisor >= 1, "divisor must be >= 1");
+        let fns = self.machine.fns.get_or_insert_with(IndexMap::new);
+        let div_name = format!("div${divisor}");
+        fns.entry(div_name.clone()).or_insert_with(|| FnDef {
+            js: format!("(x) => Math.floor(x / {divisor})"),
+            lean: Some(format!("fun x => x / {divisor}")),
+            recur: None,
+            arity: Some(1),
+            call: None,
+            direct: Some(Box::new(DirectFn::Div { divisor })),
+        });
+        let mod_name = format!("mod${divisor}");
+        fns.entry(mod_name.clone()).or_insert_with(|| FnDef {
+            js: format!("(x) => x % {divisor}"),
+            lean: Some(format!("fun x => x % {divisor}")),
+            recur: None,
+            arity: Some(1),
+            call: None,
+            direct: Some(Box::new(DirectFn::Mod { divisor })),
+        });
+        let facts = self.machine.facts.get_or_insert_with(Vec::new);
+        let eq_name = format!("{mod_name}: euclid");
+        if !facts.iter().any(|f| f.name == eq_name) {
+            facts.push(Law::forall(
+                eq_name,
+                "x$m",
+                C::eq(
+                    E::var("x$m"),
+                    E::add(
+                        E::mul(divisor, E::get(&div_name, E::var("x$m"))),
+                        E::get(&mod_name, E::var("x$m")),
+                    ),
+                ),
+            ));
+        }
+        let lt_name = format!("{mod_name}: bound");
+        if !facts.iter().any(|f| f.name == lt_name) {
+            facts.push(Law::forall(
+                lt_name,
+                "x$m",
+                C::lt(E::get(&mod_name, E::var("x$m")), E::konst(divisor)),
+            ));
+        }
+    }
+
+    /// Declare a signed integer parameter (`name`, `name$neg`).
+    pub fn int_param(&mut self, name: &str) -> IntTerm {
+        self.param(name);
+        self.param(format!("{name}$neg"));
+        IntTerm::var(name)
+    }
+
+    /// Declare a signed integer input (`name`, `name$neg`).
+    pub fn int_input(&mut self, name: &str) -> IntTerm {
+        self.input(name);
+        self.input(format!("{name}$neg"));
+        IntTerm::var(name)
+    }
+
+    /// Declare a signed integer state variable (`name`, `name$neg`) initialized to `init`.
+    pub fn int_state(&mut self, name: &str, init: &IntTerm) -> IntTerm {
+        let norm = init.normal();
+        self.state(name, norm.pos);
+        self.state(format!("{name}$neg"), norm.neg);
+        IntTerm::var(name)
+    }
+
+    /// Set the step transition of a signed integer state variable (automatically normalized).
+    pub fn set_int_state(&mut self, var: &IntTerm, next: &IntTerm) {
+        let norm = next.normal();
+        self.set_state(&var.pos, norm.pos);
+        self.set_state(&var.neg, norm.neg);
+    }
+
+    /// Declare a fixed-point decimal parameter (`name`, `name$neg`) with `places` decimal places.
+    pub fn decimal_param(&mut self, name: &str, places: u8) -> DecimalTerm {
+        DecimalTerm::new(self.int_param(name), places)
+    }
+
+    /// Declare a fixed-point decimal input (`name`, `name$neg`) with `places` decimal places.
+    pub fn decimal_input(&mut self, name: &str, places: u8) -> DecimalTerm {
+        DecimalTerm::new(self.int_input(name), places)
+    }
+
+    /// Declare a fixed-point decimal state variable initialized to `init`.
+    pub fn decimal_state(&mut self, name: &str, init: &DecimalTerm) -> DecimalTerm {
+        DecimalTerm::new(self.int_state(name, &init.int), init.places)
+    }
+
+    /// Set the step transition of a fixed-point decimal state variable.
+    pub fn set_decimal_state(&mut self, var: &DecimalTerm, next: &DecimalTerm) {
+        assert_eq!(var.places, next.places, "DecimalTerm places mismatch in set_decimal_state");
+        self.set_int_state(&var.int, &next.int);
+    }
+
+    /// Declare a fixed-width word parameter with automatic limb range bounds and div/mod registration.
+    pub fn fixed_word_param(&mut self, name: &str, width: u8, signed: bool) -> FixedWordTerm {
+        self.register_div_mod(FixedWordTerm::radix_for(width));
+        for vn in FixedWordTerm::var_names(name, width) {
+            self.param(vn);
+        }
+        let w = FixedWordTerm::var(name, width, signed);
+        self.pre(w.limb_bounds());
+        w
+    }
+
+    /// Declare a fixed-width word input with automatic limb range bounds and div/mod registration.
+    pub fn fixed_word_input(&mut self, name: &str, width: u8, signed: bool) -> FixedWordTerm {
+        self.register_div_mod(FixedWordTerm::radix_for(width));
+        for vn in FixedWordTerm::var_names(name, width) {
+            self.input(vn);
+        }
+        let w = FixedWordTerm::var(name, width, signed);
+        self.assume(w.limb_bounds());
+        w
+    }
+
+    /// Declare a fixed-width word state variable initialized to `init`.
+    pub fn fixed_word_state(&mut self, name: &str, init: &FixedWordTerm) -> FixedWordTerm {
+        self.register_div_mod(FixedWordTerm::radix_for(init.width));
+        let names = FixedWordTerm::var_names(name, init.width);
+        for (vn, limb) in names.into_iter().zip(init.limbs.iter()) {
+            self.state(vn, limb.clone());
+        }
+        FixedWordTerm::var(name, init.width, init.signed)
+    }
+
+    /// Set the step transition of a fixed-width word state variable.
+    pub fn set_fixed_word_state(&mut self, var: &FixedWordTerm, next: &FixedWordTerm) {
+        assert_eq!(var.width, next.width, "FixedWordTerm width mismatch");
+        assert_eq!(var.signed, next.signed, "FixedWordTerm signedness mismatch");
+        for (vl, nl) in var.limbs.iter().zip(next.limbs.iter()) {
+            self.set_state(vl, nl.clone());
+        }
+    }
+
+    /// Declare a tagged variant parameter (`name$tag < count`, `name$val`).
+    pub fn variant_param(&mut self, name: &str, count: u64) -> VariantTerm {
+        self.param(format!("{name}$tag"));
+        self.param(format!("{name}$val"));
+        let vt = VariantTerm::var(name, count);
+        self.pre(vt.tag_bound());
+        vt
+    }
+
+    /// Declare a tagged variant input (`name$tag < count`, `name$val`).
+    pub fn variant_input(&mut self, name: &str, count: u64) -> VariantTerm {
+        self.input(format!("{name}$tag"));
+        self.input(format!("{name}$val"));
+        let vt = VariantTerm::var(name, count);
+        self.assume(vt.tag_bound());
+        vt
+    }
+
+    /// Declare a tagged variant state variable initialized to `init`.
+    pub fn variant_state(&mut self, name: &str, init: &VariantTerm) -> VariantTerm {
+        self.state(format!("{name}$tag"), init.tag.clone());
+        self.state(format!("{name}$val"), init.payload.clone());
+        VariantTerm::var(name, init.count)
+    }
+
+    /// Set the step transition of a tagged variant state variable.
+    pub fn set_variant_state(&mut self, var: &VariantTerm, next: &VariantTerm) {
+        assert_eq!(var.count, next.count, "VariantTerm count mismatch");
+        self.set_state(&var.tag, next.tag.clone());
+        self.set_state(&var.payload, next.payload.clone());
     }
 
     pub fn law(&self, name: impl Into<String>, cond: Cond) -> Law {

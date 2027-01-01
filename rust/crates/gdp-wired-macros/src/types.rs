@@ -8,14 +8,19 @@ use syn::{Error, GenericArgument, Ident, Lit, Path, PathArguments, Result, Token
 #[derive(Clone, Debug)]
 pub enum FieldType {
     Nat,
+    Int,
+    Decimal(#[allow(dead_code)] u8),
     Bool,
     UpTo(u64),
+    FixedWord(u8),
     OptionNat,
     Choice(Path),
+    Variant(Path),
 }
 
 impl FieldType {
-    /// Parse a field type (`Nat`, `u64`, `Bool`, `bool`, `UpTo<N>`, `Option<Nat>`, or a `GdpChoice` enum path).
+    /// Parse a field type (`Nat`, `u64`, `Int`, `i64`, `Decimal<PLACES>`, `Bool`, `bool`,
+    /// `UpTo<N>`, `FixedWord<BITS>`, `Option<Nat>`, `Variant<Enum>`, or a `GdpChoice` enum path).
     pub fn parse(input: ParseStream<'_>) -> Result<Self> {
         let path: Path = input.parse()?;
         if path.leading_colon.is_none() && path.segments.len() == 1 {
@@ -30,6 +35,109 @@ impl FieldType {
                         ));
                     }
                     return Ok(Self::Nat);
+                }
+                "Int" | "i64" => {
+                    if !matches!(seg.arguments, PathArguments::None) {
+                        return Err(Error::new_spanned(
+                            seg,
+                            format!("`{ident_str}` does not take type arguments"),
+                        ));
+                    }
+                    return Ok(Self::Int);
+                }
+                "Decimal" => {
+                    let PathArguments::AngleBracketed(ab) = &seg.arguments else {
+                        return Err(Error::new_spanned(
+                            seg,
+                            "expected `Decimal<PLACES>` with an integer literal `PLACES` (0..=18)",
+                        ));
+                    };
+                    if ab.args.len() != 1 {
+                        return Err(Error::new_spanned(
+                            ab,
+                            "expected exactly one const scale in `Decimal<PLACES>`",
+                        ));
+                    }
+                    let arg = ab.args.first().unwrap();
+                    let places = match arg {
+                        GenericArgument::Const(syn::Expr::Lit(syn::ExprLit {
+                            lit: Lit::Int(li),
+                            ..
+                        })) => li.base10_parse::<u8>()?,
+                        _ => {
+                            return Err(Error::new_spanned(
+                                arg,
+                                "`Decimal<PLACES>` requires an integer literal `0..=18`",
+                            ));
+                        }
+                    };
+                    if places > 18 {
+                        return Err(Error::new_spanned(
+                            arg,
+                            "`Decimal<PLACES>` supports at most 18 decimal places",
+                        ));
+                    }
+                    return Ok(Self::Decimal(places));
+                }
+                "FixedWord" => {
+                    let PathArguments::AngleBracketed(ab) = &seg.arguments else {
+                        return Err(Error::new_spanned(
+                            seg,
+                            "expected `FixedWord<BITS>` with `BITS` in {8, 16, 32}",
+                        ));
+                    };
+                    if ab.args.len() != 1 {
+                        return Err(Error::new_spanned(
+                            ab,
+                            "expected exactly one bit width in `FixedWord<BITS>`",
+                        ));
+                    }
+                    let arg = ab.args.first().unwrap();
+                    let bits = match arg {
+                        GenericArgument::Const(syn::Expr::Lit(syn::ExprLit {
+                            lit: Lit::Int(li),
+                            ..
+                        })) => li.base10_parse::<u8>()?,
+                        _ => {
+                            return Err(Error::new_spanned(
+                                arg,
+                                "`FixedWord<BITS>` requires an integer literal width (`8`, `16`, or `32`)",
+                            ));
+                        }
+                    };
+                    if !matches!(bits, 8 | 16 | 32) {
+                        return Err(Error::new_spanned(
+                            arg,
+                            "`FixedWord<BITS>` in proc macros supports 8, 16, or 32 bits (use `FixedWordTerm` or `BvExpr` for 64-bit)",
+                        ));
+                    }
+                    return Ok(Self::FixedWord(bits));
+                }
+                "Variant" => {
+                    let PathArguments::AngleBracketed(ab) = &seg.arguments else {
+                        return Err(Error::new_spanned(
+                            seg,
+                            "expected `Variant<MyEnum>` where `MyEnum` derives `GdpVariant`",
+                        ));
+                    };
+                    if ab.args.len() != 1 {
+                        return Err(Error::new_spanned(
+                            ab,
+                            "expected exactly one enum type in `Variant<MyEnum>`",
+                        ));
+                    }
+                    let arg = ab.args.first().unwrap();
+                    match arg {
+                        GenericArgument::Type(syn::Type::Path(tp)) if tp.qself.is_none() => {
+                            return Ok(Self::Variant(tp.path.clone()));
+                        }
+                        _ => {
+                            return Err(Error::new_spanned(
+                                arg,
+                                "expected a `#[derive(GdpVariant)]` enum type inside `Variant<...>`",
+                            ));
+                        }
+                    }
                 }
                 "Bool" | "bool" => {
                     if !matches!(seg.arguments, PathArguments::None) {
@@ -121,29 +229,38 @@ impl FieldType {
 
     pub fn rust_type(&self) -> TokenStream {
         match self {
-            Self::Nat | Self::UpTo(_) => quote!(u64),
+            Self::Nat | Self::UpTo(_) | Self::FixedWord(_) => quote!(u64),
+            Self::Int | Self::Decimal(_) => quote!(i64),
             Self::Bool => quote!(bool),
             Self::OptionNat => quote!(::core::option::Option<u64>),
-            Self::Choice(path) => quote!(#path),
+            Self::Choice(path) | Self::Variant(path) => quote!(#path),
         }
     }
 
     pub fn ir_var_names(&self, name: &str) -> Vec<String> {
         match self {
             Self::OptionNat => vec![format!("{name}$some"), name.to_string()],
+            Self::Int | Self::Decimal(_) => vec![name.to_string(), format!("{name}$neg")],
+            Self::Variant(_) => vec![format!("{name}$tag"), format!("{name}$val")],
             _ => vec![name.to_string()],
         }
     }
 
     pub fn ir_bound_cond(&self, ir: &Path, name: &str) -> Option<TokenStream> {
         match self {
-            Self::Nat => None,
+            Self::Nat | Self::Int | Self::Decimal(_) => None,
             Self::Bool => Some(quote! {
                 #ir::C::le(#ir::E::var(#name), #ir::E::konst(1u64))
             }),
             Self::UpTo(n) => Some(quote! {
                 #ir::C::le(#ir::E::var(#name), #ir::E::konst(#n))
             }),
+            Self::FixedWord(bits) => {
+                let max_val = (1u64 << (*bits as u32)) - 1u64;
+                Some(quote! {
+                    #ir::C::le(#ir::E::var(#name), #ir::E::konst(#max_val))
+                })
+            }
             Self::OptionNat => {
                 let some_name = format!("{name}$some");
                 Some(quote! {
@@ -153,6 +270,12 @@ impl FieldType {
             Self::Choice(enum_path) => Some(quote! {
                 #ir::C::lt(#ir::E::var(#name), #ir::E::konst(<#enum_path>::COUNT))
             }),
+            Self::Variant(enum_path) => {
+                let tag_name = format!("{name}$tag");
+                Some(quote! {
+                    #ir::C::lt(#ir::E::var(#tag_name), #ir::E::konst(<#enum_path>::COUNT))
+                })
+            }
         }
     }
 
@@ -169,6 +292,20 @@ impl FieldType {
                     ));
                 }
             }),
+            Self::FixedWord(bits) => {
+                let max_val = (1u64 << (*bits as u32)) - 1u64;
+                Some(quote! {
+                    if (#access) > #max_val {
+                        return ::core::result::Result::Err(::std::format!(
+                            "`{}` = {} exceeds FixedWord<{}> bound ({})",
+                            #name,
+                            (#access),
+                            #bits,
+                            #max_val
+                        ));
+                    }
+                })
+            }
             Self::Choice(enum_path) => Some(quote! {
                 if (#access).clone().as_u64() >= <#enum_path>::COUNT {
                     return ::core::result::Result::Err(::std::format!(
@@ -180,7 +317,18 @@ impl FieldType {
                     ));
                 }
             }),
-            Self::Nat | Self::Bool | Self::OptionNat => None,
+            Self::Variant(enum_path) => Some(quote! {
+                if (#access).tag() >= <#enum_path>::COUNT {
+                    return ::core::result::Result::Err(::std::format!(
+                        "`{}` tag {} is out of range for `{}` (COUNT = {})",
+                        #name,
+                        (#access).tag(),
+                        ::core::stringify!(#enum_path),
+                        <#enum_path>::COUNT
+                    ));
+                }
+            }),
+            Self::Nat | Self::Int | Self::Decimal(_) | Self::Bool | Self::OptionNat => None,
         }
     }
 
@@ -188,18 +336,25 @@ impl FieldType {
     pub fn runtime_check_bool(&self, access: TokenStream) -> Option<TokenStream> {
         match self {
             Self::UpTo(n) => Some(quote!((#access) <= #n)),
+            Self::FixedWord(bits) => {
+                let max_val = (1u64 << (*bits as u32)) - 1u64;
+                Some(quote!((#access) <= #max_val))
+            }
             Self::Choice(enum_path) => Some(quote!((#access).clone().as_u64() < <#enum_path>::COUNT)),
-            Self::Nat | Self::Bool | Self::OptionNat => None,
+            Self::Variant(enum_path) => Some(quote!((#access).tag() < <#enum_path>::COUNT)),
+            Self::Nat | Self::Int | Self::Decimal(_) | Self::Bool | Self::OptionNat => None,
         }
     }
 
-    /// Bind a struct field into the local native execution variable (`u64`, `bool`, or `Option<u64>`).
+    /// Bind a struct field into the local native execution variable (`u64`, `i64`, `bool`, `Option<u64>`, or `Variant`).
     pub fn bind_local(&self, local_ident: &Ident, access: TokenStream) -> TokenStream {
         match self {
-            Self::Nat | Self::UpTo(_) => quote!(let #local_ident: u64 = #access;),
+            Self::Nat | Self::UpTo(_) | Self::FixedWord(_) => quote!(let #local_ident: u64 = #access;),
+            Self::Int | Self::Decimal(_) => quote!(let #local_ident: i64 = #access;),
             Self::Bool => quote!(let #local_ident: bool = #access;),
             Self::OptionNat => quote!(let #local_ident: ::core::option::Option<u64> = #access;),
             Self::Choice(_) => quote!(let #local_ident: u64 = (#access).clone().as_u64();),
+            Self::Variant(enum_path) => quote!(let #local_ident: #enum_path = (#access).clone();),
         }
     }
 
@@ -212,7 +367,14 @@ impl FieldType {
         fallible: bool,
     ) -> TokenStream {
         match self {
-            Self::Nat | Self::UpTo(_) | Self::Bool | Self::OptionNat => val_expr,
+            Self::Nat
+            | Self::Int
+            | Self::Decimal(_)
+            | Self::UpTo(_)
+            | Self::FixedWord(_)
+            | Self::Bool
+            | Self::OptionNat
+            | Self::Variant(_) => val_expr,
             Self::Choice(enum_path) => {
                 if fallible {
                     quote! {
@@ -249,9 +411,22 @@ impl FieldType {
     ) -> TokenStream {
         let full_name = format!("{key_prefix}{field_name}");
         match self {
-            Self::Nat | Self::UpTo(_) => quote! {
+            Self::Nat | Self::UpTo(_) | Self::FixedWord(_) => quote! {
                 #map_ident.insert(::std::string::String::from(#full_name), #access);
             },
+            Self::Int | Self::Decimal(_) => {
+                let neg_name = format!("{full_name}$neg");
+                quote! {
+                    let __iv: i64 = #access;
+                    if __iv >= 0 {
+                        #map_ident.insert(::std::string::String::from(#full_name), __iv as u64);
+                        #map_ident.insert(::std::string::String::from(#neg_name), 0u64);
+                    } else {
+                        #map_ident.insert(::std::string::String::from(#full_name), 0u64);
+                        #map_ident.insert(::std::string::String::from(#neg_name), __iv.unsigned_abs());
+                    }
+                }
+            }
             Self::Bool => quote! {
                 #map_ident.insert(::std::string::String::from(#full_name), u64::from(#access));
             },
@@ -273,6 +448,15 @@ impl FieldType {
             Self::Choice(_) => quote! {
                 #map_ident.insert(::std::string::String::from(#full_name), (#access).clone().as_u64());
             },
+            Self::Variant(_) => {
+                let tag_name = format!("{full_name}$tag");
+                let val_name = format!("{full_name}$val");
+                quote! {
+                    let __vv = #access;
+                    #map_ident.insert(::std::string::String::from(#tag_name), __vv.tag());
+                    #map_ident.insert(::std::string::String::from(#val_name), __vv.payload());
+                }
+            }
         }
     }
 }
