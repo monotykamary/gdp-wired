@@ -9,7 +9,7 @@ pre = "export GDP_CYCLIC_LOG=1; "
 [gcp]
 # GCP project is resolved dynamically from env (SUPERCOMPUTER_GCP_PROJECT / GCP_PROJECT) or gcloud config; never hardcoded.
 zone = "us-central1-a"
-machine_family = "n2"
+machine_family = "c2d"
 spot = false
 iap = "auto"
 auto_stop = "15m"

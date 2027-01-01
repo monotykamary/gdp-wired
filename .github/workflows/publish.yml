@@ -175,7 +175,7 @@ jobs:
           SUPERCOMPUTER_GCP_PROJECT: ${{ secrets.GCP_PROJECT_ID }}
         run: |
           set +e
-          supercomputer run --provider gcp --jobs "$RUNNER_TEMP/suite.jobs.json" --out "$RUNNER_TEMP/suite" --strict-once --max-boxes 14 --poll 5s
+          supercomputer run --provider gcp --jobs "$RUNNER_TEMP/suite.jobs.json" --out "$RUNNER_TEMP/suite" --strict-once --max-boxes 12 --poll 5s
           echo "supercomputer exited $? (3: some job failed or was lost; the verdict below decides)"
 
       - name: Every box of this run deleted (cancelled or not)
