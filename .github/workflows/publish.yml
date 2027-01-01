@@ -140,6 +140,7 @@ jobs:
             dst="$RUNNER_TEMP/gha-wif-creds.json"
             mv "$GOOGLE_APPLICATION_CREDENTIALS" "$dst"
             echo "GOOGLE_APPLICATION_CREDENTIALS=$dst" >> "$GITHUB_ENV"
+            echo "GOOGLE_GHA_CREDS_PATH=$dst" >> "$GITHUB_ENV"
             echo "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=$dst" >> "$GITHUB_ENV"
           fi
 
